@@ -1,0 +1,1371 @@
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
+import {
+  Background,
+  MiniMap,
+  ReactFlow,
+  ReactFlowProvider,
+  SelectionMode,
+  applyEdgeChanges,
+  applyNodeChanges,
+  useReactFlow,
+  useNodesInitialized,
+  type Edge,
+  type XYPosition,
+  type Viewport,
+  type FitViewOptions,
+} from '@xyflow/react'
+import {
+  GalleryHorizontalEnd,
+  Columns2,
+  ListVideo,
+  Ellipsis,
+  ListChecks,
+  BookmarkPlus,
+  Group,
+  Search,
+  ArrowDownToLine,
+  Check,
+  ChevronDown,
+  CircleHelp,
+  Clapperboard,
+  CloudCheck,
+  Copy,
+  Download,
+  FileArchive,
+  FilePlus2,
+  FolderOpen,
+  Hand,
+  History,
+  Images,
+  LayoutGrid,
+  Map as MapIcon,
+  Maximize,
+  Minus,
+  MousePointer2,
+  Pencil,
+  Plus,
+  Redo2,
+  Settings2,
+  Trash2,
+  Type,
+  Undo2,
+  Upload,
+  Workflow,
+  LoaderCircle,
+  Link2Off,
+  Video,
+  ImagePlus,
+} from 'lucide-react'
+import { assemble, canLink, check, edge, generator, node, output, template, uid } from '../shared/graph.mjs'
+import cases from '../shared/cases.json'
+import {
+  api,
+  arrange,
+  clean,
+  cloneSet,
+  download,
+  getAsset,
+  pack,
+  shortName,
+  upload,
+  unpack,
+  withPairs,
+  batchActive,
+  type BatchRequest,
+  type Batch,
+  type Activity,
+  type Asset,
+  type Card,
+  type Graph,
+  type Health,
+  type Initial,
+  type Menu,
+  type Overlay,
+  type Run,
+} from './model'
+import { Studio, StudioNode, Button } from './Nodes'
+import { Panel } from './Panels'
+import { useGraph } from './useGraph'
+import { Chapters, SceneFrames, collectScenes } from './Scenes'
+import '@xyflow/react/dist/style.css'
+import './style.css'
+import './scenes.css'
+import { Navigator, SelectionBar } from './Navigator'
+import { Frames, WorkspaceDialog, type WorkspaceAction } from './Workspace'
+import { prepareResults, changeReferences, setFrame, snapshot } from '../shared/workspace.mjs'
+import './workspace.css'
+
+const Timeline = lazy(() => import('./Timeline').then((m) => ({ default: m.Timeline })))
+const Compare = lazy(() => import('./Compare').then((m) => ({ default: m.Compare })))
+const Queue = lazy(() => import('./Queue').then((m) => ({ default: m.Queue })))
+const nodeTypes = { studio: StudioNode }
+const savedKey = 'h3-current'
+const viewKey = (id: string) => 'h3-view-' + id
+function fitOptions(): FitViewOptions<Card> {
+  const small = innerWidth <= 760 || innerHeight <= 590
+  return {
+    padding: {
+      left: small ? '24px' : '112px',
+      right: small ? '24px' : '58px',
+      top: small ? '72px' : '45px',
+      bottom: '74px',
+    },
+    maxZoom: 1.16,
+    minZoom: 0.15,
+  }
+}
+const selected = (g: Graph) => g.nodes.filter((n) => n.selected).map((n) => n.id)
+const unselect = <T extends { selected?: boolean }>(n: T): T => (n.selected ? { ...n, selected: false } : n)
+const point = (x: number, y: number) => ({ x, y })
+const isField = (el: EventTarget | null) =>
+  el instanceof HTMLElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)
+const message = (e: unknown) => (e instanceof Error ? e.message : '操作未完成')
+function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<void> }) {
+  const [toast, say] = useState('')
+  const toastTime = useRef<number>(0)
+  function notify(msg: string) {
+    say(msg)
+    clearTimeout(toastTime.current)
+    toastTime.current = window.setTimeout(() => say(''), 3600)
+  }
+  const { graph, live, flush, apply, edit, saved, travel, canUndo, canRedo } = useGraph(init.graph, notify)
+  const [activity, setActivity] = useState<Activity>(init)
+  const { assets, runs, busy, queue } = activity
+  const queued = batchActive(queue)
+  const queueDot = queued && <i className={'queue-badge ' + queue?.status} />
+  const [submitting, setSubmitting] = useState(false)
+  const pendingSubmission = useRef(false)
+  const [health, setHealth] = useState<Health>()
+  const [hand, setHand] = useState(false)
+  const [map, setMap] = useState(false)
+  const [hoverDrop, setHoverDrop] = useState(false)
+  const [panel, open] = useState<Overlay>()
+  const [menu, pop] = useState<Menu>()
+  const [navigation, navigate] = useState(false)
+  const [action, setAction] = useState<WorkspaceAction>()
+  useEffect(() => {
+    if (menu || panel || action) navigate(false)
+  }, [menu, panel, action])
+  const [zoom, showZoom] = useState(100)
+  const [processing, showProcessing] = useState('')
+  const flow = useReactFlow<Card>()
+  const files = useRef<HTMLInputElement>(null)
+  const projectFile = useRef<HTMLInputElement>(null)
+  const uploadTo = useRef<{ id?: string; point?: XYPosition }>({})
+  const clipboard = useRef<{ g: Graph; ids: string[]; offset: number } | undefined>(undefined)
+  const gesture = useRef<string>('')
+  const view = useMemo<Viewport | undefined>(() => {
+    const stored = JSON.parse(localStorage.getItem(viewKey(init.graph.id)) || 'null')
+    if (stored?.width === innerWidth && stored.height === innerHeight) return stored.view
+  }, [])
+  const scenes = useMemo(() => collectScenes(graph.nodes), [graph.nodes])
+  const [current, setCurrent] = useState<string>(() =>
+    scenes.length ? (sessionStorage.getItem('scene-' + graph.id) ?? scenes[0].id) : '',
+  )
+  const [allWires, setAllWires] = useState(false)
+  const activeScene = useRef(current)
+  function visit(id: string, duration = 280) {
+    const groups = collectScenes(live.current.nodes)
+    if (!groups.length) {
+      void fit(duration)
+      return
+    }
+    const chapter = groups.find((g) => g.id === id)
+    const target = chapter ? [chapter] : groups
+    const x = Math.min(...target.map((g) => g.box.x)),
+      y = Math.min(...target.map((g) => g.box.y))
+    const right = Math.max(...target.map((g) => g.box.x + g.box.width)),
+      bottom = Math.max(...target.map((g) => g.box.y + g.box.height))
+    const leftPad = innerWidth <= 760 || innerHeight <= 590 ? 14 : 102
+    const bar = innerWidth <= 920 ? 57 : 64
+    const topPad = leftPad === 14 ? 116 : 75
+    const width = innerWidth - leftPad - 28,
+      height = innerHeight - bar - topPad - 78
+    const scale = Math.max(0.035, Math.min(width / (right - x), height / (bottom - y), 1.1))
+    activeScene.current = chapter?.id || ''
+    setCurrent(activeScene.current)
+    sessionStorage.setItem('scene-' + graph.id, activeScene.current)
+    void flow.setViewport(
+      {
+        zoom: scale,
+        x: leftPad + (width - (right - x) * scale) / 2 - x * scale,
+        y: topPad + (height - (bottom - y) * scale) / 2 - y * scale,
+      },
+      { duration },
+    )
+  }
+  function selectScene(id: string) {
+    const g = live.current
+    apply(
+      {
+        ...g,
+        nodes: g.nodes.map((n) => ({ ...n, selected: n.data.scene?.id === id })),
+        edges: g.edges.map(unselect),
+      },
+      'ui',
+    )
+  }
+  const measured = useNodesInitialized()
+  const fitted = useRef(Boolean(view) || !init.graph.nodes.length)
+  useEffect(() => {
+    if (measured && !fitted.current) {
+      fitted.current = true
+      visit(activeScene.current, 0)
+    }
+  }, [measured])
+  const fit = (duration = 260) => flow.fitView({ ...fitOptions(), duration })
+  useEffect(() => {
+    let delay = 0
+    const resize = () => {
+      clearTimeout(delay)
+      delay = window.setTimeout(() => {
+        if (live.current.nodes.length) visit(activeScene.current, 0)
+      }, 130)
+    }
+    window.addEventListener('resize', resize)
+    return () => {
+      clearTimeout(delay)
+      window.removeEventListener('resize', resize)
+    }
+  }, [])
+  const center = () => flow.screenToFlowPosition(point(innerWidth / 2 + 18, innerHeight / 2 + 18))
+  function locate(id: string) {
+    const n = live.current.nodes.find((n) => n.id === id)
+    if (n)
+      void flow.setCenter(
+        n.position.x + (n.measured?.width || 340) / 2,
+        n.position.y + (n.measured?.height || 280) / 2,
+        { zoom: Math.min(1, (innerHeight - 160) / (n.measured?.height || 500)), duration: 300 },
+      )
+  }
+  function pick(ids: string[]) {
+    const g = live.current
+    const list = new Set(ids)
+    apply(
+      { ...g, nodes: g.nodes.map((n) => ({ ...n, selected: list.has(n.id) })), edges: g.edges.map(unselect) },
+      'ui',
+    )
+  }
+  function focusNode(id: string) {
+    const n = live.current.nodes.find((n) => n.id === id)
+    if (!n) return
+    pick([id])
+    activeScene.current = n.data.scene?.id || ''
+    setCurrent(activeScene.current)
+    sessionStorage.setItem('scene-' + graph.id, activeScene.current)
+    locate(id)
+  }
+  function group(ids = selected(live.current)) {
+    const members = live.current.nodes.filter((n) => ids.includes(n.id))
+    const frame = members[0]?.data.frame
+    const existing =
+      frame &&
+      members.every((n) => n.data.frame?.id === frame.id) &&
+      live.current.nodes.filter((n) => n.data.frame?.id === frame.id).length === members.length
+    if (!existing && members.length < 2) return notify('请先选中至少两个节点')
+    setAction({ type: 'group', ids, frame: existing ? frame : undefined })
+  }
+  function saveTemplate(ids = selected(live.current)) {
+    const first = live.current.nodes.find((n) => ids.includes(n.id))
+    if (first)
+      setAction({
+        type: 'save',
+        ids,
+        name: first.data.frame?.name || (ids.length === 1 ? first.data.title : graph.name + ' · 片段'),
+      })
+  }
+  async function finish(value: string) {
+    if (!action) return
+    const g = live.current
+    if (action.type === 'save') {
+      await api('templates', snapshot(g, action.ids, runs, value))
+      notify('已保存到「模板库 → 我的模板」')
+    } else {
+      apply(setFrame(g, action.ids, value ? { id: action.frame?.id || uid(), name: value } : undefined))
+      notify(value ? '已分组，点击组名选中全部成员' : '已取消分组')
+    }
+  }
+  function placeTemplate(source: Graph) {
+    const g = live.current
+    if (source.nodes.some((n) => n.data.assetId && !getAsset(assets, n.data.assetId)))
+      throw Error('素材列表已更新，请刷新画布再试')
+    const c = center()
+    const left = Math.min(...source.nodes.map((n) => n.position.x))
+    const top = Math.min(...source.nodes.map((n) => n.position.y))
+    const x = g.nodes.length
+      ? Math.max(...g.nodes.map((n) => n.position.x + (n.measured?.width || 400))) + 135
+      : c.x - 250
+    const copy = cloneSet(
+      source,
+      source.nodes.map((n) => n.id),
+      x - left,
+      c.y - 160 - top,
+    )
+    insert(copy.nodes, copy.edges, false, true)
+    open(undefined)
+    setTimeout(() => {
+      if (live.current.nodes.some((n) => n.id === copy.nodes[0].id))
+        void flow.fitView({ ...fitOptions(), nodes: copy.nodes, duration: 300 })
+    }, 90)
+    notify('已插入 ' + copy.nodes.length + ' 个节点，可撤销')
+  }
+  const healthRequest = useRef(0)
+  function refreshHealth(reset = false) {
+    if (reset) setHealth(undefined)
+    const version = ++healthRequest.current
+    const update = (h: Health) => {
+      if (healthRequest.current === version) setHealth(h)
+    }
+
+    api<Health>('health')
+      .then(update)
+      .catch(() => update({ ok: false, error: '无法访问本地画布服务' }))
+  }
+  const jobRequest = useRef(0)
+  async function jobs() {
+    const seq = ++jobRequest.current
+    const a = await api<Activity>('jobs?project=' + graph.id)
+    if (seq === jobRequest.current) setActivity(a)
+  }
+  useEffect(() => {
+    refreshHealth()
+    const timer = setInterval(refreshHealth, 30000)
+    const focus = () => {
+      void jobs().catch(() => {})
+      refreshHealth()
+    }
+    window.addEventListener('focus', focus)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', focus)
+    }
+  }, [])
+  useEffect(() => {
+    const t = setInterval(
+      () => void jobs().catch(() => {}),
+      panel?.type === 'queue' ? 1500 : busy ? 2400 : 18000,
+    )
+    return () => clearInterval(t)
+  }, [busy, panel?.type])
+  useEffect(() => {
+    document.title = graph.name + ' · 帧屿画布'
+  }, [graph.name])
+  function runAsync(fn: () => Promise<unknown>) {
+    void fn().catch((e) => notify(message(e)))
+  }
+  function changeProject(id: string) {
+    runAsync(async () => {
+      await flush()
+      await load(id)
+    })
+  }
+  async function create(g: Graph) {
+    await flush()
+    await api('projects', { graph: clean(g), revision: 0 })
+    await load(g.id)
+  }
+  function newProject(key?: string, name?: string) {
+    runAsync(() =>
+      create(
+        template(
+          cases.find((c) => c.key === key),
+          uid(),
+          name,
+        ) as Graph,
+      ),
+    )
+  }
+  async function archive(file?: File) {
+    showProcessing(file ? '正在导入工程…' : '正在整理素材…')
+    try {
+      if (file) await create(await unpack(file, assets))
+      else await pack(live.current, activity)
+    } catch (e) {
+      notify(message(e))
+    } finally {
+      showProcessing('')
+    }
+  }
+  async function startQueue(request: BatchRequest) {
+    if (busy || pendingSubmission.current) throw Error('已有任务或队列，请先处理当前任务')
+    pendingSubmission.current = true
+    setSubmitting(true)
+    try {
+      const current = live.current
+      const prepared = prepareResults(
+        current,
+        request.items.map((i) => i.nodeId),
+      )
+      if (prepared !== current) apply(prepared)
+      const revision = await flush()
+      const queue = await api<Batch>('queue', { ...request, projectId: graph.id, revision })
+      ++jobRequest.current
+      setActivity((a) => ({ ...a, queue, busy: batchActive(queue) ? queue.id : undefined }))
+    } finally {
+      pendingSubmission.current = false
+      setSubmitting(false)
+      void jobs().catch(() => {})
+    }
+  }
+  async function generate(id: string) {
+    if (busy || pendingSubmission.current) return notify('已有任务在运行，请稍候')
+    const input = assemble(live.current, id, assets, runs)
+    const error = check(input, assets)
+    if (error) {
+      notify(error)
+      open({ type: 'context', id })
+      return
+    }
+    pendingSubmission.current = true
+    setSubmitting(true)
+    try {
+      const current = live.current
+      const prepared = prepareResults(current, [id])
+      if (prepared !== current) {
+        apply(prepared)
+        const scene = current.nodes.find((n) => n.id === id)?.data.scene
+        if (scene) setTimeout(() => visit(scene.id), 100)
+      }
+      const revision = await flush()
+      const job = await api<Run>('jobs', {
+        id: uid(),
+        projectId: graph.id,
+        nodeId: id,
+        revision,
+        expected: input,
+      })
+      ++jobRequest.current
+      setActivity((a) => ({ ...a, runs: [job, ...a.runs.filter((r) => r.id !== job.id)], busy: job.id }))
+      open(undefined)
+      notify('任务已提交，可在生成记录里查看')
+    } catch (e) {
+      notify(message(e))
+      void jobs().catch(() => {})
+    } finally {
+      pendingSubmission.current = false
+      setSubmitting(false)
+    }
+  }
+  function resume(run: Run, id?: string) {
+    runAsync(async () => {
+      await api('resume', { id: run.id, videoId: id })
+      await jobs()
+      notify('正在恢复查询')
+    })
+  }
+  function insert(nodes: Card[], edges: Edge[] = [], reframe = false, trackView = false) {
+    const g = live.current
+    apply(
+      { ...g, nodes: [...g.nodes.map(unselect), ...nodes], edges: [...g.edges.map(unselect), ...edges] },
+      'edit',
+      '',
+      trackView,
+    )
+    if (reframe) setTimeout(() => void fit(), 80)
+  }
+  function free(x: number, y: number, extra: Card[] = []) {
+    const list = [...live.current.nodes, ...extra]
+    while (
+      list.some(
+        (n) =>
+          Math.abs(n.position.x - x) < 285 &&
+          Math.abs(n.position.y - y) < (n.data.kind === 'generate' ? 490 : 222),
+      )
+    )
+      y += 274
+    return { x, y }
+  }
+  function addText(p?: XYPosition) {
+    const c = p || center()
+    const pos = p || free(c.x - 151, c.y - 115)
+    const n = node(uid(), pos.x, pos.y, { kind: 'text', title: '文本', text: '' })
+    insert([{ ...n, selected: true } as Card], [], !p)
+    setTimeout(
+      () => document.querySelector<HTMLTextAreaElement>('[data-id="' + n.id + '"] .note')?.focus(),
+      120,
+    )
+  }
+  function addGen(p?: XYPosition, sources = selected(live.current)) {
+    const refs = live.current.nodes.filter((n) => sources.includes(n.id) && n.data.kind !== 'generate')
+    const c = center()
+    const x = refs.length
+      ? Math.max(...refs.map((n) => n.position.x + (n.measured?.width || 325))) + 130
+      : c.x - 410
+    const y = refs.length ? refs[0].position.y - 120 : c.y - 245
+    const pos = p || free(x, y)
+    const gen = uid(),
+      result = uid()
+    const pair = generator(gen, result, pos.x, pos.y) as Card[]
+    pair[0].selected = true
+    insert(pair, [...refs.map((n) => edge(n.id, gen)), edge(gen, result)], true)
+  }
+  function restoreShot(run: Run) {
+    const { files, ...params } = run.input
+    const reference = files.map((f) => getAsset(assets, f.id))
+    if (reference.some((a) => !a)) return notify('有参考素材缺失，无法还原此镜头')
+    const g = live.current
+    const y = Math.max(0, ...g.nodes.map((n) => n.position.y + (n.measured?.height || 260))) + 100
+    const gen = uid(),
+      result = uid()
+    const pair = generator(gen, result, 424, y + Math.max(0, (files.length - 2) * 138))
+    pair[0].data = { ...pair[0].data, ...params }
+    pair[0].selected = true
+    const refs = files.map((f, i) =>
+      node(uid(), 0, y + i * 276, { title: f.title, kind: reference[i]!.kind, assetId: f.id }),
+    )
+    insert([...refs, ...pair], [...refs.map((n) => edge(n.id, gen)), edge(gen, result)])
+    open(undefined)
+    setTimeout(() => locate(gen), 120)
+    notify('已还原为独立镜头，未提交生成')
+  }
+  function linkToNew(id: string) {
+    addGen(undefined, [id])
+  }
+  function placeMedia(media: Asset[], target?: string, p?: XYPosition) {
+    const gen = live.current.nodes.find((n) => n.id === target)
+    if (gen && ['image', 'audio', 'video'].includes(gen.data.kind)) {
+      const a = media[0]
+      if (!a || a.kind !== gen.data.kind || media.length !== 1) {
+        notify('请选择一份同类型素材进行替换')
+        return
+      }
+      edit(gen.id, { assetId: a.id, title: shortName(a) })
+      notify('已更换素材，原有连线和编号保留')
+      return
+    }
+    const c = center()
+    const nodes: Card[] = [],
+      edges: Edge[] = []
+    for (const [i, a] of media.entries()) {
+      const x = p ? p.x : gen ? gen.position.x - 430 : c.x - 155
+      const y = p ? p.y : gen ? gen.position.y + 110 : c.y - 110
+      const pos = free(x, y + i * 270, nodes)
+      const n = node(uid(), pos.x, pos.y, { kind: a.kind, title: shortName(a), assetId: a.id })
+      nodes.push({ ...n, selected: true } as Card)
+      if (gen) edges.push(edge(n.id, gen.id))
+    }
+    if (nodes.length) insert(nodes, edges, !p || media.length > 1)
+  }
+  function chooseFiles(id?: string, p?: XYPosition) {
+    uploadTo.current = { id, point: p }
+    const target = live.current.nodes.find((n) => n.id === id)
+    const picker = files.current
+    if (picker) {
+      const formats: Record<string, string> = {
+        image: '.png,.jpg,.jpeg,.webp',
+        video: '.mov,.mp4',
+        audio: '.wav,.mp3',
+      }
+      const replace = target && formats[target.data.kind]
+      picker.accept = replace || Object.values(formats).join(',')
+      picker.multiple = !replace
+      picker.click()
+    }
+  }
+  async function importFiles(blobs: File[], target?: string, p?: XYPosition) {
+    if (!blobs.length) return
+    const media: Asset[] = []
+    const errors: string[] = []
+    showProcessing('正在检查素材…')
+    for (const file of blobs) {
+      try {
+        media.push(await upload(file))
+      } catch (e) {
+        errors.push(file.name + ' · ' + message(e))
+      }
+    }
+    setActivity((a) => ({
+      ...a,
+      assets: [...new Map([...media, ...a.assets].map((m) => [m.id, m])).values()],
+    }))
+    showProcessing('')
+    if (media.length) {
+      open(undefined)
+      placeMedia(media, target, p)
+    }
+    if (errors.length) notify(errors.join(' / '))
+  }
+  function updateRefs(next: Graph, msg: string) {
+    const result = changeReferences(live.current, next)
+    apply(result.graph)
+    const note = result.missing
+      ? '已断开的引用已标记，请修改提示词'
+      : result.changed
+        ? '提示词编号已同步更新'
+        : msg
+    notify(note + (result.shared ? '，请核对上游文本中的编号' : ''))
+  }
+  function order(id: string, from: number, to: number) {
+    if (from === to) return
+    const g = live.current
+    const items = g.edges.filter((e) => e.target === id)
+    items.splice(to, 0, ...items.splice(from, 1))
+    updateRefs({ ...g, edges: [...g.edges.filter((e) => e.target !== id), ...items] }, '已调整引用顺序')
+  }
+  function disconnect(source: string, target: string) {
+    const g = live.current
+    if (!g.nodes.some((n) => n.id === target && n.data.kind === 'generate')) return
+    updateRefs(
+      { ...g, edges: g.edges.filter((e) => e.source !== source || e.target !== target) },
+      '已断开，可撤销',
+    )
+  }
+  function remove(ids = selected(live.current), wires = true) {
+    const g = live.current
+    const deleted = withPairs(g, ids)
+    const edges = g.edges.filter(
+      (e) =>
+        !deleted.has(e.source) &&
+        !deleted.has(e.target) &&
+        !(wires && e.selected && g.nodes.some((n) => n.id === e.target && n.data.kind === 'generate')),
+    )
+    if (deleted.size || edges.length !== g.edges.length) {
+      updateRefs({ ...g, nodes: g.nodes.filter((n) => !deleted.has(n.id)), edges }, '已移除，可撤销')
+    }
+  }
+  function duplicate(ids = selected(live.current), source = live.current, offset = 1) {
+    if (!ids.length) return
+    const copy = cloneSet(source, ids, 50 * offset, 54 * offset)
+    const existing = new Set([...live.current.nodes, ...copy.nodes].map((n) => n.id))
+    insert(
+      copy.nodes,
+      copy.edges.filter((e) => existing.has(e.source)),
+    )
+  }
+  function options(e: MouseEvent, id: string) {
+    e.preventDefault()
+    pop({ type: 'node', id, x: e.clientX, y: e.clientY })
+  }
+  function popup(type: Menu['type'], e: MouseEvent<HTMLButtonElement>) {
+    const box = e.currentTarget.getBoundingClientRect()
+    pop({
+      type,
+      x: type === 'add' ? box.right + 12 : ['export', 'tools'].includes(type) ? box.right - 215 : box.left,
+      y: type === 'add' ? box.top : box.bottom + 10,
+    })
+  }
+  function arrangeAll() {
+    if (scenes.length) {
+      const g = live.current
+      apply({
+        ...g,
+        nodes: g.nodes.map((n) =>
+          n.data.scene ? { ...n, position: { x: n.data.scene.x, y: n.data.scene.y } } : n,
+        ),
+      })
+      setTimeout(() => visit(current), 80)
+      return
+    }
+    apply(arrange(live.current))
+    setTimeout(() => void fit(), 80)
+  }
+  useEffect(() => {
+    function keys(e: KeyboardEvent) {
+      if (e.isComposing) return
+      if (e.key === 'Escape') {
+        pop(undefined)
+        open(undefined)
+        navigate(false)
+        setAction(undefined)
+        return
+      }
+      if (panel || menu || processing || action) return
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        ['k', 'f'].includes(e.key.toLowerCase()) &&
+        (navigation || !isField(e.target) || e.key.toLowerCase() === 'k')
+      ) {
+        e.preventDefault()
+        navigate(!navigation)
+        return
+      }
+      if (navigation) return
+      if (isField(e.target)) {
+        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && e.target instanceof Element) {
+          const id = e.target.closest('.react-flow__node')?.getAttribute('data-id')
+          if (id && graph.nodes.some((n) => n.id === id && n.data.kind === 'generate')) {
+            e.preventDefault()
+            void generate(id)
+          }
+        }
+        return
+      }
+      const cmd = e.metaKey || e.ctrlKey,
+        k = e.key.toLowerCase()
+      const ids = selected(graph)
+      if (cmd) {
+        if (k === 'z') travel(!e.shiftKey)
+        else if (k === 'y') travel(false)
+        else if (k === 'g') group()
+        else if (k === 'd') duplicate()
+        else if (k === 's') runAsync(flush)
+        else if (k === 'c' && ids.length) {
+          clipboard.current = { g: graph, ids, offset: 0 }
+          notify('已复制 ' + ids.length + ' 个节点')
+        } else if (k === 'a')
+          apply({ ...graph, nodes: graph.nodes.map((n) => ({ ...n, selected: true })) }, 'ui')
+        else if (k === 'enter') {
+          const n = graph.nodes.find((n) => n.selected && n.data.kind === 'generate')
+          if (n) void generate(n.id)
+          else notify('先选中一个生成节点')
+        } else return
+      } else if (!e.altKey) {
+        if (['delete', 'backspace'].includes(k)) remove()
+        else if (k === 'v') setHand(false)
+        else if (k === 'h') setHand(true)
+        else if (k === 'f') void fit()
+        else if (k === '1') void flow.zoomTo(1)
+        else if (k === 't') addText()
+        else if (k === 'g') addGen()
+        else if (k === '?') open({ type: 'help' })
+        else return
+      } else return
+      e.preventDefault()
+    }
+    function paste(e: ClipboardEvent) {
+      if (panel || navigation || action || isField(e.target)) return
+      if (e.clipboardData?.files.length) void importFiles(Array.from(e.clipboardData.files))
+      else if (clipboard.current) {
+        const c = clipboard.current
+        duplicate(c.ids, c.g, ++c.offset)
+      }
+    }
+    window.addEventListener('keydown', keys)
+    window.addEventListener('paste', paste)
+    return () => {
+      window.removeEventListener('keydown', keys)
+      window.removeEventListener('paste', paste)
+    }
+  })
+  const edges = useMemo(() => {
+    const counters = new Map<string, number>()
+    const results = new Set(graph.nodes.filter((n) => n.data.kind === 'result').map((n) => n.id))
+    const picked = new Set(selected(graph))
+    const shots = new Set(graph.nodes.filter((n) => n.data.shot).map((n) => n.id))
+    return graph.edges.map((e) => {
+      const i = counters.get(e.target) || 0
+      counters.set(e.target, i + 1)
+      return results.has(e.target)
+        ? { ...e, selectable: false, deletable: false }
+        : {
+            ...e,
+            targetHandle: 'in' + i,
+            hidden: shots.has(e.target) && !allWires && !picked.has(e.source) && !picked.has(e.target),
+          }
+    })
+  }, [graph.edges, graph.nodes, allWires])
+  function renderMenu(m: Menu) {
+    const n = graph.nodes.find((n) => n.id === m.id)
+    const wire = graph.edges.find((e) => e.id === m.id)
+    const media =
+      n &&
+      getAsset(
+        assets,
+        n.data.kind === 'result' ? output(n.data, runs)?.assetId || n.data.assetId : n.data.assetId,
+      )
+    const item = (icon: ReactNode, label: string, fn: () => void, key = '', danger = false) => (
+      <button
+        key={label}
+        className={danger ? 'danger' : ''}
+        onClick={() => {
+          pop(undefined)
+          fn()
+        }}
+      >
+        {icon}
+        <span>{label}</span>
+        {key && <kbd>{key}</kbd>}
+      </button>
+    )
+    const projects = m.type === 'project'
+    const width = projects ? 268 : 215
+    const height = { project: 450, tools: 246, export: 201, add: 290, node: 401, edge: 70 }[m.type]
+    return (
+      <div
+        className="menu-mask"
+        onPointerDown={() => pop(undefined)}
+        onContextMenu={(e) => e.preventDefault()}
+      >
+        <div
+          className="menu"
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{
+            width,
+            left: Math.max(8, Math.min(innerWidth - width - 9, m.x)),
+            top: Math.max(10, Math.min(innerHeight - height, m.y)),
+          }}
+        >
+          {projects && (
+            <>
+              {item(<FilePlus2 />, '新建画布', () => open({ type: 'new' }))}
+              {item(<Pencil />, '重命名画布', () => open({ type: 'rename' }))}
+              {item(<LayoutGrid />, '从模板新建', () => open({ type: 'templates' }))}
+              {item(<FolderOpen />, '导入工程包', () => projectFile.current?.click())}
+              <hr />
+              <div className="menu-caption">本机画布</div>
+              <div className="project-list">
+                {init.projects.map((p) => (
+                  <button
+                    key={p.id}
+                    onClick={() => {
+                      pop(undefined)
+                      if (graph.id !== p.id) changeProject(p.id)
+                    }}
+                  >
+                    <Workflow />
+                    <span>{p.id === graph.id ? graph.name : p.name}</span>
+                    {p.id === graph.id && <Check />}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+          {m.type === 'add' && (
+            <>
+              {item(<Upload />, '上传素材', () => chooseFiles(undefined, m.point))}
+              {item(<Type />, '文本节点', () => addText(m.point), 'T')}
+              {item(<Clapperboard />, '视频生成', () => addGen(m.point), 'G')}
+              <hr />
+              {item(<Images />, '素材库', () => open({ type: 'assets', point: m.point }))}
+              {item(<LayoutGrid />, '模板库', () => open({ type: 'templates' }))}
+              {item(<Workflow />, '整理布局', arrangeAll)}
+            </>
+          )}
+          {m.type === 'tools' && (
+            <>
+              {item(<ListChecks />, '镜头检查', () => open({ type: 'review' }))}
+              {item(<ListVideo />, '批量生成', () => open({ type: 'queue' }))}
+              {item(<GalleryHorizontalEnd />, '整集时间线', () => open({ type: 'timeline' }))}
+              {item(<Columns2 />, '双版本对比', () => open({ type: 'compare' }))}
+              {item(<History />, '生成记录', () => open({ type: 'history' }))}
+            </>
+          )}
+          {m.type === 'export' && (
+            <>
+              {item(<GalleryHorizontalEnd />, '时间线与粗剪导出', () => open({ type: 'timeline' }))}
+              {item(<FileArchive />, '导出工程包', () => void archive())}
+              {item(<FolderOpen />, '导入工程包', () => projectFile.current?.click())}
+              {item(<Video />, '下载成片', () => {
+                const outputNode =
+                  graph.nodes.find((n) => n.data.kind === 'result' && n.selected) ||
+                  graph.nodes.find((n) => n.data.kind === 'result')
+                const a =
+                  outputNode &&
+                  getAsset(assets, output(outputNode.data, runs)?.assetId || outputNode.data.assetId)
+                if (a) download(a.url, graph.name + '.mp4')
+                else open({ type: 'history' })
+              })}
+            </>
+          )}
+          {n && (
+            <>
+              {item(<Pencil />, '重命名', () => open({ type: 'rename', id: n.id }))}
+              {n.data.frame &&
+                item(<Group />, '管理分组', () =>
+                  group(graph.nodes.filter((x) => x.data.frame?.id === n.data.frame!.id).map((x) => x.id)),
+                )}
+              {item(<BookmarkPlus />, '保存为模板', () =>
+                saveTemplate(n.selected ? selected(graph) : [n.id]),
+              )}
+              {item(<Copy />, '创建副本', () => duplicate([n.id]), '⌘ D')}
+              {n.data.assetId &&
+                n.data.kind !== 'result' &&
+                item(<ImagePlus />, '替换素材', () => open({ type: 'assets', id: n.id }))}
+              {media && item(<Maximize />, '预览素材', () => open({ type: 'media', id: media.id }))}
+              {media && item(<Download />, '下载素材', () => download(media.url, media.name))}
+              {n.data.kind !== 'generate'
+                ? item(<Clapperboard />, '接入新镜头', () => linkToNew(n.id))
+                : item(<Settings2 />, '生成参数', () => open({ type: 'params', id: n.id }))}
+              <hr />
+              {item(
+                <Trash2 />,
+                ['result', 'generate'].includes(n.data.kind) ? '移除生成与结果' : '移除节点',
+                () => remove([n.id], false),
+                '⌫',
+                true,
+              )}
+            </>
+          )}
+          {wire && item(<Link2Off />, '断开连接', () => disconnect(wire.source, wire.target))}
+        </div>
+      </div>
+    )
+  }
+  return (
+    <Studio.Provider
+      value={{
+        ...activity,
+        flush,
+        model: health?.model || 'MiniMax-H3',
+        busy: busy || (submitting ? 'sending' : undefined),
+        graph,
+        edit,
+        open,
+        options,
+        generate,
+        disconnect,
+        order,
+        restoreShot,
+      }}
+    >
+      <div
+        className="app"
+        onPointerDownCapture={(e) => {
+          if (navigation && !(e.target as Element).closest('.node-navigator,.search-toggle')) navigate(false)
+        }}
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes('Files')) {
+            e.preventDefault()
+            setHoverDrop(true)
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.relatedTarget) setHoverDrop(false)
+        }}
+        onDrop={(e) => {
+          e.preventDefault()
+          setHoverDrop(false)
+          if (!e.dataTransfer.files.length) return
+          const target = (e.target as Element).closest('.react-flow__node')?.getAttribute('data-id')
+          const gen = graph.nodes.find((n) => n.id === target && n.data.kind === 'generate')
+          const dest = panel?.type === 'assets' ? panel.id : gen?.id
+          void importFiles(
+            Array.from(e.dataTransfer.files),
+            dest,
+            panel || dest ? undefined : flow.screenToFlowPosition(point(e.clientX, e.clientY)),
+          )
+        }}
+      >
+        <header className="topbar">
+          <div className="brand">
+            <img src="/mark.svg" alt="" />
+            帧屿
+          </div>
+          <span className="divider" />
+          <button
+            className="project"
+            onClick={(e) => popup('project', e)}
+            title={graph.name + ' · 切换或管理画布'}
+          >
+            <strong>{graph.name}</strong>
+            <ChevronDown size={16} />
+          </button>
+          <button
+            className={'saved ' + (saved === '保存失败' ? 'warning' : '')}
+            title="保存到本机"
+            onClick={() => runAsync(flush)}
+          >
+            <CloudCheck size={16} />
+            {saved}
+          </button>
+          <div className="spacer" />
+          <button
+            className="search-toggle"
+            aria-pressed={navigation}
+            title="搜索画布 ⌘ K / Ctrl K"
+            aria-label="搜索画布"
+            onClick={() => navigate(!navigation)}
+          >
+            <Search />
+            <kbd>{/Mac/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd>
+          </button>
+          <button className="connection" onClick={() => open({ type: 'settings' })} title="模型连接">
+            <i className={'dot ' + (health?.ok ? '' : 'off')} />
+            <span>{health?.model || 'MiniMax-H3'}</span>
+            <ChevronDown size={14} />
+          </button>
+          <span className="divider" />
+          <button
+            className="review-toggle"
+            onClick={() => open({ type: 'review' })}
+            title="镜头检查"
+            aria-label="镜头检查"
+          >
+            <ListChecks />
+            <span>镜头检查</span>
+          </button>
+          <button
+            className="queue-toggle"
+            title="批量生成"
+            aria-label="批量生成"
+            onClick={() => open({ type: 'queue' })}
+          >
+            <ListVideo />
+            <span>批量生成</span>
+            {queueDot}
+          </button>
+          <button
+            className="timeline-toggle"
+            title="整集时间线"
+            aria-label="整集时间线"
+            onClick={() => open({ type: 'timeline' })}
+          >
+            <GalleryHorizontalEnd />
+            <span>时间线</span>
+          </button>
+          <button
+            className="compare-toggle"
+            title="双版本对比"
+            aria-label="双版本对比"
+            onClick={() => open({ type: 'compare' })}
+          >
+            <Columns2 />
+          </button>
+          <button
+            className="more-tools"
+            title="制作工具"
+            aria-label="制作工具"
+            onClick={(e) => popup('tools', e)}
+          >
+            <Ellipsis />
+            {queueDot}
+          </button>
+          <button className="history" onClick={() => open({ type: 'history' })} title="生成记录">
+            <History size={17} />
+            <span>生成记录</span>
+            {busy && <i className="dot" />}
+          </button>
+          <button className="export" onClick={(e) => popup('export', e)} title="导出">
+            <ArrowDownToLine size={16} />
+            <span>导出</span>
+            <ChevronDown size={14} />
+          </button>
+        </header>
+        <main className={hand ? 'hand-mode' : ''}>
+          <Chapters
+            scenes={scenes}
+            current={current}
+            visit={visit}
+            all={allWires}
+            toggle={() => setAllWires(!allWires)}
+          />
+          <ReactFlow<Card>
+            nodes={graph.nodes}
+            edges={edges}
+            nodeTypes={nodeTypes}
+            colorMode="dark"
+            proOptions={{ hideAttribution: true }}
+            defaultViewport={view}
+            onInit={(rf) => showZoom(Math.round(rf.getZoom() * 100))}
+            onMove={(_, v) => showZoom(Math.round(v.zoom * 100))}
+            onMoveEnd={(_, v) =>
+              localStorage.setItem(
+                viewKey(graph.id),
+                JSON.stringify({ width: innerWidth, height: innerHeight, view: v }),
+              )
+            }
+            minZoom={scenes.length ? 0.035 : 0.12}
+            maxZoom={2.5}
+            deleteKeyCode={null}
+            selectionKeyCode="Shift"
+            multiSelectionKeyCode={['Meta', 'Shift', 'Control']}
+            selectionOnDrag={!hand}
+            panOnDrag={hand ? true : [1, 2]}
+            selectionMode={SelectionMode.Partial}
+            panActivationKeyCode="Space"
+            nodesDraggable={!hand}
+            zoomOnDoubleClick={false}
+            elevateNodesOnSelect
+            onNodeDragStart={() => {
+              gesture.current = uid()
+            }}
+            onNodesChange={(changes) => {
+              const g = live.current
+              const moving = changes.some((c) => c.type === 'position' && c.position)
+              apply(
+                { ...g, nodes: applyNodeChanges(changes, g.nodes) },
+                moving ? 'edit' : 'ui',
+                gesture.current || 'movement',
+              )
+            }}
+            onEdgesChange={(changes) => {
+              const g = live.current
+              apply({ ...g, edges: applyEdgeChanges(changes, g.edges) }, 'ui')
+            }}
+            isValidConnection={(c) => canLink(live.current, c.source, c.target)}
+            onConnect={(c) => {
+              const g = live.current
+              if (canLink(g, c.source, c.target))
+                apply({ ...g, edges: [...g.edges, edge(c.source, c.target)] })
+            }}
+            onConnectEnd={(e, state) => {
+              if (
+                !state.isValid &&
+                state.fromHandle?.type === 'source' &&
+                !state.toNode &&
+                (e.target as Element)?.classList?.contains('react-flow__pane')
+              ) {
+                const p = 'changedTouches' in e ? e.changedTouches[0] : e
+                addGen(flow.screenToFlowPosition({ x: p.clientX, y: p.clientY }), [state.fromNode!.id])
+              }
+            }}
+            onNodeContextMenu={(e, n) => options(e, n.id)}
+            onPaneContextMenu={(e) => {
+              e.preventDefault()
+              pop({
+                type: 'add',
+                x: e.clientX,
+                y: e.clientY,
+                point: flow.screenToFlowPosition(point(e.clientX, e.clientY)),
+              })
+            }}
+            onEdgeDoubleClick={(_, e) => disconnect(e.source, e.target)}
+            onEdgeContextMenu={(e, edge) => {
+              e.preventDefault()
+              if (edge.selectable !== false) pop({ type: 'edge', x: e.clientX, y: e.clientY, id: edge.id })
+            }}
+            onDoubleClick={(e) => {
+              if ((e.target as Element).classList.contains('react-flow__pane'))
+                pop({
+                  type: 'add',
+                  x: e.clientX,
+                  y: e.clientY,
+                  point: flow.screenToFlowPosition(point(e.clientX, e.clientY)),
+                })
+            }}
+            defaultEdgeOptions={{ type: 'default', interactionWidth: 22 }}
+            connectionLineStyle={{ stroke: '#b499ff', strokeWidth: 2 }}
+          >
+            {!!scenes.length && (
+              <SceneFrames scenes={scenes} select={selectScene} edit={(id) => open({ type: 'shot', id })} />
+            )}
+            <Frames
+              nodes={graph.nodes}
+              pick={pick}
+              manage={(ids, frame) => setAction({ type: 'group', ids, frame })}
+            />
+            <Background gap={24} size={1.05} color="#333339" />
+            {map && (
+              <MiniMap
+                nodeColor="#8d80c1"
+                maskColor="#0008"
+                pannable
+                zoomable
+                style={{ bottom: 55, background: '#232329', height: 112, width: 172 }}
+              />
+            )}
+          </ReactFlow>
+          {navigation ? (
+            <Navigator graph={graph} close={() => navigate(false)} focus={focusNode} />
+          ) : (
+            !panel &&
+            !action &&
+            !menu && (
+              <SelectionBar
+                graph={graph}
+                apply={apply}
+                duplicate={duplicate}
+                remove={remove}
+                group={() => group()}
+                save={() => saveTemplate()}
+              />
+            )
+          )}
+          {!graph.nodes.length && (
+            <div className="blank">
+              <img src="/mark.svg" alt="" />
+              <h2>从一个镜头开始</h2>
+              <p>拖入图片、视频或音频，或从样例探索全参考生成。</p>
+              <div className="row">
+                <button className="primary" onClick={() => chooseFiles()}>
+                  <Upload />
+                  上传素材
+                </button>
+                <button className="minor" onClick={() => open({ type: 'templates' })}>
+                  <LayoutGrid />
+                  浏览模板
+                </button>
+              </div>
+            </div>
+          )}
+          <aside className="rail floating">
+            <Button title="添加节点" className="new" onClick={(e) => popup('add', e)}>
+              <Plus />
+            </Button>
+            <hr />
+            <Button title="选择 V" className={!hand ? 'active' : ''} onClick={() => setHand(false)}>
+              <MousePointer2 fill={!hand ? 'currentColor' : 'none'} />
+            </Button>
+            <Button title="平移 H" className={hand ? 'active' : ''} onClick={() => setHand(true)}>
+              <Hand />
+            </Button>
+            <hr />
+            <Button title="添加文本 T" onClick={() => addText()}>
+              <Type />
+            </Button>
+            <Button title="上传素材" onClick={() => chooseFiles()}>
+              <ImagePlus />
+            </Button>
+            <Button title="视频生成 G" onClick={() => addGen()}>
+              <Clapperboard />
+            </Button>
+            <hr />
+            <Button title="素材库" onClick={() => open({ type: 'assets' })}>
+              <Images />
+            </Button>
+            <Button title="模板库" onClick={() => open({ type: 'templates' })}>
+              <LayoutGrid />
+            </Button>
+          </aside>
+          <div className="view-tools">
+            <div className="floating">
+              <Button title="撤销" disabled={!canUndo} onClick={() => travel(true)}>
+                <Undo2 />
+              </Button>
+              <Button title="重做" disabled={!canRedo} onClick={() => travel(false)}>
+                <Redo2 />
+              </Button>
+            </div>
+            <div className="floating">
+              <Button title="缩小" onClick={() => void flow.zoomOut({ duration: 160 })}>
+                <Minus />
+              </Button>
+              <button
+                className="zoom"
+                title="重置为 100%"
+                onClick={() => void flow.zoomTo(1, { duration: 220 })}
+              >
+                {zoom}%
+              </button>
+              <Button title="放大" onClick={() => void flow.zoomIn({ duration: 160 })}>
+                <Plus />
+              </Button>
+              <span className="divider" />
+              <Button title="适应画布 F" onClick={() => void fit()}>
+                <Maximize />
+              </Button>
+            </div>
+          </div>
+          <div className="extra-tools floating">
+            <Button title={scenes.length ? '恢复场次排版' : '整理布局'} onClick={arrangeAll}>
+              <Workflow />
+            </Button>
+            <Button title="缩略地图" className={map ? 'active' : ''} onClick={() => setMap(!map)}>
+              <MapIcon />
+            </Button>
+            <span className="divider" />
+            <Button title="画布指南与快捷键" onClick={() => open({ type: 'help' })}>
+              <CircleHelp />
+            </Button>
+          </div>
+        </main>
+        {action && <WorkspaceDialog action={action} close={() => setAction(undefined)} done={finish} />}
+        {menu && renderMenu(menu)}
+        {panel && ['queue', 'timeline', 'compare'].includes(panel.type) ? (
+          <Suspense
+            fallback={
+              <div role="status" className="processing">
+                <LoaderCircle className="spin" />
+                正在加载工具…
+              </div>
+            }
+          >
+            {panel.type === 'timeline' ? (
+              <Timeline close={() => open(undefined)} focus={focusNode} />
+            ) : panel.type === 'compare' ? (
+              <Compare id={panel.id} close={() => open(undefined)} />
+            ) : (
+              <Queue
+                close={() => open(undefined)}
+                start={startQueue}
+                refresh={jobs}
+                health={health}
+                changeProject={changeProject}
+              />
+            )}
+          </Suspense>
+        ) : (
+          panel && (
+            <Panel
+              key={panel.type + panel.id}
+              {...{ panel, health, notify, resume, locate: focusNode, newProject }}
+              connect={() => refreshHealth(true)}
+              placeTemplate={placeTemplate}
+              close={() => open(undefined)}
+              setName={(name) => {
+                if (panel.id) edit(panel.id, { title: name })
+                else apply({ ...graph, name })
+                open(undefined)
+              }}
+              addFiles={() => chooseFiles(panel.id, panel.point)}
+              addAsset={(a) => {
+                placeMedia([a], panel.id, panel.point)
+                open(undefined)
+              }}
+            />
+          )
+        )}
+        {hoverDrop && <div className="drop">松开以添加素材</div>}
+        {processing && (
+          <div className="processing">
+            <LoaderCircle className="spin" />
+            {processing}
+          </div>
+        )}
+        {toast && (
+          <div role="status" className="toast">
+            {toast}
+          </div>
+        )}
+        <input
+          ref={files}
+          type="file"
+          hidden
+          multiple
+          accept=".png,.jpg,.jpeg,.webp,.mov,.mp4,.wav,.mp3"
+          onChange={(e) => {
+            void importFiles(Array.from(e.target.files || []), uploadTo.current.id, uploadTo.current.point)
+            e.target.value = ''
+          }}
+        />
+        <input
+          ref={projectFile}
+          type="file"
+          accept=".zip"
+          hidden
+          onChange={(e) => {
+            if (e.target.files?.[0]) void archive(e.target.files[0])
+            e.target.value = ''
+          }}
+        />
+      </div>
+    </Studio.Provider>
+  )
+}
+function App() {
+  const [init, ready] = useState<Initial>()
+  const [error, fail] = useState('')
+  async function load(id?: string) {
+    const state = await api<Initial>('state' + (id ? '?project=' + encodeURIComponent(id) : ''))
+    localStorage.setItem(savedKey, state.graph.id)
+    history.replaceState(null, '', '?project=' + encodeURIComponent(state.graph.id))
+    ready(state)
+  }
+  useEffect(() => {
+    void load(
+      new URLSearchParams(location.search).get('project') || localStorage.getItem(savedKey) || undefined,
+    )
+      .catch(() => load())
+      .catch((e) => fail(message(e)))
+  }, [])
+  if (!init)
+    return (
+      <div className="processing">
+        {error ? (
+          <>
+            {error}
+            <button onClick={() => location.reload()}>重试</button>
+          </>
+        ) : (
+          <LoaderCircle className="spin" />
+        )}
+      </div>
+    )
+  return (
+    <ReactFlowProvider key={init.graph.id}>
+      <Editor init={init} load={load} />
+    </ReactFlowProvider>
+  )
+}
+createRoot(document.getElementById('root')!).render(<App />)

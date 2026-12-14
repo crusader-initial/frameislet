@@ -1,0 +1,204 @@
+.node-navigator.floating {
+  --nav-top: 16px;
+  position: absolute;
+  z-index: 5;
+  top: var(--nav-top);
+  left: 90px;
+  width: min(352px, calc(100% - 24px));
+  max-height: min(560px, calc(100% - var(--nav-top) - 80px));
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  border-radius: 16px;
+  padding: 12px;
+  box-shadow: 0 14px 44px #0005;
+}
+main:has(.chapters) .node-navigator {
+  --nav-top: 70px;
+}
+.nav-heading,
+.nav-filters {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.nav-heading strong {
+  font-size: 15px;
+  color: #f2f1f6;
+}
+.nav-heading .icon {
+  margin-left: auto;
+}
+.nav-query {
+  position: relative;
+  color: var(--muted);
+}
+.nav-query > svg,
+.nav-query > button {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.nav-query > svg {
+  left: 11px;
+  pointer-events: none;
+}
+.nav-query > button {
+  right: 5px;
+}
+.nav-query input:not([type='range']) {
+  padding: 9px 36px;
+  font-size: 13px;
+  color: #f2f1f6;
+}
+.nav-filters {
+  justify-content: space-between;
+}
+.nav-filters select {
+  width: auto;
+  padding: 5px 8px;
+  border-radius: 7px;
+  color: #d8d7e2;
+  background: var(--surface);
+}
+.nav-results {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #52505e transparent;
+}
+.nav-results button {
+  width: 100%;
+  text-align: left;
+  padding: 9px;
+  gap: 11px;
+  color: #dcdce5;
+  border-radius: 9px;
+}
+.nav-results button[aria-selected='true'] {
+  background: #ad8aff22;
+  color: var(--purple);
+}
+.nav-results button[data-kind='image'] > svg:first-child {
+  color: #95c3f5;
+}
+.nav-results button[data-kind='audio'] > svg:first-child {
+  color: #f7ba91;
+}
+.nav-results button[data-kind='text'] > svg:first-child {
+  color: #f7d885;
+}
+.nav-results button > span {
+  flex: 1;
+  min-width: 0;
+}
+.nav-results b,
+.nav-results small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  font-weight: 500;
+}
+.nav-results small {
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 400;
+  color: #aaa9b6;
+}
+.nav-empty {
+  display: grid;
+  gap: 12px;
+  justify-items: center;
+  padding: 20px 0 36px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.selection-bar.floating {
+  position: absolute;
+  bottom: 21px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 24px);
+  width: max-content;
+  padding-inline: 8px;
+  gap: 3px;
+}
+.selection-count {
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--purple);
+  padding: 0 6px;
+  font-variant-numeric: tabular-nums;
+}
+.selection-align {
+  display: flex;
+  gap: 3px;
+}
+.selection-align button:nth-child(4),
+.selection-align button:nth-child(7) {
+  margin-left: 5px;
+}
+.selection-bar .selection-remove:hover {
+  color: #ff929b;
+  background: #ff717117;
+}
+@media (max-width: 1140px) {
+  .selection-bar.floating {
+    bottom: 74px;
+  }
+  .app:has(.selection-bar) .toast {
+    bottom: 124px;
+  }
+}
+@media (max-width: 920px) {
+  .node-navigator.floating {
+    left: 78px;
+  }
+  main:has(.selection-bar) .react-flow__minimap {
+    bottom: 110px !important;
+  }
+}
+@media (max-width: 760px), (max-height: 590px) {
+  .node-navigator.floating {
+    --nav-top: 65px;
+    left: 12px;
+  }
+  main:has(.chapters) .node-navigator {
+    --nav-top: 114px;
+  }
+  .selection-bar.floating {
+    bottom: 64px;
+  }
+}
+@media (max-width: 540px) {
+  .selection-bar.floating {
+    width: min(300px, calc(100% - 16px));
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .selection-align {
+    order: -1;
+    width: 100%;
+    justify-content: space-between;
+  }
+  main:has(.selection-bar) .react-flow__minimap {
+    bottom: 140px !important;
+  }
+  .app:has(.selection-bar) .toast {
+    bottom: 150px;
+  }
+}
+@media (max-height: 460px) {
+  .node-navigator.floating,
+  main:has(.chapters) .node-navigator {
+    --nav-top: 8px;
+    max-height: calc(100% - 16px);
+    gap: 5px;
+  }
+  .nav-empty {
+    padding: 0;
+  }
+}

@@ -1,0 +1,141 @@
+import express from 'express'
+import { createQueue } from './queue.mjs'
+import { registerTimeline } from './timeline.mjs'
+import { library } from './library.mjs'
+import { resolve } from 'node:path'
+import { createStore, fail } from './store.mjs'
+import { createClient, createH3 } from './h3.mjs'
+import { createSettings } from './settings.mjs'
+const port = Number(process.env.PORT || 4318)
+const root = resolve(process.env.H3_DATA || 'data')
+const store = createStore(root)
+const settings = createSettings(root)
+let h3 = createH3(store, settings.config())
+let queue = createQueue(store, h3)
+const app = express()
+app.disable('x-powered-by')
+app.use((req, res, next) => {
+  const host = req.headers.host
+  if (
+    !['127.0.0.1:' + req.socket.localPort, 'localhost:' + req.socket.localPort].includes(host) ||
+    (req.headers.origin && req.headers.origin !== 'http://' + host) ||
+    (req.method !== 'GET' && req.method !== 'HEAD' && req.headers['x-canvas'] !== '1')
+  )
+    return res.sendStatus(403)
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+  })
+  next()
+})
+app.use('/api', express.json({ limit: '8mb' }), (req, res, next) => {
+  res.set('Cache-Control', 'no-store')
+  next()
+})
+app.get('/api/health', async (req, res) => res.json(await h3.health()))
+app.get('/api/settings', (req, res) => res.json(settings.get()))
+app.post('/api/settings/test', async (req, res) => {
+  const client = createClient(settings.config(req.body))
+  res.json(await client.health())
+})
+function changeSettings(update) {
+  return (req, res) => {
+    if (queue.busy()) fail('任务执行中，请等任务结束后再更改模型配置', 409)
+    const result = update(req.body)
+    h3.close()
+    h3 = createH3(store, settings.config())
+    queue = createQueue(store, h3)
+    res.json(result)
+  }
+}
+app.post('/api/settings', changeSettings(settings.save))
+app.post('/api/settings/reset', changeSettings(settings.reset))
+const templates = library(root, store.allAssets)
+app.get('/api/templates', (req, res) => res.json(templates.list()))
+app.get('/api/templates/:id', (req, res) => res.json(templates.get(req.params.id)))
+app.post('/api/templates', (req, res) => res.json(templates.save(req.body)))
+app.post('/api/templates/remove', (req, res) => res.json(templates.remove(req.body.id)))
+app.get('/api/state', (req, res) => {
+  const { project } = req.query
+  const projects = store.projects.rows
+    .map(({ id, name, updated, nodes }) => ({ id, name, updated, count: nodes.length }))
+    .sort((a, b) => b.updated - a.updated)
+  const graph = store.projects.rows.find((g) => g.id === (project || projects[0].id))
+  if (!graph) fail('找不到画布', 404)
+  res.json({
+    projects,
+    graph,
+    assets: store.allAssets(),
+    runs: store.projectRuns(graph.id),
+    busy: queue.busy(),
+    queue: queue.current(),
+  })
+})
+app.get('/api/jobs', (req, res) =>
+  res.json({
+    runs: store.projectRuns(req.query.project),
+    assets: store.allAssets(),
+    busy: queue.busy(),
+    queue: queue.current(),
+  }),
+)
+app.post('/api/projects', (req, res) => res.json(store.saveProject(req.body.graph, req.body.revision)))
+app.get('/api/queue', (req, res) => res.json(queue.current()))
+app.post('/api/queue', (req, res) => res.json(queue.start(req.body)))
+app.post('/api/queue/control', (req, res) => res.json(queue.control(req.body)))
+app.post('/api/jobs', (req, res) => res.json(queue.manual(req.body)))
+app.post('/api/resume', (req, res) => res.json(queue.resumeJob(req.body.id, req.body.videoId)))
+app.post(
+  ['/api/assets', '/api/import-result'],
+  (req, res, next) => {
+    const limit = req.path === '/api/import-result' ? '512mb' : '30mb'
+    express.raw({ type: 'application/octet-stream', limit })(req, res, next)
+  },
+  async (req, res) => {
+    const name = req.query.name
+    if (
+      typeof name !== 'string' ||
+      !name ||
+      name.length > 255 ||
+      /[\\/\x00-\x1F]/.test(name) ||
+      !Buffer.isBuffer(req.body)
+    )
+      fail('无效文件')
+    const result = req.path === '/api/import-result'
+    if (result && !name.toLowerCase().endsWith('.mp4')) fail('工程包的成片应为 MP4')
+    res.json(await store.addAsset(req.body, name, result))
+  },
+)
+registerTimeline(app, store)
+app.use('/api', (req, res) => res.status(404).json({ error: '接口不存在' }))
+app.use('/media', express.static(store.media, { fallthrough: false, immutable: true, maxAge: '1y' }))
+app.use((err, req, res, next) => {
+  const error =
+    err.status === 413 ? '文件过大' : err.type === 'entity.parse.failed' ? 'JSON 格式错误' : err.message
+  res.status(err.status || 400).json({ error })
+})
+if (process.argv.includes('--dev')) {
+  const { createServer } = await import('vite')
+  const deny = [
+    '**/.env*',
+    '**/.git/**',
+    '**/.npmrc',
+    '**/*.{crt,pem,key,p12}',
+    '**/.h3-settings.json*',
+    '**/data/**',
+    '**/docs/LOCAL.md',
+    '**/output/**',
+    '**/scripts/episode.mjs',
+    '**/.playwright-cli/**',
+    root.replaceAll('\\', '/') + '/**',
+  ]
+  const vite = await createServer({
+    server: { middlewareMode: true, hmr: false, fs: { deny } },
+    appType: 'spa',
+  })
+  app.use(vite.middlewares)
+} else app.use(express.static(resolve('dist')))
+const listener = app.listen(port, '127.0.0.1', () =>
+  console.log('帧屿已启动 http://127.0.0.1:' + listener.address().port),
+)

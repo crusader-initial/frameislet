@@ -1,0 +1,7 @@
+data/
+dist/
+output/
+.playwright-cli/
+node_modules/
+package-lock.json
+shared/cases.json

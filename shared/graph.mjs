@@ -1,0 +1,242 @@
+export const defaults = { ratio: '16:9', duration: 5, steps: 12, seed: 3100 }
+export const ratios = ['16:9', '9:16', '1:1', '4:3', '3:4']
+export const list = {
+  boat: {
+    name: 'boat.png',
+    title: '红色纸船',
+    kind: 'image',
+    mime: 'image/png',
+    width: 1672,
+    height: 941,
+    size: 2025865,
+  },
+  canal: {
+    name: 'canal.png',
+    title: '江南水巷',
+    kind: 'image',
+    mime: 'image/png',
+    width: 1672,
+    height: 941,
+    size: 2598767,
+  },
+  motion: {
+    name: 'motion.mp4',
+    title: '漂流运镜',
+    kind: 'video',
+    mime: 'video/mp4',
+    width: 672,
+    height: 384,
+    duration: 5,
+    size: 750139,
+  },
+  lake: { name: 'lake.wav', title: '湖面水声', kind: 'audio', mime: 'audio/wav', duration: 5, size: 640078 },
+}
+export const samples = Object.entries(list).map(([id, item]) => ({
+  ...item,
+  id,
+  url: '/samples/' + item.name,
+}))
+export const labels = { image: '图', video: '视频', audio: '音频', text: '文本' }
+export const uid = () => crypto.randomUUID()
+export function node(id, x, y, data) {
+  return { id, type: 'studio', position: { x, y }, data }
+}
+export function generator(id, resultId, x, y, prompt = '', ratio = defaults.ratio) {
+  return [
+    node(id, x, y, { kind: 'generate', title: '视频生成', prompt, ...defaults, ratio }),
+    node(resultId, x + 490, y + 106, { kind: 'result', title: '生成结果', owner: id }),
+  ]
+}
+export function edge(source, target) {
+  return { id: source + '~' + target, source, target }
+}
+export function template(item, id = uid(), name = '') {
+  const base = { id, name: name || item?.title || '未命名画布', nodes: [], edges: [] }
+  if (!item) return base
+  const gen = uid(),
+    result = uid()
+  item.files.forEach((file, i) => {
+    const asset = samples.find((a) => a.name === file)
+    const source = uid()
+    base.nodes.push(
+      node(source, 0, 137 + (i - (item.files.length - 1) / 2) * 276, {
+        title: asset.title,
+        kind: asset.kind,
+        assetId: asset.id,
+      }),
+    )
+    base.edges.push(edge(source, gen))
+  })
+  base.nodes.push(...generator(gen, result, 424, 0, item.prompt, item.ratio))
+  base.edges.push(edge(gen, result))
+  return base
+}
+export function output(data, runs) {
+  return runs.find(
+    (r) => r.nodeId === data.owner && (data.runId ? r.id === data.runId : r.status === 'completed'),
+  )
+}
+export function inputs(graph, id, assets, runs) {
+  const count = { image: 0, audio: 0, video: 0, text: 0 }
+  return graph.edges
+    .filter((e) => e.target === id)
+    .map((e) => {
+      const data = graph.nodes.find((n) => n.id === e.source).data
+      const kind = data.kind === 'result' ? 'video' : data.kind
+      const label = labels[kind] + ++count[kind]
+      const asset = assets.find(
+        (a) => a.id === (data.kind === 'result' ? output(data, runs)?.assetId || data.assetId : data.assetId),
+      )
+      return { label, kind, source: e.source, title: data.title, text: data.text, asset }
+    })
+}
+export function assemble(graph, id, assets, runs) {
+  const { prompt, ratio, duration, steps, seed } = graph.nodes.find((n) => n.id === id).data
+  const refs = inputs(graph, id, assets, runs)
+  const texts = refs
+    .filter((r) => r.kind === 'text')
+    .map((r) => r.text?.trim())
+    .filter(Boolean)
+  return {
+    prompt: [...texts, prompt.trim()].filter(Boolean).join('\n\n'),
+    ratio,
+    duration,
+    steps,
+    seed,
+    files: refs
+      .filter((r) => r.kind !== 'text')
+      .map((r) => ({ id: r.asset?.id, label: r.label, title: r.title })),
+  }
+}
+export function check(input, assets) {
+  const { prompt, ratio, duration, steps, seed, files } = input
+  if (!prompt) return '请填写提示词或连接文本节点'
+  if (/【缺少(?:图|视频|音频)\d+】/.test(prompt)) return '提示词有已断开的引用，请替换「【缺少…】」标记'
+  if (!ratios.includes(ratio)) return '请检查画幅比例'
+  if (!Number.isInteger(duration) || duration < 4 || duration > 15) return '时长应为 4 到 15 秒的整数'
+  if (!Number.isSafeInteger(steps) || steps < 2) return '推理步数至少为 2，且须为整数'
+  if (!Number.isSafeInteger(seed) || seed < 0) return '种子应为非负安全整数'
+  if (!files.length || files.length > 12) return '请连接 1 到 12 份参考素材'
+  const counts = { image: 0, video: 0, audio: 0 },
+    time = { video: 0, audio: 0 }
+  for (const f of files) {
+    const a = assets.find((a) => a.id === f.id)
+    if (!a) return f.label + ' 尚无可用素材'
+    if (a.size > (a.kind === 'image' ? 30 : 15) * 1024 ** 2) return f.label + ' 超过大小限制，请先压缩'
+    counts[a.kind]++
+    if (a.kind !== 'image') {
+      if (!a.duration || a.duration < 2 || a.duration > 15.001) return f.label + ' 需要 2 到 15 秒'
+      time[a.kind] += a.duration
+    }
+  }
+  if (!counts.image && !counts.video) return '音频需要搭配图片或视频'
+  if (counts.image > 9 || counts.video > 3 || counts.audio > 3) return '最多 9 张图、3 段视频和 3 段音频'
+  if (time.video > 15.001 || time.audio > 15.001) return '视频、音频各自的总时长不能超过 15 秒'
+  return ''
+}
+export function fields(input) {
+  return {
+    prompt: input.prompt,
+    aspect_ratio: input.ratio,
+    short_edge: '768',
+    fps: '24',
+    num_inference_steps: String(input.steps),
+    seed: String(input.seed),
+    flow_shift: '12',
+    extra_params: JSON.stringify({ task: 'ref2va', duration: input.duration, audio_flow_shift: 3 }),
+  }
+}
+export function fileKey(files) {
+  return files.length === 1 && files[0].kind === 'image' ? 'input_reference' : 'input_references'
+}
+export function canLink(graph, source, target) {
+  const from = graph.nodes.find((n) => n.id === source),
+    to = graph.nodes.find((n) => n.id === target)
+  if (!from || !to || to.data.kind !== 'generate' || from.data.kind === 'generate' || source === target)
+    return false
+  if (graph.edges.some((e) => e.source === source && e.target === target)) return false
+  const visited = new Set([target])
+  for (const id of visited) for (const e of graph.edges) if (e.source === id) visited.add(e.target)
+  return !visited.has(source)
+}
+export const validId = (s) => typeof s === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(s)
+export function validateGraph(g) {
+  if (
+    !validId(g.id) ||
+    typeof g.name !== 'string' ||
+    !g.name.trim() ||
+    !Array.isArray(g.nodes) ||
+    !Array.isArray(g.edges)
+  )
+    throw Error('画布格式错误')
+  const ids = new Set()
+  for (const n of g.nodes) {
+    const d = n.data
+    if (
+      d.frame !== undefined &&
+      (!validId(d.frame?.id) ||
+        typeof d.frame.name !== 'string' ||
+        !d.frame.name.trim() ||
+        d.frame.name.length > 80)
+    )
+      throw Error('分组信息无效')
+    if (
+      d.scene &&
+      (typeof d.scene.name !== 'string' ||
+        typeof d.scene.id !== 'string' ||
+        !Number.isInteger(d.scene.index) ||
+        ![d.scene.x, d.scene.y].every(Number.isFinite))
+    )
+      throw Error('场次信息无效')
+    if (
+      d.shot &&
+      (d.kind !== 'generate' ||
+        typeof d.shot.code !== 'string' ||
+        typeof d.shot.sourceModel !== 'string' ||
+        typeof d.shot.mode !== 'string' ||
+        !Number.isFinite(d.shot.start) ||
+        !Number.isFinite(d.shot.end))
+    )
+      throw Error('分镜草稿无效')
+    if (
+      !validId(n.id) ||
+      ids.has(n.id) ||
+      !Number.isFinite(n.position.x) ||
+      !Number.isFinite(n.position.y) ||
+      typeof d.title !== 'string' ||
+      !['image', 'video', 'audio', 'text', 'generate', 'result'].includes(d.kind) ||
+      (d.kind === 'result' && (!validId(d.owner) || (d.assetId !== undefined && !validId(d.assetId)))) ||
+      (d.kind !== 'result' && d.owner !== undefined) ||
+      (d.kind === 'generate' &&
+        (typeof d.prompt !== 'string' ||
+          typeof d.ratio !== 'string' ||
+          ![d.seed, d.duration, d.steps].every(Number.isFinite))) ||
+      (d.kind === 'text' && typeof d.text !== 'string') ||
+      (['image', 'video', 'audio'].includes(d.kind) && !validId(d.assetId))
+    )
+      throw Error('无效节点')
+    ids.add(n.id)
+  }
+  const results = g.nodes.filter((n) => n.data.kind === 'result')
+  const generators = g.nodes.filter((n) => n.data.kind === 'generate')
+  // Storyboard drafts hold the shot itself. Reserve result space only on the first run.
+  if (
+    new Set(results.map((n) => n.data.owner)).size !== results.length ||
+    results.some((r) => !generators.some((n) => n.id === r.data.owner))
+  )
+    throw Error('生成节点与结果不匹配')
+  const rest = []
+  for (const gen of generators) {
+    const out = results.find((n) => n.data.owner === gen.id)
+    if (!out && gen.data.shot) continue
+    if (!out || !g.edges.some((e) => e.source === gen.id && e.target === out.id)) throw Error('缺少结果连线')
+    rest.push(edge(gen.id, out.id))
+  }
+  for (const e of g.edges) {
+    if (e.id !== edge(e.source, e.target).id) throw Error('无效连接')
+    if (results.some((n) => n.id === e.target)) continue
+    if (!canLink({ ...g, edges: rest }, e.source, e.target)) throw Error('连接重复或存在循环')
+    rest.push(e)
+  }
+  if (g.edges.length !== rest.length) throw Error('重复的结果连线')
+}

@@ -1,0 +1,39 @@
+# Dependencies and generated files
+node_modules/
+dist/
+output/
+coverage/
+.playwright-cli/
+*.log
+*.tsbuildinfo
+.DS_Store
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+.npmrc
+.h3-settings.json*
+*.pem
+*.key
+*.p12
+
+# Studio state, imports and generated media
+data/
+public/samples/
+docs/LOCAL.md
+scripts/episode.mjs
+*.zip
+*.mp4
+*.mov
+*.webm
+*.mp3
+*.wav
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+
+# Only the reviewed public demo may be tracked
+!docs/preview.png

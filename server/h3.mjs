@@ -1,0 +1,218 @@
+import { readFile } from 'node:fs/promises'
+import { assemble, check, fields, fileKey, validId } from '../shared/graph.mjs'
+import { fail } from './store.mjs'
+import { defaultBase, normalizeBase } from './settings.mjs'
+
+export const pending = (job) =>
+  ['submitting', 'queued', 'in_progress', 'downloading', 'retrying'].includes(job.status)
+export function createClient({ base = defaultBase, key = '', model = '' } = {}) {
+  base = normalizeBase(base)
+  const redact = (value) => (key ? value.replaceAll(key, '[已隐藏]') : value)
+  async function request(path, init = {}, binary = false, ms = 15000) {
+    const response = await fetch(base + path, {
+      ...init,
+      redirect: 'error',
+      signal: AbortSignal.timeout(ms),
+      headers: key ? { Authorization: 'Bearer ' + key } : {},
+    }).catch((e) => {
+      throw Error(
+        e.name === 'TimeoutError' ? '模型连接超时' : '无法连接模型，请检查服务地址、网络和重定向设置',
+      )
+    })
+    if (binary && response.ok) {
+      const data = Buffer.from(await response.arrayBuffer())
+      if (data.toString('ascii', 4, 8) !== 'ftyp') throw Error('模型未返回有效的 MP4')
+      return data
+    }
+    const text = await response.text()
+    let data
+    try {
+      data = JSON.parse(text)
+    } catch {}
+    if (!response.ok || data?.status === 'failed') {
+      const detail = data?.error?.message || data?.detail || data?.message || text
+      throw Object.assign(
+        Error(
+          'HTTP ' +
+            response.status +
+            ' ' +
+            redact(typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(0, 500),
+        ),
+        {
+          terminal: data?.status === 'failed' || [400, 404, 422].includes(response.status),
+          videoId: validId(data?.id) ? redact(data.id) : undefined,
+        },
+      )
+    }
+    if (!data && path !== '/health') throw Error('模型未返回 JSON')
+    return data
+  }
+  async function health() {
+    try {
+      await request('/health', {}, false, 4000)
+      const models = await request('/v1/models', {}, false, 4000)
+      const first = models.data?.[0]?.id
+      if (!Array.isArray(models.data) || (first !== undefined && typeof first !== 'string'))
+        throw Error('模型列表格式不正确')
+      const detected = redact(first || '')
+        .split('/')
+        .pop()
+      return {
+        ok: true,
+        endpoint: base,
+        model: model || detected || 'MiniMax-H3',
+      }
+    } catch (e) {
+      return { ok: false, endpoint: base, error: redact(e.message) }
+    }
+  }
+  return { base, request, health, redact }
+}
+export function createH3(store, { base: address, key, model = '', interval = 5000 } = {}) {
+  const { base, request, health, redact } = createClient({ base: address, key, model })
+  const { jobs } = store
+  const active = () => jobs.rows.find(pending)
+  const timers = new Map()
+  let onSettled
+
+  function update(job, patch) {
+    Object.assign(job, patch, { updated: Date.now() })
+    jobs.save(job)
+    if (!pending(job)) queueMicrotask(() => onSettled?.(job))
+  }
+  function schedule(job, delay = interval, errors = 0) {
+    clearTimeout(timers.get(job.id))
+    timers.set(
+      job.id,
+      setTimeout(() => poll(job, errors), delay),
+    )
+  }
+  async function poll(job, errors) {
+    timers.delete(job.id)
+    if (!pending(job)) return
+    const path = '/v1/videos/' + job.videoId
+    try {
+      const data = await request(path)
+      if (data.status === 'completed') {
+        update(job, { status: 'downloading', progress: 100, error: '' })
+        const buffer = await request(path + '/content', {}, true, 120000)
+        const asset = await store.addAsset(buffer, job.videoId + '.mp4', true)
+        update(job, { status: 'completed', assetId: asset.id, error: '' })
+      } else {
+        if (!['queued', 'in_progress'].includes(data.status)) throw Error('未知任务状态 ' + data.status)
+        update(job, { status: data.status, progress: Number(data.progress) || 0, error: '' })
+        schedule(job)
+      }
+    } catch (e) {
+      const status = e.terminal ? 'failed' : errors >= 4 ? 'paused' : 'retrying'
+      update(job, { status, error: redact(e.message) })
+      if (status === 'retrying') schedule(job, interval * (errors + 1), errors + 1)
+    }
+  }
+  async function send(job, files) {
+    let sent = false
+    try {
+      const form = new FormData()
+      const field = fileKey(files)
+      for (const asset of files) {
+        const data = await readFile(store.pathFor(asset))
+        form.append(field, new Blob([data], { type: asset.mime }), asset.name)
+      }
+      for (const [k, v] of Object.entries(fields(job.input))) form.append(k, v)
+      if (model) form.append('model', model)
+      await request('/health', {}, false, 5000)
+      sent = true
+      const data = await request('/v1/videos', { method: 'POST', body: form }, false, 120000)
+      if (!validId(data.id) || data.id !== redact(data.id)) throw Error('服务没有返回有效的任务 ID')
+      update(job, { videoId: data.id, status: 'queued' })
+      schedule(job, 0)
+    } catch (e) {
+      const unknown = sent && !e.terminal
+      update(job, {
+        status: unknown ? 'uncertain' : 'failed',
+        videoId: validId(e.videoId) ? e.videoId : job.videoId,
+        error: redact(e.message) + (unknown ? '。提交结果未知，请先核对远端任务，勿重复生成。' : ''),
+      })
+    }
+  }
+  function submit({ id, projectId, nodeId, revision, expected }, batch) {
+    if (!validId(id)) fail('无效的运行 ID')
+    const previous = jobs.rows.find((j) => j.id === id)
+    if (previous) return previous
+    if (active()) fail('另一个任务正在运行，请稍后再生成', 409)
+    const graph = store.projects.rows.find((g) => g.id === projectId)
+    if (!graph || graph.revision !== revision) fail('画布已变化，请保存后再试', 409)
+    if (!graph.nodes.some((n) => n.id === nodeId && n.data.kind === 'generate')) fail('请选择生成节点')
+    const assets = store.allAssets()
+    // The optional second argument is internal. A request body cannot supply
+    // run overrides or attach a manual generation to an existing queue.
+    const source = batch
+      ? {
+          ...graph,
+          nodes: graph.nodes.map((n) =>
+            batch.versions.has(n.data.owner)
+              ? { ...n, data: { ...n.data, runId: batch.versions.get(n.data.owner) } }
+              : n,
+          ),
+        }
+      : graph
+    const input = assemble(source, nodeId, assets, store.projectRuns(graph.id))
+    const error = check(input, assets)
+    if (error) fail(error)
+    if (expected && JSON.stringify(input) !== JSON.stringify(expected))
+      fail('参考素材发生变化，请再次确认', 409)
+    const files = input.files.map((f) => assets.find((a) => a.id === f.id))
+    const job = jobs.save({
+      id,
+      nodeId,
+      projectId,
+      endpoint: base,
+      queueId: batch?.id,
+      model: model || undefined,
+      created: Date.now(),
+      status: 'submitting',
+      progress: 0,
+      input,
+    })
+    void send(job, files)
+    return job
+  }
+  function resume(id, videoId) {
+    const job = jobs.rows.find((j) => j.id === id)
+    if (!job || !['paused', 'uncertain'].includes(job.status) || active()) fail('任务当前无法恢复')
+    if (job.endpoint !== base) fail('请先切回原模型服务 ' + job.endpoint + ' 再恢复任务', 409)
+    videoId = job.videoId || videoId
+    if (!validId(videoId)) fail('请填写有效的任务 ID')
+    update(job, { videoId, status: 'queued', error: '' })
+    schedule(job, 0)
+    return job
+  }
+  for (const job of jobs.rows) {
+    if (!pending(job) && !['paused', 'uncertain'].includes(job.status)) continue
+    // Keep legacy resumable jobs bound to the service in use before any switch.
+    if (!job.endpoint) update(job, { endpoint: base })
+    if (!pending(job)) continue
+    if (job.endpoint !== base)
+      update(job, {
+        status: validId(job.videoId) ? 'paused' : 'uncertain',
+        error: '模型服务已变更，请切回 ' + job.endpoint + ' 再恢复任务',
+      })
+    else if (validId(job.videoId)) schedule(job, 0)
+    else update(job, { status: 'uncertain', error: '服务在提交时中断，请核对远端任务 ID 后恢复。' })
+  }
+  return {
+    base,
+    model,
+    health,
+    submit,
+    resume,
+    active,
+    onSettled: (fn) => {
+      onSettled = fn
+    },
+    close: () => {
+      onSettled = undefined
+      timers.forEach(clearTimeout)
+    },
+  }
+}

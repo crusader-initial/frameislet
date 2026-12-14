@@ -1,0 +1,44 @@
+{
+  "name": "h3-canvas",
+  "private": true,
+  "type": "module",
+  "version": "1.2.0",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env server/index.mjs --dev",
+    "build": "tsc --noEmit && vite build",
+    "start": "node --env-file-if-exists=.env server/index.mjs",
+    "test": "node --test tests/*.test.mjs scripts/release.test.mjs",
+    "demo": "node scripts/demo.mjs",
+    "prebuild": "node scripts/demo.mjs",
+    "predev": "node scripts/demo.mjs",
+    "pretest": "node scripts/demo.mjs",
+    "release:source": "node scripts/release.mjs",
+    "release:check": "node scripts/release.mjs --check",
+    "release:verify": "node scripts/release.mjs --verify"
+  },
+  "dependencies": {
+    "@xyflow/react": "12.12.1",
+    "express": "5.2.1",
+    "fflate": "0.8.2",
+    "lucide-react": "0.562.0",
+    "react": "19.2.4",
+    "react-dom": "19.2.4"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "prettier": "3.8.1",
+    "typescript": "5.9.3",
+    "vite": "7.3.6"
+  },
+  "license": "MIT",
+  "description": "帧屿 · 本地优先的多模态视频工作流画布，支持自部署 H3 Ref2VA HTTP 服务",
+  "homepage": "https://github.com/crusader-initial/h3-canvas#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/crusader-initial/h3-canvas.git"
+  }
+}

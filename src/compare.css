@@ -1,0 +1,347 @@
+.dialog.compare-dialog {
+  width: min(1120px, 96vw);
+  max-height: 94dvh;
+  --lane-a: #c3acff;
+  --lane-b: #82e2ce;
+}
+.compare-dialog > header svg:first-child {
+  width: 19px;
+}
+.compare-dialog > header small {
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: #31313b;
+  color: #cecada;
+}
+.compare-dialog .panel-body {
+  padding: 16px 20px 20px;
+}
+.compare-pickers,
+.compare-pair,
+.compare-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.compare-pickers {
+  position: relative;
+  margin-bottom: 12px;
+  column-gap: 50px;
+}
+.compare-pickers label,
+.compare-clip-info,
+.compare-clip-info small,
+.compare-transport,
+.compare-progress,
+.compare-buttons,
+.compare-sound,
+.compare-values {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.compare-pickers label:first-child,
+.compare-data:first-child {
+  --tone: var(--lane-a);
+}
+.compare-pickers label:nth-child(2),
+.compare-data:nth-child(2) {
+  --tone: var(--lane-b);
+}
+.compare-pickers label b {
+  display: grid;
+  place-items: center;
+  color: #181623;
+  background: var(--tone);
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 700;
+}
+.compare-pickers select {
+  padding: 7px 9px;
+  min-width: 0;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.compare-swap {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+.compare-players {
+  outline: none;
+}
+.compare-screen {
+  position: relative;
+  display: grid;
+  align-items: center;
+  height: clamp(190px, min(42dvh, 40vw), 490px);
+  background: #0f0f12;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--stroke);
+  cursor: pointer;
+}
+.compare-screen .compare-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.compare-screen p {
+  text-align: center;
+  padding: 0 15px;
+}
+.compare-hold {
+  position: absolute;
+  bottom: 10px;
+  right: 10px;
+  background: #121217cf;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  pointer-events: none;
+}
+.compare-clip-info {
+  font-variant-numeric: tabular-nums;
+  min-height: 42px;
+  font-size: 12px;
+  color: #acabba;
+  flex-wrap: wrap;
+  padding: 7px 1px;
+}
+.compare-clip-info > span {
+  margin-right: auto;
+}
+.compare-clip-info small {
+  gap: 3px;
+  color: var(--green);
+}
+.compare-clip-info svg {
+  width: 13px;
+  height: 13px;
+}
+.compare-clip-info .compare-pin {
+  padding: 5px 9px;
+  color: #d1c0f8;
+  gap: 5px;
+  background: #b4a1ed17;
+  font-size: 12px;
+}
+.compare-transport {
+  background: #17171c;
+  border: 1px solid #393942;
+  border-radius: 11px;
+  padding: 7px 11px;
+  gap: 20px;
+  margin: 6px 0 8px;
+}
+.compare-buttons {
+  gap: 4px;
+}
+.compare-buttons .compare-play {
+  background: var(--lane-a);
+  color: #18131d;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+}
+.compare-buttons .compare-play:hover:not(:disabled) {
+  background: #dacaff;
+  color: #18131d;
+}
+.compare-progress {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.compare-progress time:last-child {
+  color: #9998a7;
+}
+.compare-seek {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+.compare-seek:focus-visible {
+  outline: 1px solid var(--purple);
+  outline-offset: 4px;
+}
+.compare-sound {
+  gap: 2px;
+}
+.compare-sound button {
+  padding: 5px 8px;
+  font-size: 12px;
+  color: #adadba;
+  height: 30px;
+  gap: 5px;
+}
+.compare-sound button[aria-pressed='true'] {
+  background: #34333f;
+  color: #ebe1ff;
+}
+.compare-sound svg {
+  width: 15px;
+}
+.compare-help {
+  font-size: 12px;
+  color: #aaa8b8;
+  text-align: center;
+  line-height: 1.6;
+}
+.compare-details {
+  margin-top: 16px;
+  border-top: 1px solid var(--stroke);
+  padding-top: 14px;
+  font-size: 13px;
+}
+.compare-data {
+  min-width: 0;
+}
+.compare-data strong {
+  color: var(--tone);
+}
+.compare-data time {
+  font-size: 12px;
+  color: #aaa9b6;
+  margin-left: 10px;
+}
+.compare-values {
+  flex-wrap: wrap;
+  margin-top: 8px;
+  gap: 5px;
+}
+.compare-values span {
+  background: #2c2c34;
+  border: 1px solid #383840;
+  border-radius: 6px;
+  padding: 3px 7px;
+  color: #cdcad6;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.compare-files span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.compare-data .diff,
+.compare-data mark {
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 11%, transparent);
+  border-color: color-mix(in srgb, var(--tone) 22%, transparent);
+}
+.compare-data mark {
+  border-radius: 3px;
+  padding: 1px 0;
+}
+.compare-data h4 {
+  margin: 14px 0 5px;
+  font-size: 13px;
+}
+.compare-data h4 small {
+  margin-left: 5px;
+  font-weight: 400;
+}
+.compare-data p {
+  margin: 5px 0 0;
+  color: #d2cfde;
+}
+.compare-empty,
+.compare-placeholder {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding: 20px;
+  text-align: center;
+  cursor: default;
+}
+.compare-placeholder {
+  border-style: dashed;
+}
+.compare-empty {
+  min-height: 310px;
+}
+.compare-empty svg,
+.compare-placeholder svg {
+  width: 34px;
+  height: 34px;
+  color: var(--muted);
+  margin-bottom: 13px;
+}
+.compare-empty p,
+.compare-placeholder p {
+  color: #b5b4c2;
+  font-size: 13px;
+  margin: 6px 0 14px;
+}
+@media (max-width: 760px) {
+  .compare-dialog .panel-body {
+    padding: 12px;
+  }
+  .compare-pair,
+  .compare-details {
+    gap: 8px;
+  }
+  .compare-transport {
+    gap: 5px;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  .compare-progress {
+    flex-basis: 100%;
+    order: -1;
+  }
+  .compare-clip-info {
+    gap: 3px;
+  }
+  .compare-clip-info > span {
+    width: 100%;
+  }
+  .compare-clip-info small {
+    margin-right: auto;
+  }
+  .compare-clip-info .compare-pin {
+    padding: 5px;
+  }
+  .compare-data time {
+    display: block;
+    margin: 2px 0 0;
+  }
+  .compare-pickers {
+    column-gap: 34px;
+  }
+  .compare-pickers label {
+    gap: 5px;
+  }
+  .compare-pickers label b {
+    height: 24px;
+    width: 24px;
+    font-size: 12px;
+  }
+  .compare-pickers select {
+    padding: 7px 4px;
+    font-size: 12px;
+  }
+  .compare-placeholder,
+  .compare-screen p {
+    padding: 5px;
+  }
+  .compare-help {
+    font-size: 11px;
+  }
+  .compare-screen {
+    height: clamp(155px, 33dvh, 315px);
+  }
+}

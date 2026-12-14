@@ -1,0 +1,215 @@
+import { execFile } from 'node:child_process'
+import { createReadStream } from 'node:fs'
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { pipeline } from 'node:stream/promises'
+import { promisify } from 'node:util'
+import { timeline, exportProblem } from '../shared/timeline.mjs'
+import { validId } from '../shared/graph.mjs'
+import { fail } from './store.mjs'
+
+const exec = promisify(execFile)
+
+// Only accept videos already bound to visible results in this exact project.
+// Paths and durations always come from the local store.
+export function resolveClips(store, request) {
+  const { projectId, revision, clips } = request || {}
+  if (!validId(projectId) || !Array.isArray(clips)) fail('时间线请求无效')
+  const graph = store.projects.rows.find((g) => g.id === projectId)
+  if (!graph) fail('画布不存在', 404)
+  if (!Number.isInteger(revision) || graph.revision !== revision) fail('画布已更新，请重新打开时间线', 409)
+  const limit = exportProblem(clips.length, 0)
+  if (limit) fail(limit)
+  const { shots } = timeline(graph, store.allAssets(), store.projectRuns(projectId))
+  const available = new Map(shots.map((s) => [s.id, s.video]))
+  let total = 0
+  const files = clips.map((clip) => {
+    const video = available.get(clip?.nodeId)
+    if (!video || video.id !== clip.assetId) fail('镜头已更新或不可用，请重新确认时间线', 409)
+    available.delete(clip.nodeId)
+    total += video.duration
+    if (!video.width || !video.height || video.width * video.height > 4096 * 4096)
+      fail('镜头尺寸超出本机粗剪范围')
+    return { path: store.pathFor(video), width: video.width, height: video.height, duration: video.duration }
+  })
+  const problem = exportProblem(files.length, total)
+  if (problem) fail(problem)
+  return files
+}
+
+async function command(binary, args, signal) {
+  try {
+    const { stdout } = await exec(binary, args, {
+      signal,
+      timeout: 120000,
+      maxBuffer: 1024 * 1024,
+      windowsHide: true,
+    })
+    return stdout
+  } catch (e) {
+    if (signal.aborted) throw e
+    if (e.code === 'ENOENT') fail('请安装 FFmpeg 和 ffprobe 后再导出')
+    fail(e.killed ? '镜头转码超时，请缩短片段' : '粗剪失败，请检查本地成片、磁盘空间及 FFmpeg 编码支持')
+  }
+}
+
+// Normalize one file at a time to bound decoder memory. PCM intermediates
+// avoid per-clip AAC priming offsets, and only the final mux encodes AAC.
+export async function renderClips(files, folder, signal) {
+  const ffmpeg = process.env.FFMPEG || 'ffmpeg'
+  const ffprobe = process.env.FFPROBE || 'ffprobe'
+  const first = files[0]
+  const ratio = Math.min(1, 1280 / Math.max(first.width, first.height))
+  const even = (v) => Math.max(2, 2 * Math.round((v * ratio) / 2))
+  const w = even(first.width),
+    h = even(first.height)
+  const prefix = ['-v', 'error', '-nostdin']
+  const source = ['-protocol_whitelist', 'file', '-format_whitelist', 'mov']
+  const entries = []
+  for (const [i, clip] of files.entries()) {
+    signal.throwIfAborted()
+    const hasAudio =
+      (
+        await command(
+          ffprobe,
+          [
+            '-v',
+            'error',
+            ...source,
+            '-select_streams',
+            'a:0',
+            '-show_entries',
+            'stream=index',
+            '-of',
+            'csv=p=0',
+            clip.path,
+          ],
+          signal,
+        )
+      ).trim() !== ''
+    const name = i + '.mkv'
+    const duration = (Math.max(1, Math.round(24 * clip.duration)) / 24).toFixed(6)
+    await command(
+      ffmpeg,
+      [
+        ...prefix,
+        ...source,
+        '-threads',
+        '2',
+        '-i',
+        clip.path,
+        ...(!hasAudio ? ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'] : []),
+        '-map',
+        '0:V:0',
+        '-map',
+        hasAudio ? '0:a:0' : '1:a:0',
+        '-map_metadata',
+        '-1',
+        '-map_chapters',
+        '-1',
+        '-vf',
+        'setpts=PTS-STARTPTS,fps=24,scale=' +
+          w +
+          ':' +
+          h +
+          ':force_original_aspect_ratio=decrease:force_divisible_by=2,pad=' +
+          w +
+          ':' +
+          h +
+          ':(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop_duration=' +
+          duration,
+        '-af',
+        'asetpts=PTS-STARTPTS,aresample=48000,apad',
+        '-t',
+        duration,
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '20',
+        '-maxrate',
+        '5000k',
+        '-bufsize',
+        '8000k',
+        '-threads',
+        '2',
+        '-c:a',
+        'pcm_s16le',
+        '-ar',
+        '48000',
+        '-ac',
+        '2',
+        join(folder, name),
+      ],
+      signal,
+    )
+    entries.push("file '" + name + "'")
+  }
+  const manifest = join(folder, 'shots.txt')
+  await writeFile(manifest, entries.join('\n') + '\n')
+  const dest = join(folder, 'rough-cut.mp4')
+  await command(
+    ffmpeg,
+    [
+      ...prefix,
+      '-protocol_whitelist',
+      'file',
+      '-f',
+      'concat',
+      '-safe',
+      '1',
+      '-i',
+      manifest,
+      '-map',
+      '0:v:0',
+      '-map',
+      '0:a:0',
+      '-c:v',
+      'copy',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '160k',
+      '-movflags',
+      '+faststart',
+      dest,
+    ],
+    signal,
+  )
+  return dest
+}
+
+export function registerTimeline(app, store) {
+  let busy = false
+  app.post('/api/timeline/export', async (req, res) => {
+    if (busy) fail('本机正在导出另一条时间线，请稍后再试', 409)
+    const files = resolveClips(store, req.body)
+    busy = true
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    res.once('close', abort)
+    let dir
+    try {
+      dir = await mkdtemp(join(tmpdir(), 'canvas-export-'))
+      const file = await renderClips(files, dir, controller.signal)
+      const { size } = await stat(file)
+      res.set({
+        'Content-Type': 'video/mp4',
+        'Content-Disposition': 'attachment; filename="rough-cut.mp4"',
+        'Content-Length': String(size),
+      })
+      await pipeline(createReadStream(file), res)
+    } catch (e) {
+      if (!controller.signal.aborted && !res.headersSent) {
+        if (e.status) throw e
+        fail('无法导出，请检查本机临时目录和磁盘空间', 500)
+      }
+    } finally {
+      res.off('close', abort)
+      if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
+      busy = false
+    }
+  })
+}

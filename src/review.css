@@ -1,0 +1,147 @@
+.review-summary {
+  background: #af8bff10;
+  border: 1px solid #af8bff26;
+  border-radius: 12px;
+  padding: 13px 15px;
+  font-size: 13px;
+  color: #ccc3e1;
+  font-variant-numeric: tabular-nums;
+}
+.review-summary > div,
+.review-line,
+.review-filters {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.review-summary > div {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.review-summary strong {
+  font-size: 16px;
+  color: #f4efff;
+}
+.review-summary > div + div {
+  margin-top: 8px;
+}
+.review-summary progress {
+  width: 50%;
+  height: 6px;
+  accent-color: var(--purple);
+}
+.review-filters {
+  position: sticky;
+  top: -21px;
+  z-index: 1;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 12px 0;
+  background: var(--panel);
+  border-bottom: 1px solid var(--stroke);
+}
+.review-filters button {
+  padding: 6px 4px;
+  flex: 1 0 auto;
+  color: #b9b9c4;
+  font-size: 12px;
+  gap: 4px;
+}
+.review-filters button[aria-pressed='true'] {
+  background: #ae8aff26;
+  color: var(--purple);
+}
+.review-shot {
+  border-bottom: 1px solid var(--stroke);
+  padding: 13px 0;
+}
+.review-shot h4:first-child {
+  color: #cfbfef;
+  font-size: 13px;
+  margin: 4px 0 14px;
+  overflow-wrap: anywhere;
+}
+.review-cover {
+  position: relative;
+  overflow: hidden;
+  width: 66px;
+  height: 48px;
+  flex-shrink: 0;
+  background: #151518;
+  color: var(--muted);
+}
+.review-cover img,
+.review-cover video {
+  width: 100%;
+  height: 100%;
+}
+.review-cover svg:nth-child(2) {
+  position: absolute;
+  color: white;
+  filter: drop-shadow(0 2px 3px #000);
+}
+.review-locate {
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 4px;
+  font-size: 13px;
+  gap: 4px;
+}
+.review-locate > * {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.review-locate b {
+  color: var(--purple);
+  font-weight: 500;
+}
+.review-locate .done {
+  color: var(--green);
+}
+.review-locate .running {
+  color: #95c3f5;
+}
+.review-locate .issue,
+.review-problem {
+  color: #ffa28d;
+}
+.review-problem {
+  font-size: 12px;
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+.review-context,
+.review-history {
+  font-size: 12px;
+  color: #bdbbc9;
+  gap: 4px;
+  padding: 5px;
+}
+.review-history {
+  margin-top: 3px;
+  color: var(--purple);
+  white-space: normal;
+}
+.review-empty {
+  padding: 36px 8px;
+  color: #aaaaba;
+  text-align: center;
+  display: grid;
+  justify-items: center;
+  gap: 9px;
+  font-size: 13px;
+}
+@media (max-width: 420px) {
+  .review-cover {
+    width: 50px;
+  }
+  .review-context svg {
+    display: none;
+  }
+  .review-line {
+    gap: 5px;
+  }
+}

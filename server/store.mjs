@@ -1,0 +1,173 @@
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+  renameSync,
+  existsSync,
+  statSync,
+} from 'node:fs'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { join, resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import { template, samples, validId, uid, validateGraph } from '../shared/graph.mjs'
+
+export function fail(message, status = 400) {
+  throw Object.assign(new Error(message), { status })
+}
+const formats = {
+  png: ['image/png', 'png'],
+  jpg: ['image/jpeg', 'mjpeg'],
+  webp: ['image/webp', 'webp'],
+  mp4: ['video/mp4', 'h264', 'hevc'],
+  mov: ['video/quicktime', 'h264', 'hevc'],
+  wav: ['audio/wav'],
+  mp3: ['audio/mpeg'],
+}
+export function createStore(root) {
+  root = resolve(root)
+  const media = join(root, 'media')
+  mkdirSync(media, { recursive: true })
+  function collection(folder) {
+    const dir = join(root, folder)
+    mkdirSync(dir, { recursive: true })
+    const rows = readdirSync(dir)
+      .filter((s) => s.endsWith('.json'))
+      .map((s) => JSON.parse(readFileSync(join(dir, s), 'utf8')))
+    return {
+      rows,
+      save(row) {
+        if (!validId(row.id)) fail('无效 ID')
+        const path = join(dir, row.id + '.json')
+        writeFileSync(path + '.tmp', JSON.stringify(row, null, 2), { mode: 0o600 })
+        renameSync(path + '.tmp', path)
+        const index = rows.findIndex((r) => r.id === row.id)
+        if (index === -1) rows.push(row)
+        else rows[index] = row
+        return row
+      },
+    }
+  }
+  const projects = collection('projects'),
+    jobs = collection('jobs'),
+    queues = collection('queues'),
+    assets = collection('assets')
+  const cases = JSON.parse(readFileSync('shared/cases.json', 'utf8'))
+  const builtins = samples.map((a) => ({ ...a, size: statSync(resolve('public/samples', a.name)).size }))
+  const allAssets = () => [...assets.rows].sort((a, b) => b.created - a.created).concat(builtins)
+  const projectRuns = (id) =>
+    jobs.rows.filter((j) => j.projectId === id).sort((a, b) => b.created - a.created)
+  const pathFor = (a) =>
+    samples.some((s) => s.id === a.id) ? resolve('public/samples', a.name) : join(media, a.filename)
+  function saveProject(g, revision) {
+    validateGraph(g)
+    const available = new Map(allAssets().map((a) => [a.id, a.kind]))
+    for (const { data } of g.nodes) {
+      if (data.assetId && available.get(data.assetId) !== (data.kind === 'result' ? 'video' : data.kind))
+        fail('请检查素材类型或重新导入素材')
+    }
+    const current = projects.rows.find((p) => p.id === g.id)
+    if ((current?.revision ?? 0) !== revision) fail('另一窗口已更新这个画布。请先导出备份，再刷新页面。', 409)
+    const clean = {
+      id: g.id,
+      name: g.name.trim().slice(0, 100),
+      nodes: g.nodes.map((n) => ({ id: n.id, position: n.position, data: n.data, type: 'studio' })),
+      edges: g.edges.map(({ id, source, target }) => ({ id, source, target })),
+      revision: revision + 1,
+      updated: Date.now(),
+    }
+    return projects.save(clean)
+  }
+  if (!projects.rows.length)
+    saveProject(
+      template(
+        cases.find((c) => c.key === 'pair'),
+        uid(),
+      ),
+      0,
+    )
+
+  async function addAsset(buffer, name, generated = false) {
+    const ext = name
+      .split('.')
+      .pop()
+      .toLowerCase()
+      .replace(/^jpeg$/, 'jpg')
+    if (!Object.hasOwn(formats, ext)) fail('支持 PNG、JPEG、WebP、MP4、MOV、WAV 和 MP3')
+    const [mime, ...codecs] = formats[ext],
+      kind = mime.split('/')[0]
+    const limit = kind === 'image' ? 30 : 15
+    if (!buffer.length || (!generated && buffer.length > limit * 1024 ** 2))
+      fail('文件为空或超过 ' + limit + ' MiB')
+    const id = createHash('sha256').update(buffer).digest('hex')
+    const filename = id + '.' + ext
+    const path = join(media, filename)
+    const existing = assets.rows.find((a) => a.id === id)
+    if (existing && existsSync(pathFor(existing))) {
+      if (existing.kind !== kind || existing.mime !== mime) fail('文件扩展名和已保存的同一素材不同')
+      return existing
+    }
+    const temp = join(media, uid() + '.' + ext)
+    writeFileSync(temp, buffer, { mode: 0o600 })
+    try {
+      const { stdout } = await promisify(execFile)(
+        process.env.FFPROBE || 'ffprobe',
+        [
+          '-v',
+          'error',
+          '-protocol_whitelist',
+          'file',
+          '-format_whitelist',
+          'png_pipe,jpeg_pipe,webp_pipe,mov,wav,mp3,image2',
+          '-show_entries',
+          'format=duration,format_name:stream=codec_type,codec_name,width,height,duration',
+          '-of',
+          'json',
+          temp,
+        ],
+        { timeout: 15000 },
+      ).catch((e) =>
+        fail(
+          e.code === 'ENOENT' ? '请安装 FFmpeg 或配置 FFPROBE 路径' : '无法读取媒体，请检查文件格式与编码',
+        ),
+      )
+      const info = JSON.parse(stdout)
+      const stream = info.streams?.find((s) => s.codec_type === (kind === 'audio' ? 'audio' : 'video'))
+      if (
+        !stream ||
+        (codecs.length && !codecs.includes(stream.codec_name)) ||
+        (kind === 'audio' && info.format.format_name !== ext) ||
+        (kind === 'video' && !info.format.format_name.includes('mov'))
+      )
+        fail('文件内容与格式不匹配，视频需使用 H.264 或 H.265')
+      const duration = kind === 'image' ? undefined : Number(info.format.duration || stream.duration)
+      if (
+        kind !== 'image' &&
+        (!Number.isFinite(duration) || (!generated && (duration < 2 || duration > 15.001)))
+      )
+        fail('音视频必须为 2 到 15 秒')
+      const asset = {
+        id,
+        name,
+        filename,
+        title: name.replace(/\.[^.]+$/, ''),
+        mime,
+        kind,
+        size: buffer.length,
+        url: '/media/' + filename,
+        duration,
+        width: stream.width,
+        height: stream.height,
+        created: Date.now(),
+        generated,
+      }
+      renameSync(temp, path)
+      return assets.save(asset)
+    } finally {
+      const { unlink } = await import('node:fs/promises')
+      await unlink(temp).catch(() => {})
+    }
+  }
+  return { media, projects, jobs, queues, allAssets, projectRuns, saveProject, pathFor, addAsset }
+}

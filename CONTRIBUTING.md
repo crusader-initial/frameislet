@@ -1,0 +1,35 @@
+# 参与开发
+
+请准备 Node.js 20.19 或更高的受支持版本、npm 和包含 ffprobe、libx264 的 FFmpeg。运行 `npm ci` 安装锁定版本。开发命令与配置见 [README](README.md)。
+
+## 提交前
+
+1. 用原创或合成的素材复现问题。涉及生成接口时优先使用 `tests/mock.mjs`，避免要求贡献者提供真实密钥或使用 GPU。
+2. 为改动补充测试。运行 `npm test` 和 `npm run build`。发布检查回归测试包含在 `npm test` 中。
+3. 检查待提交文件，确认没有个人项目、本机配置、素材、凭据和日志。说明变更影响、验证结果和需要的迁移步骤。
+
+## 源码包
+
+```sh
+npm run release:check
+npm run release:source
+npm run release:verify
+```
+
+第一步检查白名单中的源码。第二步在 `output/release/` 生成源码 ZIP 和 SHA-256 摘要。第三步将压缩包内每个文件与当前源码比对，并核对摘要。新增文件需要同步更新 `scripts/release.mjs` 的白名单。演示媒体由 `scripts/demo.mjs` 在本地生成。
+
+若修改 `shared/cases.json`，请逐条确认示例文案可以公开分发。复核后用下列命令计算去除 JSON 排版差异的 SHA-256 摘要，再替换 `scripts/release.mjs` 中的演示摘要。
+
+```sh
+node -e "console.log(require('node:crypto').createHash('sha256').update(JSON.stringify(require('./shared/cases.json'))).digest('hex'))"
+```
+
+公开截图仅允许使用空工作区和本地生成的公开示例。请在更新 `docs/preview.png` 前检查完整画面，确认不含个人项目、私有地址、账号或密钥，再用 `shasum -a 256 docs/preview.png` 计算摘要并更新发布脚本。
+
+检查会拦截常见的明文凭据、私网地址、用户目录、内嵌媒体和非标准依赖来源。自动检查无法判断任意文案的来源或授权，请人工复核示例、界面文案及外部链接。打包后在空目录解压，进入项目目录再运行 `npm ci`、`npm test` 和 `npm run build`，确认没有依赖本机文件。这些命令只在本地生成并检查源码包。
+
+## 许可范围
+
+本项目的原创代码、文档及示例生成脚本采用 [MIT 许可证](LICENSE)。用户项目、输入素材、生成内容、模型服务及权重不在该许可范围内。请仅提交有权按项目许可分发的内容。
+
+源码包不捆绑 npm 依赖或 FFmpeg。第三方软件保留各自的许可。可在 `package-lock.json` 查看依赖元数据，在 `npm ci` 后检查各包自带的许可和声明文件。例如 `node_modules/lucide-react/LICENSE` 同时列出了 Lucide 和 Feather 的声明。分发编译产物前，请核对其中包含的第三方组件和适用声明。
