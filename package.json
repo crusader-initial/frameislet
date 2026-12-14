@@ -1,5 +1,5 @@
 {
-  "name": "h3-canvas",
+  "name": "frameislet",
   "private": true,
   "type": "module",
   "version": "1.2.0",
@@ -35,10 +35,10 @@
     "vite": "7.3.6"
   },
   "license": "MIT",
-  "description": "帧屿 · 本地优先的多模态视频工作流画布，支持自部署 H3 Ref2VA HTTP 服务",
-  "homepage": "https://github.com/crusader-initial/h3-canvas#readme",
+  "description": "FrameIslet 帧屿 · 本地优先的多模态视频工作流画布，支持自部署 H3 Ref2VA HTTP 服务",
+  "homepage": "https://github.com/crusader-initial/frameislet#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/crusader-initial/h3-canvas.git"
+    "url": "git+https://github.com/crusader-initial/frameislet.git"
   }
 }

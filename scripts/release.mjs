@@ -150,7 +150,7 @@ function validateMetadata(files) {
   const pkg = json('package.json')
   const lock = json('package-lock.json')
   if (
-    pkg.name !== 'h3-canvas' ||
+    pkg.name !== 'frameislet' ||
     typeof pkg.version !== 'string' ||
     !/^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/i.test(pkg.version)
   )

@@ -1,8 +1,8 @@
-# 帧屿 · H3 Canvas
+# FrameIslet · 帧屿
 
-**Local-first infinite canvas for self-hosted H3 video workflows**
+**A local-first infinite canvas for AI filmmaking**
 
-Connect visual and audio references, queue dependent shots, compare takes in sync, and assemble local MP4 rough cuts. Includes a Chinese-language editor and an offline demo. Model weights and an inference server are not included.
+Connect visual and audio references, queue dependent shots, compare takes in sync, and assemble local MP4 rough cuts. FrameIslet includes a Chinese-language editor, an offline demo and an adapter for self-hosted H3 Ref2VA servers. Model weights and an inference server are not included.
 
 一款本地优先的无限画布，用于组织多模态视频生成。把图片、视频、声音、文本和上一镜成片连接到生成节点，检查实际提示词和参考顺序，再提交给自己部署的 H3 Ref2VA 服务。断开模型后也可以编辑、保存、复用模板和导出工程。
 
@@ -15,8 +15,8 @@ Connect visual and audio references, queue dependent shots, compare takes in syn
 准备 Node.js 22.12+ 或 20.19.x、npm 和包含 ffmpeg、ffprobe、libx264 的 FFmpeg。推荐使用桌面 Chrome。在终端执行以下命令。如果已经下载了源码，直接进入项目目录，从安装依赖开始。
 
 ```sh
-git clone https://github.com/crusader-initial/h3-canvas.git
-cd h3-canvas
+git clone https://github.com/crusader-initial/frameislet.git
+cd frameislet
 npm ci
 npm run build
 npm start

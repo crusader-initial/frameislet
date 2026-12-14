@@ -56,14 +56,14 @@ function fixture(t) {
     mkdirSync(dirname(join(root, name)), { recursive: true })
     writeFileSync(join(root, name), content)
   }
-  const pkg = { name: 'h3-canvas', version: '0.0.0' }
+  const pkg = { name: 'frameislet', version: '0.0.0' }
   for (const name of paths) write(name, 'export {}')
   write('package.json', JSON.stringify(pkg))
   write('package-lock.json', JSON.stringify({ lockfileVersion: 3, packages: { '': pkg } }))
   write('docs/preview.png', readFileSync(new URL('../docs/preview.png', import.meta.url)))
   write('shared/cases.json', readFileSync(new URL('../shared/cases.json', import.meta.url)))
   write('.env.example', readFileSync(new URL('../.env.example', import.meta.url)))
-  const archive = join(root, 'output', 'release', 'h3-canvas-0.0.0-source.zip')
+  const archive = join(root, 'output', 'release', 'frameislet-0.0.0-source.zip')
   return { root, archive, write }
 }
 
@@ -90,7 +90,7 @@ test('只收录白名单，检查无落盘，压缩包可复现且核对文件�
   const files = unzipSync(bytes)
   assert.deepEqual(
     Object.keys(files),
-    paths.map((name) => 'h3-canvas-0.0.0/' + name),
+    paths.map((name) => 'frameislet-0.0.0/' + name),
   )
   assert.ok(!Object.values(files).some((value) => Buffer.from(value).includes('private')))
   release(root)

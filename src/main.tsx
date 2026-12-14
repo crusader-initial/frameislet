@@ -349,7 +349,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
     return () => clearInterval(t)
   }, [busy, panel?.type])
   useEffect(() => {
-    document.title = graph.name + ' · 帧屿画布'
+    document.title = graph.name + ' · FrameIslet 帧屿'
   }, [graph.name])
   function runAsync(fn: () => Promise<unknown>) {
     void fn().catch((e) => notify(message(e)))
@@ -938,7 +938,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
         }}
       >
         <header className="topbar">
-          <div className="brand">
+          <div className="brand" title="FrameIslet · 帧屿">
             <img src="/mark.svg" alt="" />
             帧屿
           </div>
