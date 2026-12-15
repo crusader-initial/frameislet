@@ -1,5 +1,7 @@
 import type { Node, Edge, XYPosition } from '@xyflow/react'
-import { edge, uid, validateGraph, output } from '../shared/graph.mjs'
+import { edge, uid } from '../shared/graph.mjs'
+import { portableProject } from '../shared/archive.mjs'
+import { isPending } from '../shared/generation.mjs'
 
 export type Media = 'video' | 'image' | 'audio'
 export type Kind = Media | 'text' | 'generate' | 'result'
@@ -41,6 +43,7 @@ export type Info = {
   }
   owner?: string
   runId?: string
+  keepUntilNext?: { selected: string; latest: string }
 }
 export type Card = Node<Info, 'studio'>
 export type Graph = { id: string; name: string; nodes: Card[]; edges: Edge[]; revision?: number }
@@ -57,12 +60,15 @@ export type Run = {
   id: string
   nodeId: string
   created: number
+  updated?: number
+  queueId?: string
   videoId?: string
   assetId?: string
   error?: string
   status: string
   progress: number
   input: Input
+  model?: string
 }
 export type BatchItem = {
   nodeId: string
@@ -123,19 +129,11 @@ export type Menu = {
   id?: string
   point?: XYPosition
 }
-export const statuses: Record<string, string> = {
-  completed: '已完成',
-  failed: '生成失败',
-  uncertain: '待核对',
-  paused: '暂停查询',
-  submitting: '提交中',
-  queued: '排队中',
-  in_progress: '生成中',
-  downloading: '保存中',
-  retrying: '正在重连',
+export { isPending } from '../shared/generation.mjs'
+export function nodeRun(runs: Run[], nodeId: string, attempt?: Run) {
+  if (attempt?.nodeId === nodeId) return attempt
+  return runs.find((r) => r.nodeId === nodeId && isPending(r)) || runs.find((r) => r.nodeId === nodeId)
 }
-export const isPending = (r?: Run) =>
-  r && ['submitting', 'queued', 'in_progress', 'downloading', 'retrying'].includes(r.status)
 export const getAsset = (assets: Asset[], id?: string) => assets.find((a) => a.id === id)
 export const sizeText = (a: Asset) =>
   a.width ? a.width + ' × ' + a.height : Math.round(a.size / 1024) + ' KB'
@@ -154,9 +152,12 @@ export async function api<T>(path: string, body?: unknown, keepalive = false): P
   const request = await fetch(
     '/api/' + path,
     body === undefined
-      ? {}
+      ? path.startsWith('jobs?')
+        ? { signal: AbortSignal.timeout(10000) }
+        : {}
       : {
           method: 'POST',
+          signal: path === 'jobs' ? AbortSignal.timeout(15000) : undefined,
           headers: {
             'X-Canvas': '1',
             'Content-Type': file ? 'application/octet-stream' : 'application/json',
@@ -166,7 +167,10 @@ export async function api<T>(path: string, body?: unknown, keepalive = false): P
         },
   )
   if (!request.ok)
-    throw Error((await request.json().catch(() => null))?.error || '服务错误 ' + request.status)
+    throw Object.assign(
+      Error((await request.json().catch(() => null))?.error || '服务错误 ' + request.status),
+      { status: request.status },
+    )
   return request.json()
 }
 export const upload = (file: File) => api<Asset>('assets?name=' + encodeURIComponent(file.name), file)
@@ -203,6 +207,7 @@ export function cloneSet(g: Graph, ids: string[], dx: number, dy: number) {
       if (data.owner) {
         data.owner = next.get(data.owner)
         delete data.runId
+        delete data.keepUntilNext
       }
       if (data.frame) {
         if (!frames.has(data.frame.id)) frames.set(data.frame.id, uid())
@@ -245,82 +250,39 @@ export function arrange(g: Graph) {
   return { ...g, nodes }
 }
 
-// A portable project contains the editable graph and the actual media used by it.
-// Published results travel as pinned local versions, without any remote job handles.
-export async function pack(g: Graph, activity: Activity) {
-  const { zipSync, strToU8 } = await import('fflate')
-  const graph = structuredClone(clean(g))
-  const media = new Map<string, Asset>()
-  for (const n of graph.nodes) {
-    const d = n.data
-    if (d.kind === 'result') {
-      d.assetId = output(d, activity.runs)?.assetId || d.assetId
-      delete d.runId
-    }
-    if (d.assetId) {
-      const asset = getAsset(activity.assets, d.assetId)
-      if (!asset) throw Error('找不到素材 ' + d.title)
-      media.set(asset.id, asset)
-    }
-  }
-  const files: Record<string, Uint8Array> = {}
-  if ([...media.values()].reduce((count, a) => count + a.size, 0) > 510 * 1024 * 1024)
-    throw Error('工程较大，请备份本机 data 文件夹，或减少画布中的素材后再导出')
-  for (const a of media.values()) {
-    const resp = await fetch(a.url)
-    if (!resp.ok) throw Error('读取素材失败 ' + a.name)
-    files['media/' + a.id] = new Uint8Array(await resp.arrayBuffer())
-  }
-  files['canvas.json'] = strToU8(
-    JSON.stringify(
-      {
-        version: 1,
-        graph,
-        media: Array.from(media.values(), (a) => ({ id: a.id, name: a.name, generated: a.generated })),
-      },
-      null,
-      2,
-    ),
+type Progress = (n: number, total: number) => void
+export async function pack(g: Graph, activity: Activity, progress: Progress) {
+  const { writePackage } = await import('../shared/package.mjs')
+  const doc = portableProject(clean(g), activity.assets, activity.runs)
+  const blob = await writePackage(
+    doc,
+    async ({ id }: Asset) => {
+      const asset = getAsset(activity.assets, id)!
+      const response = await fetch(asset.url)
+      if (!response.ok) throw Error('读取素材失败 ' + asset.name)
+      return response.blob()
+    },
+    progress,
   )
-  const url = URL.createObjectURL(
-    new Blob([zipSync(files, { level: 0 }) as BlobPart], { type: 'application/zip' }),
-  )
+  const url = URL.createObjectURL(blob)
   download(url, g.name + '.h3.zip')
   setTimeout(() => URL.revokeObjectURL(url), 30000)
 }
-export async function unpack(file: File, assets: Asset[]) {
-  const { unzipSync, strFromU8 } = await import('fflate')
-  if (file.size > 512 * 1024 * 1024) throw Error('工程包超过 512 MiB')
-  let total = 0
-  const files = unzipSync(new Uint8Array(await file.arrayBuffer()), {
-    filter: (f) => {
-      total += f.originalSize
-      if (f.compression !== 0 || total > 512 * 1024 * 1024) throw Error('仅支持 512 MiB 以内的帧屿工程包')
-      return true
+
+export async function unpack(file: File, assets: Asset[], progress: Progress) {
+  const { readPackage } = await import('../shared/package.mjs')
+  const doc = await readPackage(
+    file,
+    async (entry: Asset, read: () => Promise<Blob>) => {
+      const existing = assets.find((a) => a.id === entry.id && /^[a-f0-9]{64}$/.test(a.id))
+      if (existing) return existing.id
+      const data = new File([await read()], entry.name)
+      const asset = entry.generated
+        ? await api<Asset>('import-result?name=' + encodeURIComponent(entry.name), data)
+        : await upload(data)
+      return asset.id
     },
-  })
-  if (!files['canvas.json']) throw Error('工程包中缺少 canvas.json')
-  const { version, graph, media } = JSON.parse(strFromU8(files['canvas.json']))
-  if (version !== 1 || !Array.isArray(media)) throw Error('目前无法读取这个版本的工程')
-  validateGraph(graph)
-  const ids = new Map<string, string>()
-  for (const entry of media) {
-    const data = files['media/' + entry.id]
-    if (!data) throw Error('工程包缺少素材')
-    const mediaFile = new File([data as BlobPart], entry.name)
-    const asset =
-      // Built-in sample names are installation-specific. Always import the actual bytes.
-      assets.find((a) => a.id === entry.id && /^[a-f0-9]{64}$/.test(a.id)) ||
-      (entry.generated
-        ? await api<Asset>('import-result?name=' + encodeURIComponent(mediaFile.name), mediaFile)
-        : await upload(mediaFile))
-    ids.set(entry.id, asset.id)
-  }
-  for (const { data } of graph.nodes) {
-    if (data.assetId) {
-      if (!ids.has(data.assetId)) throw Error('找不到工程引用的素材')
-      data.assetId = ids.get(data.assetId)
-    }
-  }
-  return { ...graph, id: uid(), name: graph.name + ' · 导入' } as Graph
+    progress,
+  )
+  return api<Graph>('import-project', doc)
 }

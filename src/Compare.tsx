@@ -22,6 +22,7 @@ import {
   stepTime,
 } from '../shared/compare.mjs'
 import { Button, Studio } from './Nodes'
+import { selectVersion } from '../shared/graph.mjs'
 import { sizeText } from './model'
 import './compare.css'
 
@@ -204,7 +205,7 @@ function Players({ pair }: { pair: Version[] }) {
       <div className="compare-pair">
         {pair.map((v, i) => {
           const resultId = v?.resultId,
-            runId = v?.run?.id
+            runId = v?.versionId
           const status = v?.pinned ? '已固定' : v?.current ? '使用中' : ''
           return (
             <div key={i} className="compare-clip">
@@ -268,7 +269,7 @@ function Players({ pair }: { pair: Version[] }) {
                               ? '取消固定，跟随最近成功的版本'
                               : '用于对应镜头的结果卡和下游引用'
                         }
-                        onClick={() => edit(resultId, { runId: v.pinned ? undefined : runId })}
+                        onClick={() => edit(resultId, selectVersion(v.pinned ? undefined : runId))}
                       >
                         {v.pinned ? <RotateCcw /> : <Pin />}
                         {v.pinned ? '跟随最新' : v.current ? '固定此版' : '采用此版'}

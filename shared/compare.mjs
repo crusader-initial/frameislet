@@ -1,9 +1,9 @@
-import { output } from './graph.mjs'
+import { ORIGINAL, output, pinned } from './graph.mjs'
 
 /** @typedef {import('../src/model').Graph} Graph */
 /** @typedef {import('../src/model').Asset} Asset */
 /** @typedef {import('../src/model').Run & {model?:string}} Run */
-/** @typedef {{key:string, title:string, group:string, asset:Asset, run?:Run, resultId?:string, owner?:string, current?:boolean, pinned?:boolean}} Version */
+/** @typedef {{key:string, title:string, group:string, asset:Asset, run?:Run, resultId?:string, owner?:string, current?:boolean, pinned?:boolean, versionId?:string}} Version */
 
 /**
  * Runs are unique even if different seeds produce byte-identical files. Local
@@ -43,10 +43,11 @@ export function comparisonVersions(graph, assets, runs, id) {
       key: 'run-' + run.id,
       asset: videos.get(run.assetId),
       run,
+      versionId: run.id,
       owner: run.nodeId,
       resultId: result?.id,
       current,
-      pinned: result?.data.runId === run.id,
+      pinned: !!result && pinned(result.data, runs) === run.id,
       title: name(run.nodeId) + ' · V' + ordinal,
       group: target === run.nodeId ? '本镜头' : '画布成片',
     })
@@ -55,13 +56,15 @@ export function comparisonVersions(graph, assets, runs, id) {
   for (const n of graph.nodes) {
     const { assetId, kind, title, owner } = n.data
     if (!assetId || !videos.has(assetId) || !['result', 'video'].includes(kind)) continue
-    if (kind === 'result' && versions.some((v) => v.owner === owner && v.asset.id === assetId)) continue
     if (kind === 'video' && used.has(assetId)) continue
     versions.push({
       key: 'node-' + n.id,
       asset: videos.get(assetId),
       owner,
-      title: owner ? name(owner) + ' · 导入成片' : title,
+      title: owner ? name(owner) + ' · V0 原版' : title,
+      resultId: owner ? n.id : undefined,
+      versionId: owner ? ORIGINAL : undefined,
+      pinned: !!owner && pinned(n.data, runs) === ORIGINAL,
       group: owner && owner === target ? '本镜头' : '画布视频',
       current: !!owner && !output(n.data, runs)?.assetId,
     })

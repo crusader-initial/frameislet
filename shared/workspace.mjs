@@ -1,4 +1,4 @@
-import { edge, node, inputs, output, uid, validateGraph } from './graph.mjs'
+import { edge, node, inputs, output, pinned, uid, validateGraph } from './graph.mjs'
 
 // Preserve both ends of a generation, then include dependencies, never consumers.
 export function snapshot(graph, chosen, runs, name) {
@@ -21,6 +21,7 @@ export function snapshot(graph, chosen, runs, name) {
       if (d.kind === 'result') data.assetId = output(d, runs)?.assetId || d.assetId
       // A reusable shot has no episode position or remote run handle.
       delete data.runId
+      delete data.keepUntilNext
       delete data.scene
       return { id, position: { ...position }, data }
     })
@@ -76,7 +77,7 @@ export function changeReferences(graph, next) {
 }
 
 // Materialize result cards as one undoable edit only after generation is confirmed.
-export function prepareResults(graph, ids) {
+export function prepareResults(graph, ids, runs = []) {
   const targets = new Set(ids)
   const nodes = [...graph.nodes]
   const edges = [...graph.edges]
@@ -87,6 +88,10 @@ export function prepareResults(graph, ids) {
     if (index !== -1) {
       if (nodes[index].data.runId) {
         const data = { ...nodes[index].data }
+        const latest = runs.find((r) => r.nodeId === shot.id && r.status === 'completed' && r.assetId)
+        // A pending, rejected or failed attempt must not change the visible take.
+        if (latest) data.keepUntilNext = { latest: latest.id, selected: pinned(data, runs) }
+        else delete data.keepUntilNext
         delete data.runId
         nodes[index] = { ...nodes[index], data }
         changed = true

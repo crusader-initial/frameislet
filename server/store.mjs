@@ -12,6 +12,7 @@ import { promisify } from 'node:util'
 import { join, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { template, samples, validId, uid, validateGraph } from '../shared/graph.mjs'
+import { restoreProject } from '../shared/archive.mjs'
 
 export function fail(message, status = 400) {
   throw Object.assign(new Error(message), { status })
@@ -56,11 +57,13 @@ export function createStore(root) {
   const cases = JSON.parse(readFileSync('shared/cases.json', 'utf8'))
   const builtins = samples.map((a) => ({ ...a, size: statSync(resolve('public/samples', a.name)).size }))
   const allAssets = () => [...assets.rows].sort((a, b) => b.created - a.created).concat(builtins)
-  const projectRuns = (id) =>
-    jobs.rows.filter((j) => j.projectId === id).sort((a, b) => b.created - a.created)
+  const projectRuns = (id) => [
+    ...jobs.rows.filter((j) => j.projectId === id).sort((a, b) => b.created - a.created),
+    ...(projects.rows.find((p) => p.id === id)?.importedRuns || []),
+  ]
   const pathFor = (a) =>
     samples.some((s) => s.id === a.id) ? resolve('public/samples', a.name) : join(media, a.filename)
-  function saveProject(g, revision) {
+  function saveProject(g, revision, importedRuns) {
     validateGraph(g)
     const available = new Map(allAssets().map((a) => [a.id, a.kind]))
     for (const { data } of g.nodes) {
@@ -76,8 +79,17 @@ export function createStore(root) {
       edges: g.edges.map(({ id, source, target }) => ({ id, source, target })),
       revision: revision + 1,
       updated: Date.now(),
+      importedRuns: current?.importedRuns ?? importedRuns,
     }
-    return projects.save(clean)
+    projects.save(clean)
+    return publicGraph(clean)
+  }
+  function publicGraph({ importedRuns, ...graph }) {
+    return graph
+  }
+  function importProject(body) {
+    const { graph, restored } = restoreProject(body, allAssets())
+    return saveProject(graph, 0, restored)
   }
   if (!projects.rows.length)
     saveProject(
@@ -169,5 +181,17 @@ export function createStore(root) {
       await unlink(temp).catch(() => {})
     }
   }
-  return { media, projects, jobs, queues, allAssets, projectRuns, saveProject, pathFor, addAsset }
+  return {
+    media,
+    projects,
+    jobs,
+    queues,
+    allAssets,
+    projectRuns,
+    saveProject,
+    importProject,
+    publicGraph,
+    pathFor,
+    addAsset,
+  }
 }

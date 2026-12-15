@@ -17,11 +17,11 @@ import {
 } from 'lucide-react'
 import { output, uid } from '../shared/graph.mjs'
 import { planQueue } from '../shared/queue.mjs'
+import { describeRun } from '../shared/generation.mjs'
 import {
   api,
   batchActive,
   getAsset,
-  statuses,
   type Batch,
   type BatchItem,
   type BatchRequest,
@@ -71,7 +71,7 @@ const confirmation = {
 }
 
 export function Queue({ close, start, refresh, health, changeProject }: Props) {
-  const { graph, runs, assets, busy, queue, open } = useContext(Studio)
+  const { graph, runs, assets, busy, queue, open, offline } = useContext(Studio)
   const [config, setConfig] = useState<Settings>()
   const [err, setError] = useState('')
   const [working, wait] = useState(false)
@@ -249,33 +249,57 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
               )}
             </div>
             <div className="q-list" key="track">
-              {queue.items.map((item, i) => (
-                <div key={item.nodeId} className={'q-row track ' + item.status}>
-                  <span className="q-index">{String(i + 1).padStart(2, '0')}</span>
-                  <div className="q-description">
-                    <strong>{item.title}</strong>
-                    <small>
-                      {item.duration} 秒{' '}
-                      {item.dependsOn.length > 0 ? '· 依赖 ' + item.dependsOn.length + ' 镜' : ''}
-                    </small>
-                    {item.error && <p className="q-warning">{item.error}</p>}
+              {queue.items.map((item, i) => {
+                const info =
+                  item.jobStatus && ['running', 'failed'].includes(item.status)
+                    ? describeRun(
+                        runs.find((r) => r.id === item.jobId) || {
+                          status: item.jobStatus,
+                          progress: item.progress,
+                          error: item.error,
+                        },
+                        offline,
+                      )
+                    : undefined
+                return (
+                  <div key={item.nodeId} className={'q-row track ' + item.status}>
+                    <span className="q-index">{String(i + 1).padStart(2, '0')}</span>
+                    <div className="q-description">
+                      <strong>{item.title}</strong>
+                      <small>
+                        {item.duration} 秒{' '}
+                        {item.dependsOn.length > 0 ? '· 依赖 ' + item.dependsOn.length + ' 镜' : ''}
+                      </small>
+                      {info && (
+                        <small>
+                          {info.title} · {info.hint}
+                        </small>
+                      )}
+                      {item.error &&
+                        (info ? (
+                          <details className="q-warning">
+                            <summary>查看原因</summary>
+                            {item.error}
+                          </details>
+                        ) : (
+                          <p className="q-warning">{item.error}</p>
+                        ))}
+                    </div>
+                    <span className="q-state">
+                      {item.status === 'running' && <LoaderCircle className="spin" />}
+                      {item.status === 'completed' && <CheckCircle2 />}
+                      {item.status === 'failed' && <CircleAlert />}
+                      {info?.label || stepState[item.status]}
+                      {info?.progress !== undefined && ' ' + info.progress + '%'}
+                    </span>
+                    {same && item.jobId && (
+                      <button className="q-link" onClick={() => open({ type: 'history', id: item.nodeId })}>
+                        记录
+                      </button>
+                    )}
                   </div>
-                  <span className="q-state">
-                    {item.status === 'running' && <LoaderCircle className="spin" />}
-                    {item.status === 'completed' && <CheckCircle2 />}
-                    {item.status === 'failed' && <CircleAlert />}
-                    {item.jobStatus && ['running', 'failed'].includes(item.status)
-                      ? statuses[item.jobStatus] || stepState[item.status]
-                      : stepState[item.status]}
-                    {item.status === 'running' && !!item.progress && ' ' + Math.round(item.progress) + '%'}
-                  </span>
-                  {same && item.jobId && (
-                    <button className="q-link" onClick={() => open({ type: 'history', id: item.nodeId })}>
-                      记录
-                    </button>
-                  )}
-                </div>
-              ))}
+                )
+              })}
             </div>
             <footer>
               {queue.error && queue.error !== failure?.error && (

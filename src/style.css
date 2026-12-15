@@ -1467,3 +1467,86 @@ progress {
     max-width: 50%;
   }
 }
+
+.take-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 38px;
+  padding: 6px 9px 1px;
+}
+.take-rail {
+  display: flex;
+  position: relative;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+.take-rail::-webkit-scrollbar {
+  display: none;
+}
+.take-bar .take-chip,
+.take-bar .take-again,
+.take-bar .icon {
+  height: 28px;
+  flex: none;
+  font-weight: 550;
+  font-size: 13px;
+  padding: 0 8px;
+  font-variant-numeric: tabular-nums;
+}
+.take-bar .take-chip {
+  background: #34343c;
+  color: #c4c4d0;
+  min-width: 34px;
+  border: 1px solid transparent;
+}
+.take-bar .take-chip:hover {
+  background: #463f59;
+}
+.take-bar .take-chip[aria-pressed='true'] {
+  color: #211c2e;
+  background: #c3adff;
+}
+.take-bar .take-again {
+  color: #cebaff;
+  background: #a380ff12;
+  gap: 5px;
+}
+.take-bar .take-again:hover:not(:disabled) {
+  background: #a380ff29;
+}
+.take-bar .take-again svg {
+  width: 14px;
+  height: 14px;
+}
+.take-bar .icon {
+  width: 19px;
+  padding: 0;
+}
+.take-bar button:focus-visible {
+  outline-offset: -2px;
+}
+.take-peek {
+  position: absolute;
+  left: 9px;
+  top: 9px;
+  background: #17161fdd;
+  color: #e2d9ff;
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: 6px;
+}
+.result:has(.take-bar) .result-footer {
+  height: 36px;
+}
+.version .version-number {
+  color: var(--purple);
+  font-weight: 600;
+}
+.version .in-use {
+  color: var(--green);
+}

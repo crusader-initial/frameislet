@@ -71,10 +71,43 @@ export function template(item, id = uid(), name = '') {
   base.edges.push(edge(gen, result))
   return base
 }
+// Job IDs cannot contain "@". V0 always points at the original result asset,
+// even if a generated file happens to have the very same bytes.
+export const ORIGINAL = '@original'
+export function pinned(data, runs) {
+  if (data.runId) return data.runId
+  const keep = data.keepUntilNext
+  if (!keep) return
+  const latest = runs.find((r) => r.nodeId === data.owner && r.status === 'completed' && r.assetId)
+  if (latest?.id === keep.latest) return keep.selected
+}
 export function output(data, runs) {
+  const id = pinned(data, runs)
+  if (id === ORIGINAL) return
   return runs.find(
-    (r) => r.nodeId === data.owner && (data.runId ? r.id === data.runId : r.status === 'completed'),
+    (r) => r.nodeId === data.owner && r.status === 'completed' && r.assetId && (!id || r.id === id),
   )
+}
+export function selectVersion(runId) {
+  return { runId, keepUntilNext: undefined }
+}
+export function shotVersions(data, runs, assets) {
+  const versions = []
+  const active = output(data, runs)?.id || ORIGINAL
+  const fixed = pinned(data, runs)
+  let number = 0
+  const add = (id, assetId, run) => {
+    const asset = assets.find((a) => a.id === assetId && a.kind === 'video')
+    if (!asset) return
+    const label = run ? 'V' + ++number : 'V0 原版'
+    versions.push({ id, label, asset, run, current: active === id, pinned: fixed === id })
+  }
+  if (data.assetId) add(ORIGINAL, data.assetId)
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const r = runs[i]
+    if (r.nodeId === data.owner && r.status === 'completed' && r.assetId) add(r.id, r.assetId, r)
+  }
+  return versions
 }
 export function inputs(graph, id, assets, runs) {
   const count = { image: 0, audio: 0, video: 0, text: 0 }
@@ -172,6 +205,15 @@ export function validateGraph(g) {
   const ids = new Set()
   for (const n of g.nodes) {
     const d = n.data
+    if (
+      (d.runId !== undefined &&
+        (d.kind !== 'result' || (d.runId === ORIGINAL ? !d.assetId : !validId(d.runId)))) ||
+      (d.keepUntilNext !== undefined &&
+        (d.kind !== 'result' ||
+          !validId(d.keepUntilNext?.latest) ||
+          (d.keepUntilNext.selected === ORIGINAL ? !d.assetId : !validId(d.keepUntilNext.selected))))
+    )
+      throw Error('视频版本选择无效')
     if (
       d.frame !== undefined &&
       (!validId(d.frame?.id) ||

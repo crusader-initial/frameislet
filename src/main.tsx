@@ -85,7 +85,8 @@ import {
   type Run,
 } from './model'
 import { Studio, StudioNode, Button } from './Nodes'
-import { Panel } from './Panels'
+import { GenerationNotice } from './Generation'
+import { isPending, needsReview, describeRun, unreadTask } from '../shared/generation.mjs'
 import { useGraph } from './useGraph'
 import { Chapters, SceneFrames, collectScenes } from './Scenes'
 import '@xyflow/react/dist/style.css'
@@ -96,6 +97,7 @@ import { Frames, WorkspaceDialog, type WorkspaceAction } from './Workspace'
 import { prepareResults, changeReferences, setFrame, snapshot } from '../shared/workspace.mjs'
 import './workspace.css'
 
+const Panel = lazy(() => import('./Panels').then((m) => ({ default: m.Panel })))
 const Timeline = lazy(() => import('./Timeline').then((m) => ({ default: m.Timeline })))
 const Compare = lazy(() => import('./Compare').then((m) => ({ default: m.Compare })))
 const Queue = lazy(() => import('./Queue').then((m) => ({ default: m.Queue })))
@@ -136,6 +138,33 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
   const queueDot = queued && <i className={'queue-badge ' + queue?.status} />
   const [submitting, setSubmitting] = useState(false)
   const pendingSubmission = useRef(false)
+  const [attempt, setAttempt] = useState<Run>()
+  const [offline, setOffline] = useState(false)
+  const trackKey = 'frameislet-task-' + graph.id
+  const readKey = 'frameislet-read-' + graph.id
+  const [tracked, track] = useState<string | undefined>(() =>
+    unreadTask(init.runs[0], sessionStorage.getItem(trackKey), localStorage.getItem(readKey)),
+  )
+  const active = runs.find(isPending)
+  const batch = queued && queue ? queue : undefined
+  const currentItem =
+    batch?.items.find((i) => i.status === 'running') || batch?.items.find((i) => i.status === 'failed')
+  const notice =
+    active ||
+    (batch
+      ? runs.find((r) => r.id === currentItem?.jobId)
+      : busy
+        ? undefined
+        : attempt || runs.find((r) => r.id === tracked))
+  const noticeInfo = notice && describeRun(notice, offline)
+  const uncertainLocal = attempt?.status === 'unconfirmed'
+  useEffect(() => {
+    if (active) track(active.id)
+  }, [active?.id])
+  useEffect(() => {
+    if (tracked) sessionStorage.setItem(trackKey, tracked)
+    else sessionStorage.removeItem(trackKey)
+  }, [tracked])
   const [health, setHealth] = useState<Health>()
   const [hand, setHand] = useState(false)
   const [map, setMap] = useState(false)
@@ -325,8 +354,21 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
   const jobRequest = useRef(0)
   async function jobs() {
     const seq = ++jobRequest.current
-    const a = await api<Activity>('jobs?project=' + graph.id)
-    if (seq === jobRequest.current) setActivity(a)
+    try {
+      const a = await api<Activity>('jobs?project=' + graph.id)
+      if (seq !== jobRequest.current) return
+      setActivity(a)
+      setOffline(false)
+      setAttempt((prev) => {
+        if (prev?.status !== 'unconfirmed') return prev
+        if (a.runs.some((r) => r.id === prev.id)) return undefined
+        // A lost POST response is reconciled by its original ID, never a new POST.
+        return { ...prev, status: 'blocked', error: '本机没有查到这次请求，请核对生成记录后再试。' }
+      })
+    } catch (e) {
+      if (seq === jobRequest.current) setOffline(true)
+      throw e
+    }
   }
   useEffect(() => {
     refreshHealth()
@@ -342,12 +384,25 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
     }
   }, [])
   useEffect(() => {
-    const t = setInterval(
-      () => void jobs().catch(() => {}),
-      panel?.type === 'queue' ? 1500 : busy ? 2400 : 18000,
-    )
-    return () => clearInterval(t)
-  }, [busy, panel?.type])
+    const delay =
+      active?.status === 'submitting'
+        ? 900
+        : panel?.type === 'queue'
+          ? 1500
+          : busy || offline || uncertainLocal
+            ? 2400
+            : 18000
+    let cancelled = false
+    async function poll() {
+      await jobs().catch(() => {})
+      if (!cancelled) t = window.setTimeout(poll, delay)
+    }
+    let t = window.setTimeout(poll, delay)
+    return () => {
+      cancelled = true
+      clearTimeout(t)
+    }
+  }, [busy, active?.status, panel?.type, offline, uncertainLocal])
   useEffect(() => {
     document.title = graph.name + ' · FrameIslet 帧屿'
   }, [graph.name])
@@ -379,8 +434,16 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
   async function archive(file?: File) {
     showProcessing(file ? '正在导入工程…' : '正在整理素材…')
     try {
-      if (file) await create(await unpack(file, assets))
-      else await pack(live.current, activity)
+      const progress = (n: number, total: number) =>
+        showProcessing((file ? '正在导入' : '正在打包全部版本') + ' · ' + n + ' / ' + total)
+      if (file) {
+        await flush()
+        await load((await unpack(file, assets, progress)).id)
+      } else {
+        // A conflicted tab must still be able to export its unsaved edits.
+        const latest = await api<Activity>('jobs?project=' + graph.id)
+        await pack(live.current, latest, progress)
+      }
     } catch (e) {
       notify(message(e))
     } finally {
@@ -388,7 +451,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
     }
   }
   async function startQueue(request: BatchRequest) {
-    if (busy || pendingSubmission.current) throw Error('已有任务或队列，请先处理当前任务')
+    if (busy || pendingSubmission.current || uncertainLocal) throw Error('已有任务或队列，请先处理当前任务')
     pendingSubmission.current = true
     setSubmitting(true)
     try {
@@ -396,11 +459,14 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
       const prepared = prepareResults(
         current,
         request.items.map((i) => i.nodeId),
+        runs,
       )
       if (prepared !== current) apply(prepared)
       const revision = await flush()
       const queue = await api<Batch>('queue', { ...request, projectId: graph.id, revision })
       ++jobRequest.current
+      setAttempt(undefined)
+      track(queue.items.find((i) => i.jobId)?.jobId)
       setActivity((a) => ({ ...a, queue, busy: batchActive(queue) ? queue.id : undefined }))
     } finally {
       pendingSubmission.current = false
@@ -408,39 +474,64 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
       void jobs().catch(() => {})
     }
   }
-  async function generate(id: string) {
-    if (busy || pendingSubmission.current) return notify('已有任务在运行，请稍候')
+  async function generate(id: string, reviewed = false) {
+    if (busy || pendingSubmission.current || uncertainLocal)
+      return notify('已有任务在处理，请查看生成动态，无需重复提交')
+    if (!reviewed && needsReview(runs.find((r) => r.nodeId === id))) {
+      open({ type: 'history', id })
+      return
+    }
     const input = assemble(live.current, id, assets, runs)
     const error = check(input, assets)
+    const draft: Run = { id: uid(), nodeId: id, created: Date.now(), status: 'saving', progress: 0, input }
+    track(undefined)
     if (error) {
-      notify(error)
+      setAttempt({ ...draft, status: 'blocked', error })
       open({ type: 'context', id })
       return
     }
+    setAttempt(draft)
     pendingSubmission.current = true
     setSubmitting(true)
+    let sending = false
     try {
       const current = live.current
-      const prepared = prepareResults(current, [id])
+      const prepared = prepareResults(current, [id], runs)
       if (prepared !== current) {
         apply(prepared)
         const scene = current.nodes.find((n) => n.id === id)?.data.scene
         if (scene) setTimeout(() => visit(scene.id), 100)
       }
       const revision = await flush()
+      sending = true
+      setAttempt({ ...draft, status: 'sending' })
       const job = await api<Run>('jobs', {
-        id: uid(),
+        id: draft.id,
         projectId: graph.id,
         nodeId: id,
         revision,
         expected: input,
       })
       ++jobRequest.current
-      setActivity((a) => ({ ...a, runs: [job, ...a.runs.filter((r) => r.id !== job.id)], busy: job.id }))
+      setOffline(false)
+      setAttempt(undefined)
+      track(job.id)
+      setActivity((a) => ({
+        ...a,
+        runs: [job, ...a.runs.filter((r) => r.id !== job.id)],
+        busy: isPending(job) ? job.id : undefined,
+      }))
       open(undefined)
-      notify('任务已提交，可在生成记录里查看')
     } catch (e) {
-      notify(message(e))
+      const refused = e instanceof Error && 'status' in e && Number(e.status) >= 400 && Number(e.status) < 500
+      const unknown = sending && !refused
+      setAttempt({
+        ...draft,
+        status: unknown ? 'unconfirmed' : 'blocked',
+        error: e instanceof TypeError ? '无法连接本机画布，请检查本机服务。' : message(e),
+      })
+      if (unknown) track(draft.id)
+      open(undefined)
       void jobs().catch(() => {})
     } finally {
       pendingSubmission.current = false
@@ -449,9 +540,17 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
   }
   function resume(run: Run, id?: string) {
     runAsync(async () => {
-      await api('resume', { id: run.id, videoId: id })
-      await jobs()
-      notify('正在恢复查询')
+      const resumed = await api<Run>('resume', { id: run.id, videoId: id })
+      ++jobRequest.current
+      track(resumed.id)
+      setAttempt(undefined)
+      setActivity((a) => ({
+        ...a,
+        runs: a.runs.map((r) => (r.id === resumed.id ? resumed : r)),
+        busy: resumed.id,
+      }))
+      open(undefined)
+      void jobs().catch(() => {})
     })
   }
   function insert(nodes: Card[], edges: Edge[] = [], reframe = false, trackView = false) {
@@ -844,7 +943,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
           {m.type === 'export' && (
             <>
               {item(<GalleryHorizontalEnd />, '时间线与粗剪导出', () => open({ type: 'timeline' }))}
-              {item(<FileArchive />, '导出工程包', () => void archive())}
+              {item(<FileArchive />, '导出工程包', () => void archive(), '含历史版本')}
               {item(<FolderOpen />, '导入工程包', () => projectFile.current?.click())}
               {item(<Video />, '下载成片', () => {
                 const outputNode =
@@ -898,7 +997,9 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
         ...activity,
         flush,
         model: health?.model || 'MiniMax-H3',
-        busy: busy || (submitting ? 'sending' : undefined),
+        busy: busy || (submitting || uncertainLocal ? 'sending' : undefined),
+        attempt,
+        offline,
         graph,
         edit,
         open,
@@ -1021,10 +1122,19 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
             <Ellipsis />
             {queueDot}
           </button>
-          <button className="history" onClick={() => open({ type: 'history' })} title="生成记录">
+          <button
+            className="history"
+            onClick={() => open({ type: 'history' })}
+            title="生成记录"
+            aria-label="生成记录"
+          >
             <History size={17} />
-            <span>生成记录</span>
-            {busy && <i className="dot" />}
+            <span>
+              {noticeInfo && (noticeInfo.running || noticeInfo.tone === 'warn' || noticeInfo.tone === 'bad')
+                ? noticeInfo.label
+                : '生成记录'}
+            </span>
+            {(busy || noticeInfo) && <i className="dot" data-tone={noticeInfo?.tone || 'live'} />}
           </button>
           <button className="export" onClick={(e) => popup('export', e)} title="导出">
             <ArrowDownToLine size={16} />
@@ -1249,10 +1359,26 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
               <CircleHelp />
             </Button>
           </div>
+          {(notice || busy || batch) && (
+            <GenerationNotice
+              key={notice?.id || batch?.id || busy}
+              run={notice}
+              batch={batch}
+              other={!notice && !batch}
+              {...{ graph, runs, offline, open }}
+              focus={focusNode}
+              refresh={() => runAsync(jobs)}
+              dismiss={() => {
+                if (notice?.updated) localStorage.setItem(readKey, notice.id + '@' + notice.updated)
+                track(undefined)
+                setAttempt(undefined)
+              }}
+            />
+          )}
         </main>
         {action && <WorkspaceDialog action={action} close={() => setAction(undefined)} done={finish} />}
         {menu && renderMenu(menu)}
-        {panel && ['queue', 'timeline', 'compare'].includes(panel.type) ? (
+        {panel && (
           <Suspense
             fallback={
               <div role="status" className="processing">
@@ -1265,7 +1391,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
               <Timeline close={() => open(undefined)} focus={focusNode} />
             ) : panel.type === 'compare' ? (
               <Compare id={panel.id} close={() => open(undefined)} />
-            ) : (
+            ) : panel.type === 'queue' ? (
               <Queue
                 close={() => open(undefined)}
                 start={startQueue}
@@ -1273,28 +1399,26 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
                 health={health}
                 changeProject={changeProject}
               />
+            ) : (
+              <Panel
+                key={panel.type + panel.id}
+                {...{ panel, health, notify, resume, locate: focusNode, newProject }}
+                connect={() => refreshHealth(true)}
+                placeTemplate={placeTemplate}
+                close={() => open(undefined)}
+                setName={(name) => {
+                  if (panel.id) edit(panel.id, { title: name })
+                  else apply({ ...graph, name })
+                  open(undefined)
+                }}
+                addFiles={() => chooseFiles(panel.id, panel.point)}
+                addAsset={(a) => {
+                  placeMedia([a], panel.id, panel.point)
+                  open(undefined)
+                }}
+              />
             )}
           </Suspense>
-        ) : (
-          panel && (
-            <Panel
-              key={panel.type + panel.id}
-              {...{ panel, health, notify, resume, locate: focusNode, newProject }}
-              connect={() => refreshHealth(true)}
-              placeTemplate={placeTemplate}
-              close={() => open(undefined)}
-              setName={(name) => {
-                if (panel.id) edit(panel.id, { title: name })
-                else apply({ ...graph, name })
-                open(undefined)
-              }}
-              addFiles={() => chooseFiles(panel.id, panel.point)}
-              addAsset={(a) => {
-                placeMedia([a], panel.id, panel.point)
-                open(undefined)
-              }}
-            />
-          )
         )}
         {hoverDrop && <div className="drop">松开以添加素材</div>}
         {processing && (

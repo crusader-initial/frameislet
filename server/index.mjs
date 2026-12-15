@@ -65,7 +65,7 @@ app.get('/api/state', (req, res) => {
   if (!graph) fail('找不到画布', 404)
   res.json({
     projects,
-    graph,
+    graph: store.publicGraph(graph),
     assets: store.allAssets(),
     runs: store.projectRuns(graph.id),
     busy: queue.busy(),
@@ -81,6 +81,7 @@ app.get('/api/jobs', (req, res) =>
   }),
 )
 app.post('/api/projects', (req, res) => res.json(store.saveProject(req.body.graph, req.body.revision)))
+app.post('/api/import-project', (req, res) => res.json(store.importProject(req.body)))
 app.get('/api/queue', (req, res) => res.json(queue.current()))
 app.post('/api/queue', (req, res) => res.json(queue.start(req.body)))
 app.post('/api/queue/control', (req, res) => res.json(queue.control(req.body)))

@@ -1,7 +1,8 @@
 import { useContext, useMemo, useState } from 'react'
 import { Clapperboard, Layers3, Play, ListVideo, GalleryHorizontalEnd } from 'lucide-react'
 import { assemble, check, output } from '../shared/graph.mjs'
-import { getAsset, isPending, statuses } from './model'
+import { getAsset, isPending, nodeRun } from './model'
+import { describeRun } from '../shared/generation.mjs'
 import { Studio, Thumb } from './Nodes'
 import { clock } from './Scenes'
 import './review.css'
@@ -10,7 +11,7 @@ const filters = { all: '全部', issue: '需修复', ready: '可生成', done: '
 type Filter = keyof typeof filters
 
 export function Review({ focus, close }: { focus: (id: string) => void; close: () => void }) {
-  const { graph, assets, runs, open } = useContext(Studio)
+  const { graph, assets, runs, open, offline } = useContext(Studio)
   const [filter, select] = useState<Filter>('all')
   const shots = useMemo(() => {
     const results = new Map(
@@ -30,11 +31,12 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
         const resultId = result && (output(result, runs)?.assetId || result.assetId)
         const asset = getAsset(assets, resultId)
         const video = asset?.kind === 'video' ? asset : undefined
-        const latest = runs.find((r) => r.nodeId === id)
+        const latest = nodeRun(runs, id)
+        const info = latest && describeRun(latest, offline)
         const running = !!isPending(latest)
         const failed = latest && !running && latest.status !== 'completed'
         const problem = failed
-          ? latest.error || statuses[latest.status] || '请核对任务状态'
+          ? info?.hint
           : !video && (resultId || latest?.status === 'completed')
             ? '找不到成片素材，请核对生成记录'
             : ''
@@ -46,10 +48,7 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
         const title = data.title || '未命名镜头'
         const code = data.shot?.code
         const name = code && !title.includes(code) ? code + ' · ' + title : title
-        const task =
-          latest &&
-          (statuses[latest.status] || latest.status) +
-            (running && latest.progress > 0 ? ' ' + latest.progress + '%' : '')
+        const task = info && info.label + (info.progress ? ' ' + info.progress + '%' : '')
         return {
           id,
           name,
@@ -67,7 +66,7 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
           running,
         }
       })
-  }, [graph, assets, runs])
+  }, [graph, assets, runs, offline])
 
   if (!shots.length)
     return (

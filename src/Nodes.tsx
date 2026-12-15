@@ -26,25 +26,28 @@ import {
   SlidersHorizontal,
   Sparkles,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  RotateCw,
   RectangleHorizontal,
   Clock3,
   History,
   Braces,
-  LoaderCircle,
   CornerDownLeft,
   Layers3,
   CircleAlert,
   AtSign,
   Film,
 } from 'lucide-react'
-import { inputs, output } from '../shared/graph.mjs'
+import { inputs, output, pinned, selectVersion, shotVersions, type ShotVersion } from '../shared/graph.mjs'
+import { describeRun, needsReview } from '../shared/generation.mjs'
+import { TaskIcon, TaskProgress } from './Generation'
 import {
   getAsset,
-  isPending,
+  nodeRun,
   timeText,
   sizeText,
   download,
-  statuses,
   type Activity,
   type Asset,
   type Card,
@@ -55,13 +58,15 @@ import {
 } from './model'
 
 export type Actions = Activity & {
+  attempt?: Run
+  offline: boolean
   model: string
   flush: () => Promise<number>
   graph: Graph
   edit: (id: string, patch: Partial<Info>, typing?: boolean) => void
   open: (panel: Overlay) => void
   options: (e: MouseEvent, id: string) => void
-  generate: (id: string) => void
+  generate: (id: string, reviewed?: boolean) => void
   disconnect: (from: string, to: string) => void
   order: (id: string, from: number, to: number) => void
   restoreShot: (run: Run) => void
@@ -123,7 +128,7 @@ export function Thumb({ asset }: { asset?: Asset }) {
     />
   )
 }
-function MediaBody({ asset }: { asset: Asset }) {
+function MediaBody({ asset, peek }: { asset: Asset; peek?: ShotVersion }) {
   const { open } = useContext(Studio)
   const preview = () => open({ type: 'media', id: asset.id })
   return asset.kind === 'audio' ? (
@@ -133,13 +138,22 @@ function MediaBody({ asset }: { asset: Asset }) {
     </div>
   ) : (
     <div className="art" onDoubleClick={preview}>
-      <Thumb asset={asset} />
+      {peek ? (
+        <>
+          <video key={peek.id} src={peek.asset.url} muted autoPlay loop playsInline />
+          <span className="take-peek">{peek.label} · 预览</span>
+        </>
+      ) : (
+        <Thumb asset={asset} />
+      )}
       {asset.kind === 'video' && (
         <Button className="play" title="播放视频" onClick={preview}>
           <Play fill="currentColor" />
         </Button>
       )}
-      <span className="meta">{asset.kind === 'video' ? timeText(asset.duration) : sizeText(asset)}</span>
+      <span className="meta">
+        {asset.kind === 'video' ? timeText((peek?.asset || asset).duration) : sizeText(asset)}
+      </span>
       <Button title="放大预览" className="enlarge" onClick={preview}>
         <Maximize2 />
       </Button>
@@ -213,11 +227,23 @@ export function Prompt({ id, large = false }: { id: string; large?: boolean }) {
     </div>
   )
 }
+function useTask(id?: string) {
+  const { runs, attempt, offline } = useContext(Studio)
+  const run = id ? nodeRun(runs, id, attempt) : undefined
+  const info = run && describeRun(run, offline)
+  return {
+    run,
+    info,
+    review: needsReview(run),
+    percent: info?.progress === undefined ? '' : ' ' + info.progress + '%',
+    local: !!run && run === attempt,
+  }
+}
 export function Generate({ id, data }: { id: string; data: Info }) {
   const { assets, runs, graph, open, edit, order, disconnect, generate, busy, model } = useContext(Studio)
   const refs = inputs(graph, id, assets, runs)
-  const run = runs.find((r) => r.nodeId === id)
-  const waiting = isPending(run)
+  const { info, review, percent } = useTask(id)
+  const waiting = info?.running
   const params = () => open({ type: 'params', id })
   const [drag, setDrag] = useState<number>()
   return (
@@ -316,20 +342,28 @@ export function Generate({ id, data }: { id: string; data: Info }) {
       </div>
       <button
         className="primary generate"
-        aria-label="生成视频"
+        aria-label={waiting ? info.title : review ? '核对上次任务' : '生成视频'}
+        aria-busy={waiting}
+        data-tone={waiting || review ? info?.tone : undefined}
         onClick={() => generate(id)}
         disabled={!!busy}
-        title={busy ? '已有任务正在运行' : '生成视频 ⌘ + Enter'}
+        title={
+          waiting || review
+            ? info?.hint
+            : busy
+              ? '当前工作区一次生成一个镜头，请等待或查看队列'
+              : '生成视频 ⌘ + Enter'
+        }
       >
-        {waiting ? (
+        {info && (waiting || review) ? (
           <>
-            <LoaderCircle className="spin" />
-            {statuses[run!.status]}
+            <TaskIcon info={info} />
+            {waiting ? info.title + percent : '核对上次任务'}
           </>
         ) : (
           <>
             <Sparkles size={18} fill="currentColor" />
-            生成视频
+            {busy ? '其他任务处理中' : '生成视频'}
             <kbd>
               ⌘ <CornerDownLeft size={13} />
             </kbd>
@@ -339,36 +373,136 @@ export function Generate({ id, data }: { id: string; data: Info }) {
     </div>
   )
 }
-function Result({ data }: { data: Info }) {
+function TakeBar({
+  id,
+  owner,
+  versions,
+  preview,
+}: {
+  id: string
+  owner: string
+  versions: ShotVersion[]
+  preview: (value?: ShotVersion) => void
+}) {
+  const { edit, generate, busy } = useContext(Studio)
+  const { info, review } = useTask(owner)
+  const rail = useRef<HTMLDivElement>(null)
+  const current = versions.findIndex((v) => v.current)
+  const many = versions.length > 4
+  useEffect(() => {
+    const wrap = rail.current
+    const active = wrap?.children[current] as HTMLElement | undefined
+    if (!active || !wrap) return
+    if (active.offsetLeft < wrap.scrollLeft) wrap.scrollLeft = active.offsetLeft
+    else if (active.offsetLeft + active.offsetWidth > wrap.scrollLeft + wrap.clientWidth)
+      wrap.scrollLeft = active.offsetLeft + active.offsetWidth - wrap.clientWidth
+  }, [current, many])
+  function choose(v: ShotVersion) {
+    preview()
+    if (!v.current) edit(id, selectVersion(v.id))
+  }
+  return (
+    <div className="take-bar nodrag nopan nowheel" onMouseLeave={() => preview()}>
+      {many && (
+        <Button title="上一版本" disabled={current <= 0} onClick={() => choose(versions[current - 1])}>
+          <ChevronLeft />
+        </Button>
+      )}
+      <div className="take-rail" role="group" aria-label="成片版本" ref={rail}>
+        {versions.map((v) => (
+          <button
+            key={v.id}
+            className="take-chip"
+            aria-pressed={v.current}
+            title={v.label + (v.current ? ' · 正在使用' : ' · 点击使用，悬停预览')}
+            onMouseEnter={() => {
+              if (!v.current) preview(v)
+            }}
+            onMouseLeave={() => preview()}
+            onClick={() => choose(v)}
+          >
+            {v.label}
+          </button>
+        ))}
+      </div>
+      {many && (
+        <Button
+          title="下一版本"
+          disabled={current >= versions.length - 1}
+          onClick={() => choose(versions[current + 1])}
+        >
+          <ChevronRight />
+        </Button>
+      )}
+      <button
+        type="button"
+        className="take-again"
+        data-tone={info?.running || review ? info?.tone : undefined}
+        aria-busy={info?.running}
+        disabled={!!busy}
+        title={
+          info?.running || review
+            ? info?.hint
+            : busy
+              ? '当前工作区已有其他任务，请查看生成动态'
+              : '按当前镜头的提示词和参数重新生成，保留已有版本'
+        }
+        onClick={() => generate(owner)}
+      >
+        {info && (info.running || review) ? (
+          <>
+            <TaskIcon info={info} />
+            {info.running ? info.label : '核对任务'}
+          </>
+        ) : (
+          <>
+            <RotateCw />
+            重新生成
+          </>
+        )}
+      </button>
+    </div>
+  )
+}
+function Result({ data, id }: { data: Info; id: string }) {
   const { assets, runs, open } = useContext(Studio)
+  const [peek, preview] = useState<ShotVersion>()
   const own = runs.filter((r) => r.nodeId === data.owner)
-  const latest = own[0]
-  const shown: Run | undefined = output(data, runs)
-  const asset = getAsset(assets, shown?.assetId || data.assetId)
-  const pending = isPending(latest)
+  const { run, info, percent, local } = useTask(data.owner)
+  const versions = shotVersions(data, own, assets)
+  const shown = versions.find((v) => v.current)
+  const asset = shown?.asset
   const history = () => open({ type: 'history', id: data.owner })
-  const failure = latest && !pending && latest.status !== 'completed'
+  const details = () => (local && !info?.running ? open({ type: 'context', id: data.owner }) : history())
   return (
     <>
       {asset ? (
-        <MediaBody asset={asset} />
+        <MediaBody asset={asset} peek={peek} />
       ) : (
         <div className="empty-result">
-          {pending ? (
+          {info && info.tone !== 'ok' ? (
             <>
-              <LoaderCircle className="spin" />
+              <TaskIcon info={info} />
               <strong>
-                {statuses[latest.status]} {latest.progress > 0 ? latest.progress + '%' : ''}
+                {info.running && info.tone === 'live' ? info.label : info.title}
+                {percent}
               </strong>
-              <progress max="100" value={latest.progress || undefined} />
-            </>
-          ) : failure ? (
-            <>
-              <CircleAlert />
-              <strong>{statuses[latest.status]}</strong>
-              <button className="warn-link nodrag" onClick={history}>
-                查看详情
-              </button>
+              <TaskProgress info={info} />
+              <span className="task-hint">
+                {info.running && info.tone === 'live' && run
+                  ? run.input.ratio +
+                    ' · ' +
+                    run.input.duration +
+                    ' 秒 · ' +
+                    run.input.steps +
+                    ' 步，完成后在这里播放'
+                  : info.hint}
+              </span>
+              {!info.running && (
+                <button className="warn-link nodrag" onClick={details}>
+                  {local ? '检查输入' : '查看详情'}
+                </button>
+              )}
             </>
           ) : (
             <>
@@ -378,15 +512,13 @@ function Result({ data }: { data: Info }) {
           )}
         </div>
       )}
+      {!!versions.length && <TakeBar id={id} owner={data.owner!} versions={versions} preview={preview} />}
       <div className="result-footer nodrag">
-        {pending && asset ? (
-          <button onClick={history}>
-            <LoaderCircle className="spin" />
-            {statuses[latest.status]}
-          </button>
-        ) : failure ? (
-          <button className="warn-link" onClick={history}>
-            {statuses[latest.status]}
+        {info && info.tone !== 'ok' && asset ? (
+          <button className="task-current" onClick={details} title={info.hint}>
+            {info.running
+              ? '正在显示 ' + shown?.label + ' · ' + (info.progress ? info.progress + '%' : '查看进度')
+              : '已保留 ' + shown?.label + ' · ' + (local ? '检查输入' : '查看详情')}
           </button>
         ) : (
           <span>{asset ? sizeText(asset) + '　·　24 fps' : 'MP4　·　24 fps'}</span>
@@ -403,7 +535,13 @@ function Result({ data }: { data: Info }) {
         <Button
           title="下载视频"
           disabled={!asset}
-          onClick={() => asset && download(asset.url, data.title + '.mp4')}
+          onClick={() =>
+            asset &&
+            download(
+              asset.url,
+              data.title + '_' + shown!.label + (asset.mime === 'video/quicktime' ? '.mov' : '.mp4'),
+            )
+          }
         >
           <ArrowDownToLine />
         </Button>
@@ -415,14 +553,24 @@ function Shot({ id, data }: { id: string; data: Info }) {
   const { graph, assets, runs, open } = useContext(Studio)
   const refs = inputs(graph, id, assets, runs)
   const photos = refs.filter((r) => r.kind === 'image')
-  const last = runs.find((r) => r.nodeId === id)
+  const { info, percent } = useTask(id)
   const show = () => open({ type: 'shot', id })
   const lines = (data.prompt || '').split('\n')
   return (
     <div className="story-body">
       <button className="story-cover nodrag" onClick={show} title="编辑分镜、台词和参考素材">
         <Thumb asset={photos[0]?.asset || refs[0]?.asset} />
-        <span className="draft-tag">{last ? statuses[last.status] : '分镜草稿'}</span>
+        <span className="draft-tag" data-tone={info?.tone}>
+          {info ? (
+            <>
+              <TaskIcon info={info} />
+              {info.label}
+              {percent}
+            </>
+          ) : (
+            '分镜草稿'
+          )}
+        </span>
         <span className="ref-stack">
           {photos.slice(1, 4).map((p) => (
             <Thumb key={p.source} asset={p.asset} />
@@ -455,13 +603,12 @@ export function StudioNode({ data, id, selected }: NodeProps<Card>) {
     if (refs.length !== previous.current) update(id)
     previous.current = refs.length
   }, [id, refs.length, update])
-  const latest = runs.find((r) => r.nodeId === data.owner)
-  const completed =
-    data.kind === 'result' &&
-    (output(data, runs) || data.assetId) &&
-    (!latest || latest.status === 'completed' || data.runId)
+  const completed = data.kind === 'result' && (output(data, runs) || data.assetId)
+  const { info, percent, local } = useTask(data.kind === 'generate' ? id : data.owner)
+  const showTask = info && info.tone !== 'ok' && !data.shot && (data.kind === 'result' || !info.running)
   return (
     <article
+      data-tone={showTask ? info.tone : undefined}
       className={
         'card ' +
         data.kind +
@@ -475,11 +622,26 @@ export function StudioNode({ data, id, selected }: NodeProps<Card>) {
         <strong title="双击重命名" onDoubleClick={() => open({ type: 'rename', id })}>
           {data.title}
         </strong>
-        {!!completed && (
-          <span className="success">
-            <i />
-            {data.runId ? '已选版本' : '已完成'}
-          </span>
+        {showTask ? (
+          <button
+            className="task-tag nodrag"
+            onClick={() =>
+              open({ type: local && !info.running ? 'context' : 'history', id: data.owner || id })
+            }
+            title={info.hint}
+          >
+            {info.running ? <i /> : <TaskIcon info={info} />}
+            {completed && info.running ? '新版' : ''}
+            {info.label}
+            {percent}
+          </button>
+        ) : (
+          !!completed && (
+            <span className="success">
+              <i />
+              {pinned(data, runs) ? '已选版本' : '已完成'}
+            </span>
+          )
         )}
         <div className="spacer" />
         {data.scene && data.kind === 'text' && (
@@ -511,7 +673,7 @@ export function StudioNode({ data, id, selected }: NodeProps<Card>) {
           <Generate data={data} id={id} />
         )
       ) : data.kind === 'result' ? (
-        <Result data={data} />
+        <Result data={data} id={id} />
       ) : asset ? (
         <MediaBody asset={asset} />
       ) : (

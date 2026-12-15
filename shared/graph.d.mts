@@ -17,6 +17,18 @@ export function template(
   name?: string,
 ): Graph
 export function output(data: Card['data'], runs: Run[]): Run | undefined
+export const ORIGINAL: '@original'
+export function pinned(data: Card['data'], runs: Run[]): string | undefined
+export function selectVersion(runId?: string): Pick<Card['data'], 'runId' | 'keepUntilNext'>
+export type ShotVersion = {
+  id: string
+  label: string
+  asset: Asset
+  run?: Run
+  current: boolean
+  pinned: boolean
+}
+export function shotVersions(data: Card['data'], runs: Run[], assets: Asset[]): ShotVersion[]
 export function inputs(
   g: Graph,
   id: string,

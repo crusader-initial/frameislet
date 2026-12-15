@@ -12,14 +12,27 @@ import {
   Play,
   Crosshair,
 } from 'lucide-react'
-import { assemble, check, fields, fileKey, inputs, ratios, samples } from '../shared/graph.mjs'
+import {
+  assemble,
+  check,
+  fields,
+  fileKey,
+  inputs,
+  ratios,
+  samples,
+  ORIGINAL,
+  pinned,
+  selectVersion,
+  shotVersions,
+  type ShotVersion,
+} from '../shared/graph.mjs'
 import cases from '../shared/cases.json'
 import {
   download,
   getAsset,
   kindName,
   shortName,
-  statuses,
+  nodeRun,
   timeText,
   type Asset,
   type Health,
@@ -28,6 +41,8 @@ import {
   type Run,
 } from './model'
 import { Button, Generate, Prompt, Studio, Thumb } from './Nodes'
+import { describeRun, needsReview, isPending } from '../shared/generation.mjs'
+import { RunHelp } from './Generation'
 
 import { Settings } from './Settings'
 import { Review } from './Review'
@@ -79,6 +94,12 @@ function ContextPanel({ id, notify }: { id: string; notify: Props['notify'] }) {
     .join('\n')
   return (
     <>
+      {error && (
+        <div role="alert" className="task-help" data-tone="bad">
+          <strong>暂时无法生成</strong>
+          <div>{error}</div>
+        </div>
+      )}
       <p>
         调整素材顺序时，镜头提示词里的编号会跟随素材更新。上游文本按列表顺序拼接在前，里面的编号需手动核对。
       </p>
@@ -120,18 +141,21 @@ function ContextPanel({ id, notify }: { id: string; notify: Props['notify'] }) {
           复制字段
         </button>
       </details>
-      {error && <p className="warning">{error}</p>}
     </>
   )
 }
 function Version({
   run,
+  take,
   resume,
   locate,
   close,
   notify,
-}: Pick<Props, 'resume' | 'locate' | 'close' | 'notify'> & { run: Run }) {
-  const { assets, graph, edit, open, restoreShot } = useContext(Studio)
+}: Pick<Props, 'resume' | 'locate' | 'close' | 'notify'> & { run: Run; take?: ShotVersion }) {
+  const { assets, graph, edit, open, restoreShot, offline, generate, busy, runs } = useContext(Studio)
+  const info = describeRun(run, offline)
+  const latest = nodeRun(runs, run.nodeId)?.id === run.id
+  const shot = graph.nodes.find((n) => n.id === run.nodeId)
   const [videoId, set] = useState('')
   const node = graph.nodes.find((n) => n.data.owner === run.nodeId)
   const asset = getAsset(assets, run.assetId)
@@ -139,10 +163,78 @@ function Version({
   return (
     <section className="version">
       <div className="row">
-        <b>{statuses[run.status]}</b>
+        {take && <span className="version-number">{take.label}</span>}
+        <b title={shot?.data.title} className="task-name">
+          {shot?.data.title || '已移除的镜头'}
+        </b>
+        {take?.current && <small className="in-use">使用中</small>}
         <span className="spacer" />
         <small>{new Date(run.created).toLocaleString('zh-CN', { hour12: false })}</small>
       </div>
+      {!take && <RunHelp run={run} offline={offline} />}
+      {run.videoId && (
+        <div className="job-id">
+          <span>任务 ID　{run.videoId}</span>
+          <Button
+            title="复制任务 ID"
+            onClick={() =>
+              navigator.clipboard
+                .writeText(run.videoId!)
+                .then(() => notify('已复制任务 ID'))
+                .catch(() => notify('请选中任务 ID 手动复制'))
+            }
+          >
+            <Copy />
+          </Button>
+        </div>
+      )}
+      {needsReview(run) && (
+        <div className="task-recovery">
+          {!run.videoId && (
+            <input
+              aria-label="远端任务 ID"
+              placeholder="核对后填写远端任务 ID"
+              value={videoId}
+              onChange={(e) => set(e.target.value)}
+            />
+          )}
+          <button
+            className="minor"
+            disabled={!run.videoId && !videoId.trim()}
+            onClick={() => resume(run, videoId.trim())}
+          >
+            恢复查询
+          </button>
+          {latest && shot && !busy && (
+            <details>
+              <summary>需要重新生成？</summary>
+              <p>请先确认原任务没有在运行。重新生成会使用当前镜头参数，再次占用算力。</p>
+              <button className="minor" onClick={() => generate(run.nodeId, true)}>
+                已核对，重新生成
+              </button>
+            </details>
+          )}
+        </div>
+      )}
+      {run.status === 'failed' && (
+        <div className="row task-options">
+          {info.action === 'settings' && (
+            <button className="minor" onClick={() => open({ type: 'settings' })}>
+              检查连接
+            </button>
+          )}
+          {shot && (
+            <button className="minor" onClick={() => open({ type: 'context', id: run.nodeId })}>
+              检查输入
+            </button>
+          )}
+          {shot && latest && (
+            <button className="minor" disabled={!!busy} onClick={() => generate(run.nodeId)}>
+              按当前设置重新生成
+            </button>
+          )}
+        </div>
+      )}
       {asset && (
         <button className="poster" onClick={() => open({ type: 'media', id: asset.id })}>
           <Thumb asset={asset} />
@@ -160,27 +252,7 @@ function Version({
       <small>
         {p.ratio}　{p.duration}s　{p.steps} 步　种子 {p.seed}
       </small>
-      {run.videoId && (
-        <div className="job-id">
-          {run.videoId}
-          <Button
-            title="复制任务 ID"
-            onClick={() => navigator.clipboard.writeText(run.videoId!).then(() => notify('已复制任务 ID'))}
-          >
-            <Copy />
-          </Button>
-        </div>
-      )}
-      {run.error && <p className="warning">{run.error}</p>}
-      {run.status === 'uncertain' && !run.videoId && (
-        <input placeholder="核对后填写远端任务 ID" value={videoId} onChange={(e) => set(e.target.value)} />
-      )}
       <div className="row wrap">
-        {['paused', 'uncertain'].includes(run.status) && (
-          <button className="minor" onClick={() => resume(run, videoId)}>
-            恢复查询
-          </button>
-        )}
         {node && (
           <Button
             title="定位节点"
@@ -196,7 +268,7 @@ function Version({
           <button
             className="minor"
             onClick={() => {
-              edit(node.id, { runId: run.id })
+              edit(node.id, selectVersion(run.id))
               close()
               locate(node.id)
             }}
@@ -252,7 +324,7 @@ export function Panel({
   notify,
 }: Props) {
   const { type, id = '' } = panel
-  const { graph, edit, assets, runs, open, busy } = useContext(Studio)
+  const { graph, edit, assets, runs, open, busy, attempt, offline } = useContext(Studio)
   const node = graph.nodes.find((n) => n.id === id)
   const data = node?.data
   const asset = getAsset(assets, id)
@@ -269,7 +341,18 @@ export function Panel({
       (!tab || a.kind === tab) &&
       [a.name, shortName(a)].join(' ').toLowerCase().includes(text.toLowerCase()),
   )
-  const history = runs.filter((r) => !id || r.nodeId === id)
+  const history =
+    type === 'history'
+      ? runs.filter((r) => !id || r.nodeId === id).sort((a, b) => Number(isPending(b)) - Number(isPending(a)))
+      : []
+  const local = attempt && (!id || attempt.nodeId === id) ? attempt : undefined
+  const results =
+    type === 'history'
+      ? graph.nodes.filter((n) => n.data.kind === 'result' && (!id || n.data.owner === id))
+      : []
+  const takes = results.flatMap((n) => shotVersions(n.data, runs, assets).map((v) => ({ ...v, node: n })))
+  const originals = takes.filter((v) => v.id === ORIGINAL)
+  const numbered = new Map(takes.map((v) => [v.id, v]))
   const side = ['assets', 'history', 'review'].includes(type)
   let content: ReactNode
   switch (type) {
@@ -368,7 +451,8 @@ export function Panel({
     case 'history':
       content = (
         <>
-          {history.some((r) => r.assetId) && (
+          {local && <RunHelp run={local} offline={offline} />}
+          {!!takes.length && (
             <button className="minor block" onClick={() => open({ type: 'compare', id })}>
               <Columns2 />
               双版本对比
@@ -379,11 +463,11 @@ export function Panel({
               <button className="minor" onClick={() => open({ type })}>
                 查看整个画布
               </button>
-              {graph.nodes.find((n) => n.data.owner === id)?.data.runId && (
+              {results[0] && pinned(results[0].data, runs) && (
                 <button
                   className="minor"
                   onClick={() => {
-                    edit(graph.nodes.find((n) => n.data.owner === id)!.id, { runId: undefined })
+                    edit(results[0].id, selectVersion())
                     close()
                   }}
                 >
@@ -392,9 +476,52 @@ export function Panel({
               )}
             </div>
           )}
-          {!history.length && <p>还没有生成记录。每次生成都会保留提示词、输入、参数和成片。</p>}
+          {!local && !history.length && !originals.length && (
+            <p>还没有生成记录。每次生成都会保留提示词、输入、参数和成片。</p>
+          )}
           {history.map((run) => (
-            <Version key={run.id} {...{ run, resume, locate, close, notify }} />
+            <Version key={run.id} take={numbered.get(run.id)} {...{ run, resume, locate, close, notify }} />
+          ))}
+          {originals.map(({ node: result, asset: clip, current }) => (
+            <section className="version" key={result.id}>
+              <div className="row">
+                <b className="version-number">V0 原版</b>
+                {current && <small className="in-use">使用中</small>}
+                <span className="spacer" />
+                <small>导入成片</small>
+              </div>
+              <button className="poster" onClick={() => open({ type: 'media', id: clip.id })}>
+                <Thumb asset={clip} />
+                <Play />
+              </button>
+              <p>
+                {graph.nodes.find((n) => n.id === result.data.owner)?.data.title} · {clip.name}
+              </p>
+              <div className="row wrap">
+                <Button
+                  title="定位节点"
+                  onClick={() => {
+                    close()
+                    locate(result.id)
+                  }}
+                >
+                  <Crosshair />
+                </Button>
+                <button
+                  className="minor"
+                  onClick={() => {
+                    edit(result.id, selectVersion(ORIGINAL))
+                    close()
+                    locate(result.id)
+                  }}
+                >
+                  使用原版
+                </button>
+                <Button title="下载原版" onClick={() => download(clip.url, clip.name)}>
+                  <ArrowDownToLine />
+                </Button>
+              </div>
+            </section>
           ))}
         </>
       )
@@ -551,7 +678,16 @@ export function Panel({
             把图片、视频、音频拖入画布。把卡片右侧的圆点拖到生成节点左侧，拖到空白处会新建生成分支。文本会加在提示词前，多个参考按连线顺序编号。
           </p>
           <p>
-            点击「查看上下文」核对输入。点击「生成视频」提交一次，关闭网页后本地服务会继续查询。把成片右侧圆点拖出，就能继续做下一个镜头。
+            点击「查看上下文」核对输入。点击「生成视频」后，请等到出现「模型已接收」。此时可以继续编辑或关闭网页，保持本机画布服务运行即可。点击「生成记录」可核对任务
+            ID 和错误详情。
+          </p>
+          <p>
+            没有百分比时请看已用时间和最近更新时间。遇到「查询暂停」或「请核对」，先在生成记录里恢复查询，避免重复生成。
+          </p>
+          <h4>保留原片与切换版本</h4>
+          <p>
+            导入的成片保存在「V0 原版」。点击「重新生成」，成功后会增加 V1、V2
+            等版本。悬停可静音预览，点击切换下载、下游引用和时间线使用的版本。导出工程包会带上历史版本和参考素材。
           </p>
           <h4>分镜批量制作</h4>
           <p>
