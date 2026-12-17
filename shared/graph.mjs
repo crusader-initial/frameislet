@@ -73,6 +73,7 @@ export function template(item, id = uid(), name = '') {
 }
 // Job IDs cannot contain "@". V0 always points at the original result asset,
 // even if a generated file happens to have the very same bytes.
+export const EMPTY = '@empty'
 export const ORIGINAL = '@original'
 export function pinned(data, runs) {
   if (data.runId) return data.runId
@@ -83,7 +84,7 @@ export function pinned(data, runs) {
 }
 export function output(data, runs) {
   const id = pinned(data, runs)
-  if (id === ORIGINAL) return
+  if (id === ORIGINAL || id === EMPTY) return
   return runs.find(
     (r) => r.nodeId === data.owner && r.status === 'completed' && r.assetId && (!id || r.id === id),
   )
@@ -93,7 +94,7 @@ export function selectVersion(runId) {
 }
 export function shotVersions(data, runs, assets) {
   const versions = []
-  const active = output(data, runs)?.id || ORIGINAL
+  const active = output(data, runs)?.id || (data.assetId ? ORIGINAL : EMPTY)
   const fixed = pinned(data, runs)
   let number = 0
   const add = (id, assetId, run) => {
@@ -207,13 +208,28 @@ export function validateGraph(g) {
     const d = n.data
     if (
       (d.runId !== undefined &&
-        (d.kind !== 'result' || (d.runId === ORIGINAL ? !d.assetId : !validId(d.runId)))) ||
+        (d.kind !== 'result' ||
+          (d.runId === EMPTY ? !!d.assetId : d.runId === ORIGINAL ? !d.assetId : !validId(d.runId)))) ||
       (d.keepUntilNext !== undefined &&
         (d.kind !== 'result' ||
           !validId(d.keepUntilNext?.latest) ||
-          (d.keepUntilNext.selected === ORIGINAL ? !d.assetId : !validId(d.keepUntilNext.selected))))
+          (d.keepUntilNext.selected === EMPTY
+            ? !!d.assetId
+            : d.keepUntilNext.selected === ORIGINAL
+              ? !d.assetId
+              : !validId(d.keepUntilNext.selected))))
     )
       throw Error('视频版本选择无效')
+    if (
+      d.extracted !== undefined &&
+      (d.kind !== 'image' ||
+        !validId(d.extracted?.assetId) ||
+        !Number.isSafeInteger(d.extracted?.index) ||
+        d.extracted.index < 0 ||
+        !Number.isFinite(d.extracted?.time) ||
+        d.extracted.time < 0)
+    )
+      throw Error('取帧来源无效')
     if (
       d.frame !== undefined &&
       (!validId(d.frame?.id) ||

@@ -7,7 +7,8 @@ import { fail } from './store.mjs'
 const active = (q) => q && ['running', 'paused', 'stopping'].includes(q.status)
 const finished = (item) => ['completed', 'skipped'].includes(item.status)
 
-// One persistent lane per local studio. The queue file holds confirmed inputs,
+// One persistent queue per studio. Independent seeds can share a bounded pool.
+// The queue file holds confirmed inputs,
 // while jobs remain the durable source of truth for remote IDs and media.
 export function createQueue(store, h3) {
   const { queues, jobs } = store
@@ -80,31 +81,34 @@ export function createQueue(store, h3) {
     // parameter and file in submit(). Moving cards alone needn't abort a batch.
     h3.submit(
       { id: item.jobId, nodeId: item.nodeId, projectId: g.id, revision: g.revision, expected },
-      { id: current.id, versions },
+      { id: current.id, versions, seed: item.seed, parallel: current.variants?.parallel },
     )
   }
   function advance() {
     if (!active(current)) return
-    const running = current.items.find((i) => i.status === 'running')
-    if (running) {
+    for (const running of current.items.filter((i) => i.status === 'running')) {
       const job = task(running)
-      if (job && pending(job)) return
+      if (job && pending(job)) continue
       if (job?.status === 'completed' && job.assetId) running.status = 'completed'
       else if (!job) reject(running, '运行记录缺失，请先核对模型服务中的任务，避免重复提交')
       else reject(running, job.error || '生成中断，请检查记录')
     }
-    const next = current.items.find((i) => i.status === 'waiting')
-    if (current.status === 'stopping') current.status = 'stopped'
-    else if (current.items.every(finished)) current.status = 'completed'
-    else if (current.status === 'running' && next) {
-      try {
-        dispatch(next)
-        return
-      } catch (e) {
-        if (!task(next)) delete next.jobId
-        reject(next, e.message)
+    let count = current.items.filter((i) => i.status === 'running').length
+    if (current.status === 'stopping') {
+      if (!count) current.status = 'stopped'
+    } else if (current.items.every(finished)) current.status = 'completed'
+    else
+      while (current.status === 'running' && count < (current.variants?.parallel || 1)) {
+        const next = current.items.find((i) => i.status === 'waiting')
+        if (!next) break
+        try {
+          dispatch(next)
+          count++
+        } catch (e) {
+          if (!task(next)) delete next.jobId
+          reject(next, e.message)
+        }
       }
-    }
     save()
   }
   function start(body = {}) {
@@ -113,6 +117,22 @@ export function createQueue(store, h3) {
       fail('请选择待生成的镜头')
     const ids = items.map((i) => i?.nodeId)
     if (new Set(ids).size !== ids.length || !ids.every(validId)) fail('镜头 ID 无效或重复')
+    let variants
+    if (body.variants !== undefined) {
+      const { seeds, parallel } = body.variants || {}
+      if (
+        ids.length !== 1 ||
+        !Array.isArray(seeds) ||
+        seeds.length < 2 ||
+        seeds.length > 6 ||
+        new Set(seeds).size !== seeds.length ||
+        !seeds.every((s) => Number.isSafeInteger(s) && s >= 0)
+      )
+        fail('试片需要单个镜头和 2 到 6 个不同的非负整数种子')
+      if (!Number.isInteger(parallel) || parallel < 1 || parallel > Math.min(3, seeds.length))
+        fail('并发数应为 1 到 3，且不能超过候选数')
+      variants = { seeds, parallel }
+    }
     const existing = queues.rows.find((q) => q.id === id)
     if (existing) {
       if (
@@ -120,7 +140,8 @@ export function createQueue(store, h3) {
         existing.revision !== revision ||
         existing.endpoint !== endpoint ||
         existing.model !== model ||
-        existing.items.length !== items.length ||
+        !isDeepStrictEqual(existing.variants, variants) ||
+        existing.items.length !== (variants?.seeds.length || items.length) ||
         !items.every((i) =>
           isDeepStrictEqual(existing.items.find((item) => item.nodeId === i.nodeId)?.expected, i.expected),
         )
@@ -139,7 +160,23 @@ export function createQueue(store, h3) {
       if (!isDeepStrictEqual(item.expected, items.find((i) => i.nodeId === item.nodeId).expected))
         fail(item.title + ' · 参考素材或参数已变化，请重新确认', 409)
     }
+    const snapshot = store.snapshots.capture(
+      {
+        projectId,
+        revision,
+        order: body.order,
+        name: variants
+          ? '多种子试片前 · ' + variants.seeds.length + ' 条'
+          : '批量生成前 · ' + plan.length + ' 镜',
+      },
+      'queue',
+    )
+    const entries = variants
+      ? variants.seeds.map((seed, i) => ({ ...plan[0], seed, title: plan[0].title + ' · 候选 ' + (i + 1) }))
+      : plan
     current = {
+      variants,
+      snapshotId: snapshot.id,
       id,
       projectId,
       projectName: g.name,
@@ -149,13 +186,13 @@ export function createQueue(store, h3) {
       status: 'running',
       error: '',
       created: Date.now(),
-      items: plan.map((item) => ({ ...item, status: 'waiting' })),
+      items: entries.map((item) => ({ ...item, status: 'waiting' })),
     }
     save()
     advance()
     return view()
   }
-  function control({ id, action, nodeId, jobId } = {}) {
+  function control({ id, action, nodeId, jobId, seed } = {}) {
     if (!active(current) || current.id !== id) fail('队列已更新或结束', 409)
     const q = current
     if (action === 'stop') {
@@ -168,7 +205,9 @@ export function createQueue(store, h3) {
       if (!matches(q)) fail('模型服务已变化，请停止剩余队列并检查连接', 409)
       q.status = 'running'
     } else if (action === 'skip' || action === 'retry') {
-      const item = q.items.find((i) => i.nodeId === nodeId && i.status === 'failed')
+      const item = q.items.find(
+        (i) => i.nodeId === nodeId && i.status === 'failed' && (!q.variants || i.seed === seed),
+      )
       if (!item || (jobId !== undefined && item.jobId !== jobId)) fail('镜头状态已变化', 409)
       if (action === 'retry') {
         if (item.jobId && task(item)?.status !== 'failed')
@@ -176,7 +215,7 @@ export function createQueue(store, h3) {
         delete item.jobId
         item.status = 'waiting'
         item.error = ''
-        q.status = 'running'
+        if (!q.items.some((i) => i.status === 'failed')) q.status = 'running'
       } else {
         // Topological order lets us skip the entire affected branch in one pass.
         const skipped = new Set([nodeId])
@@ -189,7 +228,7 @@ export function createQueue(store, h3) {
           }
         }
       }
-      q.error = ''
+      q.error = q.items.find((i) => i.status === 'failed')?.error || ''
     } else fail('无效的队列操作')
     save()
     advance()

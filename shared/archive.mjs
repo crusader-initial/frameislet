@@ -1,4 +1,5 @@
-import { ORIGINAL, pinned, uid, validId, validateGraph, check } from './graph.mjs'
+import { EMPTY, ORIGINAL, pinned, uid, validId, validateGraph, check } from './graph.mjs'
+import { timelineOrder } from './timeline.mjs'
 
 // The package contains completed takes in newest-first order. Remote job IDs,
 // endpoints, errors and resumable state never cross the package boundary.
@@ -12,7 +13,7 @@ function copyInput(input, resolve) {
   return { prompt, ratio, duration, steps, seed, files }
 }
 
-export function portableProject(source, assets, runs) {
+export function portableProject(source, assets, runs, order = []) {
   const { id, name, nodes, edges } = source
   const graph = structuredClone({ id, name, nodes, edges })
   validateGraph(graph)
@@ -46,17 +47,24 @@ export function portableProject(source, assets, runs) {
     })
   for (const { data } of graph.nodes) {
     if (data.assetId) include(data.assetId)
+    if (data.extracted) include(data.extracted.assetId)
     if (data.kind !== 'result') continue
     const pin = pinned(data, runs)
     delete data.keepUntilNext
     delete data.runId
-    if (pin === ORIGINAL) data.runId = ORIGINAL
+    if (pin === ORIGINAL || pin === EMPTY) data.runId = pin
     else if (pin) {
       if (!ids.has(pin)) throw Error('找不到已选版本，请先重新选择成片')
       data.runId = ids.get(pin)
     }
   }
-  return { version: 2, graph, versions, media: [...media.values()] }
+  return {
+    version: 2,
+    graph,
+    versions,
+    media: [...media.values()],
+    timelineOrder: timelineOrder(graph, order),
+  }
 }
 
 // All referenced assets must have come from this archive, including references
@@ -68,6 +76,7 @@ export function remapPackage(doc, ids) {
   }
   for (const { data } of doc.graph.nodes) {
     if (data.assetId) data.assetId = resolve(data.assetId)
+    if (data.extracted) data.extracted.assetId = resolve(data.extracted.assetId)
     if (doc.version === 1) {
       delete data.runId
       delete data.keepUntilNext
@@ -84,7 +93,11 @@ export function remapPackage(doc, ids) {
           assetId: resolve(v.assetId),
           input: copyInput(v.input, resolve),
         }))
-  return { graph: doc.graph, versions }
+  return {
+    graph: doc.graph,
+    versions,
+    timelineOrder: doc.version === 2 ? timelineOrder(doc.graph, doc.timelineOrder) : [],
+  }
 }
 
 // Re-key imported snapshots and bind them to a fresh project. Imported takes
@@ -129,7 +142,7 @@ export function restoreProject({ graph: source, versions }, assets) {
   })
   for (const { data } of graph.nodes) {
     delete data.keepUntilNext
-    if (!data.runId || data.runId === ORIGINAL) continue
+    if (!data.runId || data.runId === ORIGINAL || data.runId === EMPTY) continue
     const selected = ids.get(data.runId)
     if (!selected || selected.nodeId !== data.owner) throw Error('已选版本与镜头不匹配')
     data.runId = selected.id

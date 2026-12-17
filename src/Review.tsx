@@ -7,11 +7,18 @@ import { Studio, Thumb } from './Nodes'
 import { clock } from './Scenes'
 import './review.css'
 
-const filters = { all: '全部', issue: '需修复', ready: '可生成', done: '已完成', running: '运行中' }
+const filters = {
+  all: '全部',
+  changed: '输入已改',
+  issue: '需修复',
+  ready: '可生成',
+  done: '有成片',
+  running: '运行中',
+}
 type Filter = keyof typeof filters
 
 export function Review({ focus, close }: { focus: (id: string) => void; close: () => void }) {
-  const { graph, assets, runs, open, offline } = useContext(Studio)
+  const { graph, assets, runs, open, offline, takes } = useContext(Studio)
   const [filter, select] = useState<Filter>('all')
   const shots = useMemo(() => {
     const results = new Map(
@@ -25,6 +32,7 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
           (a.data.shot?.start ?? Infinity) - (b.data.shot?.start ?? Infinity),
       )
       .map(({ id, data }) => {
+        const take = takes.get(id)
         const input = assemble(graph, id, assets, runs)
         const error = check(input, assets)
         const result = results.get(id)
@@ -59,6 +67,8 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
           error,
           problem,
           task,
+          changed: !!take?.changes.length,
+          take,
           all: true,
           ready,
           issue,
@@ -66,7 +76,7 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
           running,
         }
       })
-  }, [graph, assets, runs, offline])
+  }, [graph, assets, runs, offline, takes])
 
   if (!shots.length)
     return (
@@ -87,7 +97,7 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
         </div>
         <div>
           <span>
-            已完成 {completed} / {shots.length}
+            有成片 {completed} / {shots.length}
           </span>
           <progress aria-label="已完成镜头" max={shots.length} value={completed} />
         </div>
@@ -118,12 +128,36 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
       </div>
       {!visible.length && <div className="review-empty">暂无「{filters[filter]}」镜头</div>}
       {visible.map(
-        ({ id, scene, name, duration, video, cover, issue, error, problem, task, running, done }, i) => {
+        (
+          {
+            id,
+            scene,
+            name,
+            duration,
+            video,
+            cover,
+            issue,
+            error,
+            problem,
+            task,
+            running,
+            done,
+            take,
+            changed,
+          },
+          i,
+        ) => {
           const locate = () => {
             focus(id)
             close()
           }
-          const status = running ? task : issue ? '需修复' : done ? '已完成' : '可生成'
+          const status = running
+            ? task
+            : issue
+              ? '需修复'
+              : done
+                ? take?.current?.label || '有成片'
+                : '可生成'
           return (
             <section className="review-shot" key={id} data-node-id={id}>
               {(!i || visible[i - 1].scene?.id !== scene?.id) && (scene || shots.some((s) => s.scene)) && (
@@ -162,6 +196,11 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
               </div>
               {error && <div className="review-problem">{error}</div>}
               {problem && <div className="review-problem">{problem}</div>}
+              {changed && (
+                <button className="review-change" onClick={() => open({ type: 'context', id })}>
+                  {take?.changes.join('、')}已变化 · 核对输入
+                </button>
+              )}
               {task && (
                 <button className="review-history" onClick={() => open({ type: 'history', id })}>
                   最近任务 · {task}　查看记录

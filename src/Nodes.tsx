@@ -10,6 +10,8 @@ import {
 import { Handle, Position, useUpdateNodeInternals, type NodeProps } from '@xyflow/react'
 import {
   Columns2,
+  Camera,
+  Dices,
   AudioLines,
   Image as ImageIcon,
   Clapperboard,
@@ -39,15 +41,17 @@ import {
   AtSign,
   Film,
 } from 'lucide-react'
-import { inputs, output, pinned, selectVersion, shotVersions, type ShotVersion } from '../shared/graph.mjs'
+import { inputs, output, pinned, selectVersion, type ShotVersion } from '../shared/graph.mjs'
 import { describeRun, needsReview } from '../shared/generation.mjs'
 import { TaskIcon, TaskProgress } from './Generation'
+import type { inspectTakes } from '../shared/takes.mjs'
 import {
   getAsset,
   nodeRun,
   timeText,
   sizeText,
-  download,
+  downloadTake,
+  type RepeatChoice,
   type Activity,
   type Asset,
   type Card,
@@ -58,6 +62,7 @@ import {
 } from './model'
 
 export type Actions = Activity & {
+  takes: ReturnType<typeof inspectTakes>
   attempt?: Run
   offline: boolean
   model: string
@@ -66,7 +71,7 @@ export type Actions = Activity & {
   edit: (id: string, patch: Partial<Info>, typing?: boolean) => void
   open: (panel: Overlay) => void
   options: (e: MouseEvent, id: string) => void
-  generate: (id: string, reviewed?: boolean) => void
+  generate: (id: string, reviewed?: boolean, choice?: RepeatChoice) => void
   disconnect: (from: string, to: string) => void
   order: (id: string, from: number, to: number) => void
   restoreShot: (run: Run) => void
@@ -465,12 +470,12 @@ function TakeBar({
   )
 }
 function Result({ data, id }: { data: Info; id: string }) {
-  const { assets, runs, open } = useContext(Studio)
+  const { takes, open } = useContext(Studio)
   const [peek, preview] = useState<ShotVersion>()
-  const own = runs.filter((r) => r.nodeId === data.owner)
   const { run, info, percent, local } = useTask(data.owner)
-  const versions = shotVersions(data, own, assets)
-  const shown = versions.find((v) => v.current)
+  const take = takes.get(data.owner!)
+  const versions = take?.versions || []
+  const shown = take?.current
   const asset = shown?.asset
   const history = () => open({ type: 'history', id: data.owner })
   const details = () => (local && !info?.running ? open({ type: 'context', id: data.owner }) : history())
@@ -507,7 +512,7 @@ function Result({ data, id }: { data: Info; id: string }) {
           ) : (
             <>
               <Video />
-              <span>生成后在这里预览视频</span>
+              <span>{versions.length ? '快照中尚无成片，可在下方选择已有版本' : '生成后在这里预览视频'}</span>
             </>
           )}
         </div>
@@ -525,6 +530,11 @@ function Result({ data, id }: { data: Info; id: string }) {
         )}
         <div className="spacer" />
         {asset && (
+          <Button title="视频取帧" onClick={() => open({ type: 'frame', id: asset.id, owner: data.owner })}>
+            <Camera />
+          </Button>
+        )}
+        {asset && (
           <Button title="双版本对比" onClick={() => open({ type: 'compare', id: data.owner })}>
             <Columns2 />
           </Button>
@@ -532,17 +542,7 @@ function Result({ data, id }: { data: Info; id: string }) {
         <Button title="版本记录" onClick={history}>
           <History />
         </Button>
-        <Button
-          title="下载视频"
-          disabled={!asset}
-          onClick={() =>
-            asset &&
-            download(
-              asset.url,
-              data.title + '_' + shown!.label + (asset.mime === 'video/quicktime' ? '.mov' : '.mp4'),
-            )
-          }
-        >
+        <Button title="下载视频" disabled={!asset} onClick={() => shown && downloadTake(data.title, shown)}>
           <ArrowDownToLine />
         </Button>
       </div>
@@ -593,7 +593,8 @@ function Shot({ id, data }: { id: string; data: Info }) {
   )
 }
 export function StudioNode({ data, id, selected }: NodeProps<Card>) {
-  const { assets, graph, edit, options, open, runs } = useContext(Studio)
+  const { assets, graph, edit, options, open, runs, takes } = useContext(Studio)
+  const take = data.owner ? takes.get(data.owner) : undefined
   const Icon = icons[data.kind]
   const asset = getAsset(assets, data.assetId)
   const refs = graph.edges.filter((e) => e.target === id)
@@ -635,6 +636,14 @@ export function StudioNode({ data, id, selected }: NodeProps<Card>) {
             {info.label}
             {percent}
           </button>
+        ) : take?.changes.length ? (
+          <button
+            className="take-modified nodrag"
+            title={take.changes.join('、') + '与当前成片不同，点击核对'}
+            onClick={() => open({ type: 'context', id: data.owner })}
+          >
+            输入已改
+          </button>
         ) : (
           !!completed && (
             <span className="success">
@@ -644,9 +653,22 @@ export function StudioNode({ data, id, selected }: NodeProps<Card>) {
           )
         )}
         <div className="spacer" />
+        {data.extracted && (
+          <Button
+            title={'查看取帧来源 · 第 ' + (data.extracted.index + 1) + ' 帧'}
+            onClick={() => open({ type: 'frame', id: data.extracted!.assetId, time: data.extracted!.time })}
+          >
+            <Camera />
+          </Button>
+        )}
         {data.scene && data.kind === 'text' && (
           <Button title="展开剧本" onClick={() => open({ type: 'script', id })}>
             <Maximize2 />
+          </Button>
+        )}
+        {data.kind === 'generate' && (
+          <Button title="多种子试片" onClick={() => open({ type: 'variants', id })}>
+            <Dices />
           </Button>
         )}
         {data.kind === 'generate' && (

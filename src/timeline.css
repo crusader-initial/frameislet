@@ -376,6 +376,13 @@
 .timeline-options > strong {
   font-size: 13px;
 }
+.timeline-details .timeline-changes,
+.timeline-options .timeline-changes {
+  font-size: 12px;
+  color: #efc58b;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
 .timeline-options .row {
   justify-content: flex-end;
   margin-top: 20px;

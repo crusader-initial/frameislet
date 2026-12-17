@@ -1,6 +1,8 @@
 import { useContext, useState, type ReactNode } from 'react'
 import {
   Columns2,
+  HardDrive,
+  Camera,
   ArrowDown,
   ArrowUp,
   ArrowDownToLine,
@@ -29,6 +31,7 @@ import {
 import cases from '../shared/cases.json'
 import {
   download,
+  downloadTake,
   getAsset,
   kindName,
   shortName,
@@ -41,7 +44,9 @@ import {
   type Run,
 } from './model'
 import { Button, Generate, Prompt, Studio, Thumb } from './Nodes'
-import { describeRun, needsReview, isPending } from '../shared/generation.mjs'
+import { describeRun, needsReview, isPending, elapsedTime } from '../shared/generation.mjs'
+import { freshSeed } from '../shared/takes.mjs'
+import './takes.css'
 import { RunHelp } from './Generation'
 
 import { Settings } from './Settings'
@@ -49,6 +54,12 @@ import { Review } from './Review'
 import { Library } from './Workspace'
 import { clock } from './Scenes'
 const titles = {
+  frame: '视频取帧',
+  variants: '多种子试片',
+  snapshots: '整集快照',
+  storage: '素材空间',
+  repeat: '这组输入已经生成过',
+  clips: '下载单镜成片',
   queue: '批量生成',
   timeline: '整集时间线',
   compare: '双版本对比',
@@ -81,8 +92,138 @@ type Props = {
   locate: (id: string) => void
   notify: (msg: string) => void
 }
+function RepeatPanel({
+  id,
+  reviewed,
+  close,
+  notify,
+}: {
+  id: string
+  reviewed?: boolean
+  close: () => void
+  notify: Props['notify']
+}) {
+  const { graph, runs, takes, generate, edit, busy } = useContext(Studio)
+  const shot = graph.nodes.find((n) => n.id === id)
+  const take = takes.get(id)
+  const match = take?.matches.at(-1)
+  const run = match?.run
+  const [seed, roll] = useState(() => freshSeed(runs, id, shot?.data.seed ?? 0))
+  if (!take || !match || !run || !shot) return <p>镜头已变化，请关闭后重新查看。</p>
+  const same = take.matches.filter((v) => v.asset.id === match.asset.id)
+  const amount = take.matches.length
+  function useExisting() {
+    if (!take || !match) return
+    if (!match.current) edit(take.resultId, selectVersion(match.id))
+    close()
+    notify('已使用 ' + match.label + '，没有提交新任务')
+  }
+  return (
+    <>
+      <div className="repeat-summary">
+        <video
+          className="repeat-video"
+          controls
+          playsInline
+          preload="metadata"
+          key={match.id}
+          src={match.asset.url + '#t=0.1'}
+          aria-label={'预览 ' + match.label}
+        />
+        <div>
+          <h4>{shot.data.title}</h4>
+          <p>提示词、参考素材和参数与 {match.label} 相同。直接使用已有版本无需再次生成。</p>
+          <div className="repeat-facts">
+            <span>{run.input.ratio}</span>
+            <span>{run.input.duration} 秒</span>
+            <span>{run.input.steps} 步</span>
+            <span>种子 {run.input.seed}</span>
+          </div>
+          {run.updated && (
+            <small>
+              {match.label} 生成用时 {elapsedTime(run.updated - run.created)}
+            </small>
+          )}
+        </div>
+      </div>
+      {same.length > 1 ? (
+        <div className="repeat-note">
+          {same.length > 4 ? same.length + ' 个版本' : same.map((v) => v.label).join('、')}{' '}
+          的视频文件完全相同。
+        </div>
+      ) : (
+        amount > 1 && <div className="repeat-note">已有 {amount} 个版本使用了这组输入。</div>
+      )}
+      <div className="seed-variant">
+        <div>
+          <strong>想试试不同的画面？</strong>
+          <p>换种子会保留提示词和素材。重新生成会占用算力。</p>
+        </div>
+        <button
+          className="minor"
+          title="随机换一个种子，不提交生成"
+          disabled={!!busy}
+          onClick={() => roll(freshSeed(runs, id, seed))}
+        >
+          <Dices />
+          {seed}
+        </button>
+      </div>
+      <div className="repeat-actions">
+        <button className="minor repeat-use" autoFocus onClick={useExisting}>
+          {match.current ? '保留' : '使用'} {match.label}
+        </button>
+        <button
+          className="minor repeat-original"
+          disabled={!!busy}
+          onClick={() => generate(id, reviewed, { version: match.id })}
+        >
+          按原参数生成
+        </button>
+        <button
+          className="primary repeat-new"
+          disabled={!!busy}
+          onClick={() => generate(id, reviewed, { version: match.id, seed })}
+        >
+          <Dices />
+          换种子生成
+        </button>
+      </div>
+    </>
+  )
+}
+function ClipPicker({ id, close }: { id: string; close: () => void }) {
+  const { graph, takes } = useContext(Studio)
+  const shots = graph.nodes.filter((n) => n.data.kind === 'generate')
+  const clips = shots.flatMap((n) => {
+    const take = takes.get(n.id)?.current
+    return take ? [{ n, take }] : []
+  })
+  if (!clips.length) return <p>还没有可下载的成片。生成完成后再来这里选择镜头。</p>
+  return (
+    <>
+      <p>{id ? '所选镜头还没有成片。' : ''}请选择要下载的镜头，文件使用卡片当前选中的版本。</p>
+      {clips.map(({ n, take }) => (
+        <button
+          key={n.id}
+          className="clip-choice"
+          onClick={() => {
+            downloadTake(n.data.title, take)
+            close()
+          }}
+        >
+          <Thumb asset={take.asset} />
+          <strong>{n.data.title}</strong>
+          <span>{take.label}</span>
+          <ArrowDownToLine />
+        </button>
+      ))}
+    </>
+  )
+}
 function ContextPanel({ id, notify }: { id: string; notify: Props['notify'] }) {
-  const { graph, assets, runs, order, disconnect, open } = useContext(Studio)
+  const { graph, assets, runs, order, disconnect, open, takes } = useContext(Studio)
+  const take = takes.get(id)
   const refs = inputs(graph, id, assets, runs)
   const input = assemble(graph, id, assets, runs)
   const error = check(input, assets)
@@ -98,6 +239,11 @@ function ContextPanel({ id, notify }: { id: string; notify: Props['notify'] }) {
         <div role="alert" className="task-help" data-tone="bad">
           <strong>暂时无法生成</strong>
           <div>{error}</div>
+        </div>
+      )}
+      {!!take?.changes.length && (
+        <div className="repeat-note">
+          与当前成片 {take.current?.label} 相比，{take.changes.join('、')}已变化。原成片仍可使用。
         </div>
       )}
       <p>
@@ -356,6 +502,12 @@ export function Panel({
   const side = ['assets', 'history', 'review'].includes(type)
   let content: ReactNode
   switch (type) {
+    case 'repeat':
+      content = <RepeatPanel id={id} reviewed={panel.reviewed} close={close} notify={notify} />
+      break
+    case 'clips':
+      content = <ClipPicker id={id} close={close} />
+      break
     case 'review':
       content = <Review focus={locate} close={close} />
       break
@@ -400,6 +552,21 @@ export function Panel({
           <div className="row">
             <span>{asset.name}</span>
             <div className="spacer" />
+            {asset.kind === 'video' && (
+              <button
+                className="minor"
+                onClick={(e) =>
+                  open({
+                    type: 'frame',
+                    id: asset.id,
+                    time: e.currentTarget.closest('.lightbox')?.querySelector('video')?.currentTime,
+                  })
+                }
+              >
+                <Camera />
+                取帧
+              </button>
+            )}
             <Button title="下载素材" onClick={() => download(asset.url, asset.name)}>
               <ArrowDownToLine />
             </Button>
@@ -412,6 +579,16 @@ export function Panel({
     case 'assets':
       content = (
         <>
+          {!id && (
+            <button
+              className="minor block"
+              style={{ marginBottom: 10 }}
+              onClick={() => open({ type: 'storage' })}
+            >
+              <HardDrive />
+              素材空间
+            </button>
+          )}
           <button className="primary block" onClick={addFiles}>
             <Upload />
             上传素材
@@ -689,7 +866,19 @@ export function Panel({
             导入的成片保存在「V0 原版」。点击「重新生成」，成功后会增加 V1、V2
             等版本。悬停可静音预览，点击切换下载、下游引用和时间线使用的版本。导出工程包会带上历史版本和参考素材。
           </p>
+          <h4>整集快照和素材空间</h4>
+          <p>
+            点击左上角画布名称，为当前进度保存快照，或查看全部画布占用的素材空间。批量生成、试片和恢复前会自动留一份快照。
+          </p>
+          <h4>取帧和多种子试片</h4>
+          <p>
+            在成片卡点相机图标，截取首帧、尾帧或指定画面，接到下一镜。在生成卡点骰子图标，或打开「批量生成 →
+            多种子试片」为同一镜头生成多条候选。
+          </p>
           <h4>分镜批量制作</h4>
+          <p>
+            输入和历史版本相同时，可以直接用已有成片，或换个种子再生成。看到「输入已改」，说明当前成片还没反映最新改动。到「镜头检查」查看差异，或在「批量生成」里点击「选已改动」。
+          </p>
           <p>
             打开「批量生成」，勾选镜头后先预检，再确认提交。队列逐镜运行，暂停或停止只影响后续镜头。使用「双版本对比」检查两个成片，再从「整集时间线」按顺序预览与导出。
           </p>

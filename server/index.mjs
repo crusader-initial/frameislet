@@ -1,5 +1,6 @@
 import express from 'express'
 import { createQueue } from './queue.mjs'
+import { storageReport, extractFrame } from './media.mjs'
 import { registerTimeline } from './timeline.mjs'
 import { library } from './library.mjs'
 import { resolve } from 'node:path'
@@ -52,6 +53,22 @@ function changeSettings(update) {
 app.post('/api/settings', changeSettings(settings.save))
 app.post('/api/settings/reset', changeSettings(settings.reset))
 const templates = library(root, store.allAssets)
+app.get('/api/storage', (req, res) => res.json(storageReport(store, templates)))
+app.post('/api/frame', async (req, res) => {
+  const frame = await extractFrame(store, req.body)
+  res.set({
+    'X-Frame-Index': String(frame.index),
+    'X-Frame-Count': String(frame.count),
+    'X-Frame-Time': String(frame.time),
+  })
+  res.type('png').send(frame.png)
+})
+app.get('/api/snapshots', (req, res) => res.json(store.snapshots.list(req.query.project)))
+app.post('/api/snapshots', (req, res) => res.json(store.snapshots.capture(req.body)))
+app.post('/api/snapshots/restore', (req, res) => {
+  if (queue.busy()) fail('请先等生成任务结束，再恢复快照', 409)
+  res.json(store.snapshots.restore(req.body))
+})
 app.get('/api/templates', (req, res) => res.json(templates.list()))
 app.get('/api/templates/:id', (req, res) => res.json(templates.get(req.params.id)))
 app.post('/api/templates', (req, res) => res.json(templates.save(req.body)))

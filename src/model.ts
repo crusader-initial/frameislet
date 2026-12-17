@@ -2,6 +2,7 @@ import type { Node, Edge, XYPosition } from '@xyflow/react'
 import { edge, uid } from '../shared/graph.mjs'
 import { portableProject } from '../shared/archive.mjs'
 import { isPending } from '../shared/generation.mjs'
+import { timelineOrder } from '../shared/timeline.mjs'
 
 export type Media = 'video' | 'image' | 'audio'
 export type Kind = Media | 'text' | 'generate' | 'result'
@@ -28,6 +29,7 @@ export type Info = {
   steps?: number
   ratio?: string
   seed?: number
+  extracted?: { assetId: string; index: number; time: number }
   frame?: { id: string; name: string }
   scene?: { id: string; index: number; name: string; x: number; y: number; canvas: string; project: string }
   shot?: {
@@ -62,6 +64,7 @@ export type Run = {
   created: number
   updated?: number
   queueId?: string
+  variant?: boolean
   videoId?: string
   assetId?: string
   error?: string
@@ -71,6 +74,7 @@ export type Run = {
   model?: string
 }
 export type BatchItem = {
+  seed?: number
   nodeId: string
   title: string
   duration: number
@@ -82,7 +86,10 @@ export type BatchItem = {
   progress?: number
   retryable?: boolean
 }
+export type Variants = { seeds: number[]; parallel: number }
 export type Batch = {
+  created: number
+  variants?: Variants
   id: string
   projectId: string
   projectName: string
@@ -94,6 +101,7 @@ export type Batch = {
   error?: string
 }
 export type BatchRequest = {
+  variants?: Variants
   id: string
   items: { nodeId: string; expected: Input }[]
   endpoint: string
@@ -101,9 +109,15 @@ export type BatchRequest = {
 }
 export const batchActive = (q?: Batch | null) => !!q && ['running', 'paused', 'stopping'].includes(q.status)
 export type Activity = { queue?: Batch | null; assets: Asset[]; runs: Run[]; busy?: string }
-export type Initial = Activity & { projects: Project[]; graph: Graph }
+export type Initial = Activity & { projects: Project[]; graph: Graph; notice?: string }
 export type Health = { ok: boolean; error?: string; model?: string; endpoint?: string }
 export type Panel =
+  | 'snapshots'
+  | 'frame'
+  | 'variants'
+  | 'storage'
+  | 'repeat'
+  | 'clips'
   | 'queue'
   | 'timeline'
   | 'compare'
@@ -121,7 +135,15 @@ export type Panel =
   | 'rename'
   | 'prompt'
   | 'new'
-export type Overlay = { type: Panel; id?: string; point?: XYPosition }
+export type Overlay = {
+  type: Panel
+  owner?: string
+  time?: number
+  id?: string
+  point?: XYPosition
+  reviewed?: boolean
+}
+export type RepeatChoice = { version: string; seed?: number }
 export type Menu = {
   type: 'tools' | 'project' | 'export' | 'add' | 'node' | 'edge'
   x: number
@@ -185,6 +207,12 @@ export function download(url: string, name: string) {
   link.href = url
   link.download = name
   link.click()
+}
+export function downloadTake(title: string, take: import('../shared/graph.mjs').ShotVersion) {
+  download(
+    take.asset.url,
+    title + '_' + take.label + (take.asset.mime === 'video/quicktime' ? '.mov' : '.mp4'),
+  )
 }
 export function withPairs(g: Graph, selected: string[]) {
   const ids = new Set(selected)
@@ -250,10 +278,27 @@ export function arrange(g: Graph) {
   return { ...g, nodes }
 }
 
+const orderStorageKey = (id: string) => 'h3-timeline-order-' + id
+export function loadOrder(graph: Graph) {
+  try {
+    return timelineOrder(graph, JSON.parse(localStorage.getItem(orderStorageKey(graph.id)) || '[]'))
+  } catch {
+    return []
+  }
+}
+export function saveOrder(projectId: string, ids: string[]) {
+  try {
+    if (ids.length) localStorage.setItem(orderStorageKey(projectId), JSON.stringify(ids))
+    else localStorage.removeItem(orderStorageKey(projectId))
+    return true
+  } catch {
+    return false
+  }
+}
 type Progress = (n: number, total: number) => void
 export async function pack(g: Graph, activity: Activity, progress: Progress) {
   const { writePackage } = await import('../shared/package.mjs')
-  const doc = portableProject(clean(g), activity.assets, activity.runs)
+  const doc = portableProject(clean(g), activity.assets, activity.runs, loadOrder(g))
   const blob = await writePackage(
     doc,
     async ({ id }: Asset) => {
@@ -284,5 +329,7 @@ export async function unpack(file: File, assets: Asset[], progress: Progress) {
     },
     progress,
   )
-  return api<Graph>('import-project', doc)
+  const { timelineOrder: order, ...project } = doc
+  const imported = await api<Graph>('import-project', project)
+  return { id: imported.id, orderSaved: !order.length || saveOrder(imported.id, order) }
 }

@@ -16,6 +16,10 @@ import {
   type FitViewOptions,
 } from '@xyflow/react'
 import {
+  Camera,
+  Dices,
+  HardDrive,
+  History as SnapshotIcon,
   GalleryHorizontalEnd,
   Columns2,
   ListVideo,
@@ -59,12 +63,16 @@ import {
 } from 'lucide-react'
 import { assemble, canLink, check, edge, generator, node, output, template, uid } from '../shared/graph.mjs'
 import cases from '../shared/cases.json'
+import { downloadOwner, inspectTakes, inputChanges } from '../shared/takes.mjs'
 import {
   api,
   arrange,
+  loadOrder,
   clean,
   cloneSet,
   download,
+  downloadTake,
+  type RepeatChoice,
   getAsset,
   pack,
   shortName,
@@ -78,6 +86,7 @@ import {
   type Asset,
   type Card,
   type Graph,
+  type Info,
   type Health,
   type Initial,
   type Menu,
@@ -97,6 +106,7 @@ import { Frames, WorkspaceDialog, type WorkspaceAction } from './Workspace'
 import { prepareResults, changeReferences, setFrame, snapshot } from '../shared/workspace.mjs'
 import './workspace.css'
 
+const StudioTools = lazy(() => import('./StudioTools'))
 const Panel = lazy(() => import('./Panels').then((m) => ({ default: m.Panel })))
 const Timeline = lazy(() => import('./Timeline').then((m) => ({ default: m.Timeline })))
 const Compare = lazy(() => import('./Compare').then((m) => ({ default: m.Compare })))
@@ -123,7 +133,7 @@ const point = (x: number, y: number) => ({ x, y })
 const isField = (el: EventTarget | null) =>
   el instanceof HTMLElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)
 const message = (e: unknown) => (e instanceof Error ? e.message : '操作未完成')
-function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<void> }) {
+function Editor({ init, load }: { init: Initial; load: (id: string, notice?: string) => Promise<void> }) {
   const [toast, say] = useState('')
   const toastTime = useRef<number>(0)
   function notify(msg: string) {
@@ -131,9 +141,14 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
     clearTimeout(toastTime.current)
     toastTime.current = window.setTimeout(() => say(''), 3600)
   }
+  useEffect(() => {
+    if (init.notice) notify(init.notice)
+    return () => clearTimeout(toastTime.current)
+  }, [])
   const { graph, live, flush, apply, edit, saved, travel, canUndo, canRedo } = useGraph(init.graph, notify)
   const [activity, setActivity] = useState<Activity>(init)
   const { assets, runs, busy, queue } = activity
+  const takes = useMemo(() => inspectTakes(graph, assets, runs), [graph, assets, runs])
   const queued = batchActive(queue)
   const queueDot = queued && <i className={'queue-badge ' + queue?.status} />
   const [submitting, setSubmitting] = useState(false)
@@ -387,7 +402,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
     const delay =
       active?.status === 'submitting'
         ? 900
-        : panel?.type === 'queue'
+        : panel?.type === 'queue' || panel?.type === 'variants'
           ? 1500
           : busy || offline || uncertainLocal
             ? 2400
@@ -438,7 +453,8 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
         showProcessing((file ? '正在导入' : '正在打包全部版本') + ' · ' + n + ' / ' + total)
       if (file) {
         await flush()
-        await load((await unpack(file, assets, progress)).id)
+        const imported = await unpack(file, assets, progress)
+        await load(imported.id, imported.orderSaved ? undefined : '工程已导入，但浏览器未能保存时间线顺序。')
       } else {
         // A conflicted tab must still be able to export its unsaved edits.
         const latest = await api<Activity>('jobs?project=' + graph.id)
@@ -456,14 +472,29 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
     setSubmitting(true)
     try {
       const current = live.current
-      const prepared = prepareResults(
-        current,
-        request.items.map((i) => i.nodeId),
-        runs,
-      )
+      const chosen = request.variants && takes.get(request.items[0].nodeId)?.current
+      const prepared = chosen
+        ? {
+            ...current,
+            nodes: current.nodes.map((n) =>
+              n.data.owner === request.items[0].nodeId
+                ? { ...n, data: { ...n.data, runId: chosen.id, keepUntilNext: undefined } }
+                : n,
+            ),
+          }
+        : prepareResults(
+            current,
+            request.items.map((i) => i.nodeId),
+            runs,
+          )
       if (prepared !== current) apply(prepared)
       const revision = await flush()
-      const queue = await api<Batch>('queue', { ...request, projectId: graph.id, revision })
+      const queue = await api<Batch>('queue', {
+        ...request,
+        projectId: graph.id,
+        revision,
+        order: loadOrder(current),
+      })
       ++jobRequest.current
       setAttempt(undefined)
       track(queue.items.find((i) => i.jobId)?.jobId)
@@ -474,7 +505,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
       void jobs().catch(() => {})
     }
   }
-  async function generate(id: string, reviewed = false) {
+  async function generate(id: string, reviewed = false, choice?: RepeatChoice) {
     if (busy || pendingSubmission.current || uncertainLocal)
       return notify('已有任务在处理，请查看生成动态，无需重复提交')
     if (!reviewed && needsReview(runs.find((r) => r.nodeId === id))) {
@@ -483,6 +514,19 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
     }
     const input = assemble(live.current, id, assets, runs)
     const error = check(input, assets)
+    const match = takes.get(id)?.matches.at(-1)
+    if (!error && match?.run && !inputChanges(match.run.input, input).length && !choice) {
+      open({ type: 'repeat', id, reviewed })
+      return
+    }
+    if (
+      choice &&
+      (choice.version !== match?.id || !match.run || inputChanges(match.run.input, input).length)
+    ) {
+      open({ type: 'context', id })
+      return notify('镜头输入已变化，请重新核对后生成')
+    }
+    if (choice?.seed !== undefined) input.seed = choice.seed
     const draft: Run = { id: uid(), nodeId: id, created: Date.now(), status: 'saving', progress: 0, input }
     track(undefined)
     if (error) {
@@ -491,12 +535,24 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
       return
     }
     setAttempt(draft)
+    // Show saving/sending feedback as soon as the user confirms a render.
+    // The new seed also invalidates the old duplicate preview immediately.
+    open(undefined)
     pendingSubmission.current = true
     setSubmitting(true)
     let sending = false
     try {
       const current = live.current
-      const prepared = prepareResults(current, [id], runs)
+      const source =
+        choice?.seed === undefined
+          ? current
+          : {
+              ...current,
+              nodes: current.nodes.map((n) =>
+                n.id === id ? { ...n, data: { ...n.data, seed: input.seed } } : n,
+              ),
+            }
+      const prepared = prepareResults(source, [id], runs)
       if (prepared !== current) {
         apply(prepared)
         const scene = current.nodes.find((n) => n.id === id)?.data.scene
@@ -521,7 +577,6 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
         runs: [job, ...a.runs.filter((r) => r.id !== job.id)],
         busy: isPending(job) ? job.id : undefined,
       }))
-      open(undefined)
     } catch (e) {
       const refused = e instanceof Error && 'status' in e && Number(e.status) >= 400 && Number(e.status) < 500
       const unknown = sending && !refused
@@ -531,7 +586,6 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
         error: e instanceof TypeError ? '无法连接本机画布，请检查本机服务。' : message(e),
       })
       if (unknown) track(draft.id)
-      open(undefined)
       void jobs().catch(() => {})
     } finally {
       pendingSubmission.current = false
@@ -629,7 +683,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
         notify('请选择一份同类型素材进行替换')
         return
       }
-      edit(gen.id, { assetId: a.id, title: shortName(a) })
+      edit(gen.id, { assetId: a.id, title: shortName(a), extracted: undefined })
       notify('已更换素材，原有连线和编号保留')
       return
     }
@@ -645,6 +699,69 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
       if (gen) edges.push(edge(n.id, gen.id))
     }
     if (nodes.length) insert(nodes, edges, !p || media.length > 1)
+  }
+  function addReference(asset: Asset, target?: string, extracted?: Info['extracted'], title?: string) {
+    const g = live.current
+    const gen = g.nodes.find((n) => n.id === target && n.data.kind === 'generate')
+    if (target && !gen) throw Error('目标镜头已移除，请重新选择')
+    const c = center()
+    const scene = gen?.data.scene
+    const pos = free(gen ? gen.position.x - 410 : c.x - 165, gen ? gen.position.y + 88 : c.y - 110)
+    if (scene && gen) {
+      const row = g.nodes.filter((n) => n.data.scene?.id === scene.id && n.data.kind === 'image')
+      pos.x = gen.position.x - 410
+      pos.y = gen.position.y + 80
+      // Prefer the gap next to the shot, otherwise append to its reference row.
+      if (
+        g.nodes.some(
+          (n) =>
+            n.position.x < pos.x + 340 &&
+            n.position.x + (n.measured?.width || 360) > pos.x - 20 &&
+            n.position.y < pos.y + 370 &&
+            n.position.y + (n.measured?.height || 460) > pos.y - 20,
+        )
+      ) {
+        pos.x = Math.max(gen.position.x, ...row.map((n) => n.position.x + 350))
+        pos.y = row[0]?.position.y ?? gen.position.y + 648
+        while (
+          g.nodes.some((n) => Math.abs(n.position.x - pos.x) < 340 && Math.abs(n.position.y - pos.y) < 390)
+        )
+          pos.x += 350
+      }
+    }
+    const n = node(uid(), pos.x, pos.y, {
+      kind: asset.kind,
+      title: title || shortName(asset),
+      assetId: asset.id,
+      extracted,
+      scene: scene ? { ...scene, ...pos } : undefined,
+    })
+    ++jobRequest.current
+    setActivity((prev) => ({ ...prev, assets: [asset, ...prev.assets.filter((a) => a.id !== asset.id)] }))
+    insert([{ ...n, selected: true }], gen ? [edge(n.id, gen.id)] : [], false, true)
+    open(undefined)
+    setTimeout(
+      () => void flow.fitView({ nodes: gen ? [n, gen] : [n], padding: 0.25, maxZoom: 1, duration: 280 }),
+      100,
+    )
+    notify(gen ? '已连接到「' + gen.data.title + '」，可在生成上下文查看编号' : '已将素材加入画布')
+  }
+  function adopt(id: string, run: Run) {
+    const g = live.current
+    if (!g.nodes.some((n) => n.data.owner === id) || run.nodeId !== id || run.status !== 'completed')
+      throw Error('成片已变化，请先刷新')
+    apply({
+      ...g,
+      nodes: g.nodes.map((n) =>
+        n.id === id
+          ? { ...n, data: { ...n.data, seed: run.input.seed } }
+          : n.data.owner === id
+            ? { ...n, data: { ...n.data, runId: run.id, keepUntilNext: undefined } }
+            : n,
+      ),
+    })
+    open(undefined)
+    notify('已采用候选成片和种子 ' + run.input.seed + '，其他版本均保留')
   }
   function chooseFiles(id?: string, p?: XYPosition) {
     uploadTo.current = { id, point: p }
@@ -879,7 +996,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
     )
     const projects = m.type === 'project'
     const width = projects ? 268 : 215
-    const height = { project: 450, tools: 246, export: 201, add: 290, node: 401, edge: 70 }[m.type]
+    const height = { project: 538, tools: 358, export: 201, add: 290, node: 480, edge: 70 }[m.type]
     return (
       <div
         className="menu-mask"
@@ -897,6 +1014,9 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
         >
           {projects && (
             <>
+              {item(<SnapshotIcon />, '整集快照', () => open({ type: 'snapshots' }))}
+              {item(<HardDrive />, '素材空间', () => open({ type: 'storage' }))}
+              <hr />
               {item(<FilePlus2 />, '新建画布', () => open({ type: 'new' }))}
               {item(<Pencil />, '重命名画布', () => open({ type: 'rename' }))}
               {item(<LayoutGrid />, '从模板新建', () => open({ type: 'templates' }))}
@@ -933,6 +1053,9 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
           )}
           {m.type === 'tools' && (
             <>
+              {item(<SnapshotIcon />, '整集快照', () => open({ type: 'snapshots' }))}
+              {item(<Dices />, '多种子试片', () => open({ type: 'variants', id: downloadOwner(graph) }))}
+              {item(<HardDrive />, '素材空间', () => open({ type: 'storage' }))}
               {item(<ListChecks />, '镜头检查', () => open({ type: 'review' }))}
               {item(<ListVideo />, '批量生成', () => open({ type: 'queue' }))}
               {item(<GalleryHorizontalEnd />, '整集时间线', () => open({ type: 'timeline' }))}
@@ -945,20 +1068,23 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
               {item(<GalleryHorizontalEnd />, '时间线与粗剪导出', () => open({ type: 'timeline' }))}
               {item(<FileArchive />, '导出工程包', () => void archive(), '含历史版本')}
               {item(<FolderOpen />, '导入工程包', () => projectFile.current?.click())}
-              {item(<Video />, '下载成片', () => {
-                const outputNode =
-                  graph.nodes.find((n) => n.data.kind === 'result' && n.selected) ||
-                  graph.nodes.find((n) => n.data.kind === 'result')
-                const a =
-                  outputNode &&
-                  getAsset(assets, output(outputNode.data, runs)?.assetId || outputNode.data.assetId)
-                if (a) download(a.url, graph.name + '.mp4')
-                else open({ type: 'history' })
+              {item(<Video />, '下载单镜成片', () => {
+                const id = downloadOwner(graph)
+                const take = id && takes.get(id)?.current
+                const shot = id && graph.nodes.find((n) => n.id === id)
+                if (take && shot) downloadTake(shot.data.title, take)
+                else open({ type: 'clips', id })
               })}
             </>
           )}
           {n && (
             <>
+              {['result', 'generate'].includes(n.data.kind) &&
+                item(<Dices />, '多种子试片', () => open({ type: 'variants', id: n.data.owner || n.id }))}
+              {media?.kind === 'video' &&
+                item(<Camera />, '视频取帧', () =>
+                  open({ type: 'frame', id: media.id, owner: n.data.owner }),
+                )}
               {item(<Pencil />, '重命名', () => open({ type: 'rename', id: n.id }))}
               {n.data.frame &&
                 item(<Group />, '管理分组', () =>
@@ -995,6 +1121,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
     <Studio.Provider
       value={{
         ...activity,
+        takes,
         flush,
         model: health?.model || 'MiniMax-H3',
         busy: busy || (submitting || uncertainLocal ? 'sending' : undefined),
@@ -1365,7 +1492,9 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
               run={notice}
               batch={batch}
               other={!notice && !batch}
-              {...{ graph, runs, offline, open }}
+              versions={notice && takes.get(notice.nodeId)?.versions}
+              finishedTrials={!batch && queue?.variants && notice?.queueId === queue.id ? queue : undefined}
+              {...{ graph, offline, open }}
               focus={focusNode}
               refresh={() => runAsync(jobs)}
               dismiss={() => {
@@ -1387,7 +1516,16 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
               </div>
             }
           >
-            {panel.type === 'timeline' ? (
+            {['frame', 'variants', 'snapshots', 'storage'].includes(panel.type) ? (
+              <StudioTools
+                key={panel.type + panel.id}
+                {...{ panel, health, notify, load, adopt }}
+                refresh={jobs}
+                start={startQueue}
+                add={addReference}
+                close={() => open(undefined)}
+              />
+            ) : panel.type === 'timeline' ? (
               <Timeline close={() => open(undefined)} focus={focusNode} />
             ) : panel.type === 'compare' ? (
               <Compare id={panel.id} close={() => open(undefined)} />
@@ -1460,11 +1598,11 @@ function Editor({ init, load }: { init: Initial; load: (id: string) => Promise<v
 function App() {
   const [init, ready] = useState<Initial>()
   const [error, fail] = useState('')
-  async function load(id?: string) {
+  async function load(id?: string, notice?: string) {
     const state = await api<Initial>('state' + (id ? '?project=' + encodeURIComponent(id) : ''))
     localStorage.setItem(savedKey, state.graph.id)
     history.replaceState(null, '', '?project=' + encodeURIComponent(state.graph.id))
-    ready(state)
+    ready({ ...state, notice })
   }
   useEffect(() => {
     void load(
@@ -1487,7 +1625,7 @@ function App() {
       </div>
     )
   return (
-    <ReactFlowProvider key={init.graph.id}>
+    <ReactFlowProvider key={init.graph.id + ':' + init.graph.revision}>
       <Editor init={init} load={load} />
     </ReactFlowProvider>
   )

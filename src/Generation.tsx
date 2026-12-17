@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { describeRun, elapsedTime } from '../shared/generation.mjs'
 import type { Graph, Run, Overlay, Batch } from './model'
+import type { ShotVersion } from '../shared/graph.mjs'
 import './generation.css'
 
 type Status = ReturnType<typeof describeRun>
@@ -65,8 +66,9 @@ export function RunHelp({ run, offline }: { run: Run; offline?: boolean }) {
 type NoticeProps = {
   graph: Graph
   run?: Run
-  runs: Run[]
+  versions?: ShotVersion[]
   batch?: Batch
+  finishedTrials?: Batch
   other?: boolean
   offline: boolean
   open: (panel: Overlay) => void
@@ -78,8 +80,9 @@ type NoticeProps = {
 export function GenerationNotice({
   graph,
   run,
-  runs,
+  versions = [],
   batch,
+  finishedTrials,
   other,
   offline,
   open,
@@ -93,7 +96,7 @@ export function GenerationNotice({
   const item =
     batch?.items.find((i) => i.status === 'running') || batch?.items.find((i) => i.status === 'failed')
   const count = batch?.items.filter((i) => i.status === 'completed').length || 0
-  const prefix = batch ? '批量 ' + count + '/' + batch.items.length + ' · ' : ''
+  const prefix = batch ? (batch.variants ? '试片 ' : '批量 ') + count + '/' + batch.items.length + ' · ' : ''
   const name =
     prefix + (owner?.data.title || item?.title || batch?.projectName || (other ? '其他画布' : '视频生成'))
   const info = run
@@ -122,12 +125,42 @@ export function GenerationNotice({
         action: 'queue',
       }
   const done = run?.status === 'completed'
-  const version = done
-    ? runs
-        .slice(runs.findIndex((r) => r.id === run.id))
-        .filter((r) => r.nodeId === run.nodeId && r.assetId && r.status === 'completed').length
-    : 0
-  const summary = done ? 'V' + version + ' 生成成功' : info.title
+  const index = done ? versions.findIndex((v) => v.id === run.id) : -1
+  const version = versions[index]?.label
+  const same =
+    index > 0 &&
+    versions
+      .slice(0, index)
+      .reverse()
+      .find((v) => v.asset.id === run?.assetId)
+  const successful = finishedTrials?.items.filter((i) => i.status === 'completed').length || 0
+  const summary = finishedTrials
+    ? '试片结束 · ' + successful + ' / ' + finishedTrials.items.length + ' 完成'
+    : batch?.variants
+      ? batch.status === 'paused'
+        ? '试片已暂停'
+        : batch.status === 'stopping'
+          ? '正在停止试片'
+          : '多种子试片中'
+      : version
+        ? version + ' 生成成功'
+        : info.title
+  const hint = finishedTrials
+    ? successful
+      ? '候选成片已保存，可以集中预览并选择画面和种子。'
+      : '本批没有新成片，请核对生成记录。'
+    : batch?.variants
+      ? batch.status === 'paused'
+        ? '请打开队列查看原因和处理选项。'
+        : batch.items.filter((i) => i.status === 'running').length +
+          ' 条正在处理，已完成 ' +
+          count +
+          ' / ' +
+          batch.items.length +
+          '。'
+      : same
+        ? '与 ' + same.label + ' 的视频文件相同，两个版本均已保留。'
+        : info.hint
   const transient = run && ['saving', 'sending', 'blocked', 'unconfirmed'].includes(run.status)
   const canClose = !batch && !info.running && run?.status !== 'unconfirmed'
   const compact = fold && !canClose
@@ -157,7 +190,7 @@ export function GenerationNotice({
         <strong role="status" aria-atomic="true">
           {summary}
           <span className="task-sr">
-            ，{name}。{info.hint}
+            ，{name}。{hint}
           </span>
         </strong>
         {info.progress !== undefined && <b>{info.progress}%</b>}
@@ -187,7 +220,7 @@ export function GenerationNotice({
             {updated && <small>{updated} 更新</small>}
           </div>
           <TaskProgress info={info} />
-          <div className="task-hint">{info.hint}</div>
+          <div className="task-hint">{hint}</div>
           {(canLocate || batch || run) && (
             <div className="task-actions">
               {canLocate && (
@@ -202,15 +235,23 @@ export function GenerationNotice({
                   {info.tone === 'bad' ? '查看原因' : info.tone === 'warn' ? '核对任务' : '生成记录'}
                 </button>
               )}
+              {((batch?.variants && batch.projectId === graph.id) || finishedTrials) && (
+                <button
+                  className="task-link"
+                  onClick={() => open({ type: 'variants', id: (batch || finishedTrials)?.items[0].nodeId })}
+                >
+                  查看候选
+                </button>
+              )}
               {batch ? (
                 <button className="task-link" onClick={() => open({ type: 'queue' })}>
                   <ListVideo />
                   查看队列
                 </button>
-              ) : canPlay ? (
+              ) : finishedTrials ? null : canPlay ? (
                 <button className="task-link" onClick={() => open({ type: 'media', id: run.assetId })}>
                   <Play />
-                  播放 V{version}
+                  播放{version ? ' ' + version : '成片'}
                 </button>
               ) : info.action === 'settings' ? (
                 <button className="task-link" onClick={() => open({ type: 'settings' })}>

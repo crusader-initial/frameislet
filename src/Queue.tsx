@@ -1,6 +1,7 @@
 import { useContext, useEffect, useMemo, useState, useRef } from 'react'
 import {
   ArrowLeft,
+  Dices,
   CheckCircle2,
   CircleAlert,
   ListVideo,
@@ -40,6 +41,7 @@ type Props = {
   changeProject: (id: string) => void
 }
 type Plan = {
+  match?: string
   nodeId: string
   title: string
   duration: number
@@ -71,7 +73,7 @@ const confirmation = {
 }
 
 export function Queue({ close, start, refresh, health, changeProject }: Props) {
-  const { graph, runs, assets, busy, queue, open, offline } = useContext(Studio)
+  const { graph, runs, assets, busy, queue, open, offline, takes } = useContext(Studio)
   const [config, setConfig] = useState<Settings>()
   const [err, setError] = useState('')
   const [working, wait] = useState(false)
@@ -110,16 +112,18 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
           title,
           cover: getAsset(assets, cover?.assetId) || done,
           done: !!done,
+          changed: !!takes.get(n.id)?.changes.length,
           duration: n.data.duration || 0,
           ratio: n.data.ratio,
         }
       })
-  }, [graph, runs, assets])
+  }, [graph, runs, assets, takes])
   const scenes = [...new Map(shots.filter((s) => s.scene).map((s) => [s.scene!.id, s.scene!.name])).entries()]
   const visible = shots.filter((s) => !scope || (s.scene?.id || '-') === scope)
   const chosen = shots.filter((s) => picked.has(s.id))
   const currentDuration = chosen.reduce((s, n) => s + n.duration, 0)
   const reruns = chosen.filter((s) => s.done).length
+  const repeated = preview?.plan.filter((s) => s.match).length || 0
   const labels = new Map(shots.map((s) => [s.id, s.title]))
   const selectedErrors = preview?.plan.filter((p) => p.error).length || 0
   const ready = health?.ok && health.endpoint === config?.base
@@ -140,7 +144,15 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
         assets,
         runs,
       ) as Plan[]
-      setPreview({ plan, config, id: uid() })
+      // A dependency uses a future clip, so its current bytes cannot establish a match.
+      setPreview({
+        plan: plan.map((s) => ({
+          ...s,
+          match: s.dependsOn.length ? undefined : takes.get(s.nodeId)?.matches.at(-1)?.label,
+        })),
+        config,
+        id: uid(),
+      })
       setError('')
     } catch (e) {
       setError(errorText(e))
@@ -178,15 +190,22 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
   function control(action: Control, item?: BatchItem) {
     if (!queue) return
     void execute(async () => {
-      await api<Batch>('queue/control', { id: queue.id, action, nodeId: item?.nodeId, jobId: item?.jobId })
+      await api<Batch>('queue/control', {
+        id: queue.id,
+        action,
+        nodeId: item?.nodeId,
+        jobId: item?.jobId,
+        seed: item?.seed,
+      })
       showLast(true)
       await refresh()
     })
   }
-  function choose(mode: 'pending' | 'all' | 'clear') {
+  function choose(mode: 'pending' | 'all' | 'clear' | 'changed') {
     const next = new Set(picked)
     for (const s of visible)
-      if (mode === 'all' || (mode === 'pending' && !s.done)) next.add(s.id)
+      if (mode === 'all' || (mode === 'pending' && !s.done) || (mode === 'changed' && s.changed))
+        next.add(s.id)
       else next.delete(s.id)
     pick(next)
   }
@@ -213,6 +232,23 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
             <small>{tracking ? '队列进度' : preview ? '02　确认输入' : '01　选择镜头'}</small>
           </div>
           <div className="row">
+            {!tracking && !preview && (
+              <button
+                className="q-link"
+                onClick={() => open({ type: 'variants', id: chosen.length === 1 ? chosen[0].id : undefined })}
+              >
+                <Dices />
+                多种子试片
+              </button>
+            )}
+            {tracking && same && queue?.variants && (
+              <button
+                className="q-link"
+                onClick={() => open({ type: 'variants', id: queue.items[0].nodeId })}
+              >
+                查看候选 <ChevronRight />
+              </button>
+            )}
             {!tracking && queue && !preview && (
               <button className="q-link" onClick={() => showLast(true)}>
                 上次队列
@@ -262,11 +298,12 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                       )
                     : undefined
                 return (
-                  <div key={item.nodeId} className={'q-row track ' + item.status}>
+                  <div key={item.nodeId + '-' + i} className={'q-row track ' + item.status}>
                     <span className="q-index">{String(i + 1).padStart(2, '0')}</span>
                     <div className="q-description">
                       <strong>{item.title}</strong>
                       <small>
+                        {item.seed !== undefined ? '种子 ' + item.seed + ' · ' : ''}
                         {item.duration} 秒{' '}
                         {item.dependsOn.length > 0 ? '· 依赖 ' + item.dependsOn.length + ' 镜' : ''}
                       </small>
@@ -414,6 +451,9 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                     <b>{shots.length} 个镜头</b>
                   )}
                   <div className="spacer" />
+                  {visible.some((s) => s.changed) && (
+                    <button onClick={() => choose('changed')}>选已改动</button>
+                  )}
                   <button onClick={() => choose('pending')}>选未完成</button>
                   <button onClick={() => choose('all')}>全选</button>
                   <button onClick={() => choose('clear')}>清空</button>
@@ -447,6 +487,11 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                               </small>
                             )}
                             {item.error && <p className="q-warning">{item.error}</p>}
+                            {item.match && (
+                              <p className="q-warning">
+                                与 {item.match} 输入相同 · 种子 {item.expected.seed}
+                              </p>
+                            )}
                           </div>
                           {item.error ? (
                             <CircleAlert className="q-warning" />
@@ -489,7 +534,9 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                               {s.ratio} · {s.duration} 秒
                             </small>
                           </span>
-                          <small className={s.done ? 'q-done' : ''}>{s.done ? '有成片' : '未完成'}</small>
+                          <small className={s.changed ? 'q-warning' : s.done ? 'q-done' : ''}>
+                            {s.changed ? '输入已改' : s.done ? '有成片' : '未完成'}
+                          </small>
                         </label>
                       </div>
                     ))}
@@ -519,6 +566,9 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                 <small>{config?.base || '读取配置中…'}</small>
               </div>
               {!!reruns && <p className="q-warning">{reruns} 镜已有成片。重跑后跟随新版本，历史版本保留。</p>}
+              {!!repeated && (
+                <p className="q-warning">{repeated} 镜与历史版本输入相同，可能重复生成。可返回调整选择。</p>
+              )}
               {preview ? (
                 <p>
                   {selectedErrors

@@ -12,6 +12,7 @@ import { promisify } from 'node:util'
 import { join, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { template, samples, validId, uid, validateGraph } from '../shared/graph.mjs'
+import { createSnapshots } from './snapshots.mjs'
 import { restoreProject } from '../shared/archive.mjs'
 
 export function fail(message, status = 400) {
@@ -67,6 +68,7 @@ export function createStore(root) {
     validateGraph(g)
     const available = new Map(allAssets().map((a) => [a.id, a.kind]))
     for (const { data } of g.nodes) {
+      if (data.extracted && available.get(data.extracted.assetId) !== 'video') fail('找不到取帧来源视频')
       if (data.assetId && available.get(data.assetId) !== (data.kind === 'result' ? 'video' : data.kind))
         fail('请检查素材类型或重新导入素材')
     }
@@ -174,6 +176,9 @@ export function createStore(root) {
         created: Date.now(),
         generated,
       }
+      // Parallel candidates may finish with identical content.
+      const known = assets.rows.find((a) => a.id === id)
+      if (known && existsSync(pathFor(known))) return known
       renameSync(temp, path)
       return assets.save(asset)
     } finally {
@@ -181,7 +186,9 @@ export function createStore(root) {
       await unlink(temp).catch(() => {})
     }
   }
+  const snapshots = createSnapshots(collection('snapshots'), projects, projectRuns, publicGraph, saveProject)
   return {
+    snapshots,
     media,
     projects,
     jobs,

@@ -1,5 +1,14 @@
 import { output } from './graph.mjs'
 
+// Project IDs change on import, shot IDs do not. Drop stale entries left by
+// deleted shots without changing the relative order of the remaining clips.
+/** @param {import('../src/model').Graph} graph @param {unknown} ids @returns {string[]} */
+export function timelineOrder(graph, ids) {
+  if (!Array.isArray(ids) || !ids.length) return []
+  const valid = new Set(graph.nodes.filter((n) => n.data.kind === 'generate').map((n) => n.id))
+  return ids.filter((id) => typeof id === 'string' && valid.delete(id))
+}
+
 /**
  * @param {import('../src/model').Graph} graph
  * @param {import('../src/model').Asset[]} assets

@@ -1550,3 +1550,13 @@ progress {
 .version .in-use {
   color: var(--green);
 }
+.take-modified {
+  padding: 4px 8px;
+  background: #f3c06d17;
+  color: #efc58b;
+  font-size: 12px;
+  font-weight: 550;
+}
+.scene-card .take-modified {
+  font-size: 16px;
+}

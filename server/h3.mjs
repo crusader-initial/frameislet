@@ -74,13 +74,16 @@ export function createH3(store, { base: address, key, model = '', interval = 500
   const active = () => jobs.rows.find(pending)
   const timers = new Map()
   let onSettled
+  let closed = false
 
   function update(job, patch) {
+    if (closed) return
     Object.assign(job, patch, { updated: Date.now() })
     jobs.save(job)
     if (!pending(job)) queueMicrotask(() => onSettled?.(job))
   }
   function schedule(job, delay = interval, errors = 0) {
+    if (closed) return
     clearTimeout(timers.get(job.id))
     timers.set(
       job.id,
@@ -89,13 +92,15 @@ export function createH3(store, { base: address, key, model = '', interval = 500
   }
   async function poll(job, errors) {
     timers.delete(job.id)
-    if (!pending(job)) return
+    if (closed || !pending(job)) return
     const path = '/v1/videos/' + job.videoId
     try {
       const data = await request(path)
+      if (closed) return
       if (data.status === 'completed') {
         update(job, { status: 'downloading', progress: 100, error: '' })
         const buffer = await request(path + '/content', {}, true, 120000)
+        if (closed) return
         const asset = await store.addAsset(buffer, job.videoId + '.mp4', true)
         update(job, { status: 'completed', assetId: asset.id, error: '' })
       } else {
@@ -121,6 +126,7 @@ export function createH3(store, { base: address, key, model = '', interval = 500
       for (const [k, v] of Object.entries(fields(job.input))) form.append(k, v)
       if (model) form.append('model', model)
       await request('/health', {}, false, 5000)
+      if (closed) return
       sent = true
       const data = await request('/v1/videos', { method: 'POST', body: form }, false, 120000)
       if (!validId(data.id) || data.id !== redact(data.id)) throw Error('服务没有返回有效的任务 ID')
@@ -139,7 +145,12 @@ export function createH3(store, { base: address, key, model = '', interval = 500
     if (!validId(id)) fail('无效的运行 ID')
     const previous = jobs.rows.find((j) => j.id === id)
     if (previous) return previous
-    if (active()) fail('另一个任务正在运行，请稍后再生成', 409)
+    const running = jobs.rows.filter(pending)
+    if (
+      running.length &&
+      (!batch?.parallel || running.length >= batch.parallel || running.some((j) => j.queueId !== batch.id))
+    )
+      fail('另一个任务正在运行，请稍后再生成', 409)
     const graph = store.projects.rows.find((g) => g.id === projectId)
     if (!graph || graph.revision !== revision) fail('画布已变化，请保存后再试', 409)
     if (!graph.nodes.some((n) => n.id === nodeId && n.data.kind === 'generate')) fail('请选择生成节点')
@@ -161,6 +172,8 @@ export function createH3(store, { base: address, key, model = '', interval = 500
     if (error) fail(error)
     if (expected && JSON.stringify(input) !== JSON.stringify(expected))
       fail('参考素材发生变化，请再次确认', 409)
+    // Only an internally validated variant queue can override the checked seed.
+    if (batch?.seed !== undefined) input.seed = batch.seed
     const files = input.files.map((f) => assets.find((a) => a.id === f.id))
     const job = jobs.save({
       id,
@@ -168,8 +181,14 @@ export function createH3(store, { base: address, key, model = '', interval = 500
       projectId,
       endpoint: base,
       queueId: batch?.id,
+      variant: batch?.seed !== undefined || undefined,
       model: model || undefined,
-      created: Date.now(),
+      created: Math.max(
+        Date.now(),
+        ...jobs.rows
+          .filter((j) => j.projectId === projectId && j.nodeId === nodeId)
+          .map((j) => j.created + 1),
+      ),
       status: 'submitting',
       progress: 0,
       input,
@@ -211,6 +230,7 @@ export function createH3(store, { base: address, key, model = '', interval = 500
       onSettled = fn
     },
     close: () => {
+      closed = true
       onSettled = undefined
       timers.forEach(clearTimeout)
     },

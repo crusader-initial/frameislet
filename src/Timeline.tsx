@@ -18,7 +18,7 @@ import {
 } from 'lucide-react'
 import { timeline, exportProblem } from '../shared/timeline.mjs'
 import { Button, Studio, Thumb } from './Nodes'
-import { download } from './model'
+import { download, loadOrder, saveOrder } from './model'
 import './timeline.css'
 
 type Sheet = ReturnType<typeof timeline>
@@ -32,7 +32,7 @@ const time = (value: number, precise = false) => {
 }
 
 function Export({ shots, back }: { shots: Shot[]; back: () => void }) {
-  const { flush, graph } = useContext(Studio)
+  const { flush, graph, takes } = useContext(Studio)
   const [first, setFirst] = useState(0)
   const [last, setLast] = useState(shots.length - 1)
   const [running, start] = useState(false)
@@ -40,6 +40,7 @@ function Export({ shots, back }: { shots: Shot[]; back: () => void }) {
   const request = useRef<AbortController | null>(null)
   const range = shots.slice(first, last + 1)
   const clips = range.flatMap((s) => (s.video ? [{ nodeId: s.id, assetId: s.video.id }] : []))
+  const changed = range.filter((s) => s.video && takes.get(s.id)?.changes.length)
   const duration = range.reduce((sum, s) => sum + (s.video?.duration || 0), 0)
   const problem = exportProblem(clips.length, duration)
   useEffect(() => () => request.current?.abort(), [])
@@ -103,6 +104,16 @@ function Export({ shots, back }: { shots: Shot[]; back: () => void }) {
           <span className="warning">跳过 {range.length - clips.length} 个缺片</span>
         )}
       </strong>
+      {!!changed.length && (
+        <p className="warning timeline-changes">
+          {changed.length} 镜输入已改。导出将使用当前成片，包含
+          {changed
+            .slice(0, 3)
+            .map((s) => s.title)
+            .join('、')}
+          {changed.length > 3 ? '等镜头' : ''}。
+        </p>
+      )}
       <p>
         按当前顺序拼接已选版本。导出 MP4，24 fps，最长边 1280
         像素。沿用首个成片的画幅，其他画幅留黑边。无声片段保留静音。
@@ -146,12 +157,14 @@ function Player({
   move: (ids: string[]) => void
 } & Props) {
   const { shots, gaps, actual, preview, planned, clips } = sheet
+  const { takes } = useContext(Studio)
   const [selected, select] = useState(shots[0].id)
   const index = Math.max(
     0,
     shots.findIndex((s) => s.id === selected),
   )
   const item = shots[index]
+  const take = takes.get(item.id)
   const [playing, play] = useState(false)
   const [muted, mute] = useState(false)
   const [skip, toggleSkip] = useState(clips.length > 0)
@@ -359,8 +372,16 @@ function Player({
           </div>
           <aside className="timeline-details">
             <div>
-              <small>{item.scene || '未分场镜头'}</small>
+              <small>
+                {item.scene || '未分场镜头'}
+                {take?.current && ' · ' + take.current.label}
+              </small>
               <h3>{item.title}</h3>
+              {!!take?.changes.length && (
+                <div className="warning timeline-changes">
+                  {take.changes.join('、')}已改，正在预览已有成片。
+                </div>
+              )}
               <div className="timeline-durations">
                 <span>计划 {seconds(item.plan)}</span>
                 <b>{item.video ? '实长 ' + seconds(item.duration) : '待生成'}</b>
@@ -458,7 +479,11 @@ function Player({
                   <Clapperboard />
                 )}
                 <strong>{s.title}</strong>
-                <small>{s.video ? seconds(s.duration) : '缺片'}</small>
+                <small>
+                  {s.video
+                    ? (takes.get(s.id)?.changes.length ? '输入已改 · ' : '') + seconds(s.duration)
+                    : '缺片'}
+                </small>
                 {i === index && (
                   <i style={{ left: Math.min(99, (pos / Math.max(s.duration, 0.01)) * 100) + '%' }} />
                 )}
@@ -471,7 +496,7 @@ function Player({
             {!stored
               ? '无法保存排序，当前调整仅本次有效。'
               : order.length
-                ? '自定义顺序已保存在本浏览器。'
+                ? '顺序已保存，也会随工程包导出。'
                 : '按场次与镜头时间排序。'}
             {gaps > 0 && '时码含缺片占位。'}
           </p>
@@ -510,25 +535,11 @@ function Player({
 
 export function Timeline(props: Props) {
   const { graph, assets, runs } = useContext(Studio)
-  const orderStorageKey = 'h3-timeline-order-' + graph.id
   const [stored, status] = useState(true)
-  const [order, setOrder] = useState<string[]>(() => {
-    try {
-      const ids = JSON.parse(localStorage.getItem(orderStorageKey) || '[]')
-      return Array.isArray(ids) && ids.every((id) => typeof id === 'string') ? ids : []
-    } catch {
-      return []
-    }
-  })
+  const [order, setOrder] = useState<string[]>(() => loadOrder(graph))
   function move(ids: string[]) {
     setOrder(ids)
-    try {
-      if (ids.length) localStorage.setItem(orderStorageKey, JSON.stringify(ids))
-      else localStorage.removeItem(orderStorageKey)
-      status(true)
-    } catch {
-      status(false)
-    }
+    status(saveOrder(graph.id, ids))
   }
   const sheet = useMemo(() => timeline(graph, assets, runs, order), [graph, assets, runs, order])
   return (

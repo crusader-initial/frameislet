@@ -101,7 +101,7 @@ function Differences({ pair }: { pair: Version[] }) {
 // Both players use the same absolute time. For clips of unequal length, the
 // longer player drives the clock and the shorter player holds its final frame.
 function Players({ pair }: { pair: Version[] }) {
-  const { edit, busy } = useContext(Studio)
+  const { edit, busy, open } = useContext(Studio)
   const videos = useRef<(HTMLVideoElement | null)[]>([])
   // The player can mount after an already-cached video's metadata event.
   // Start with ffprobe's values, then use the actual player durations.
@@ -258,6 +258,21 @@ function Players({ pair }: { pair: Version[] }) {
                         {status}
                       </small>
                     )}
+                    <button
+                      className="compare-pin"
+                      disabled={broken.includes(i)}
+                      onClick={() => {
+                        stop()
+                        open({
+                          type: 'frame',
+                          id: v.asset.id,
+                          owner: v.owner,
+                          time: Math.min(time, lengths[i]),
+                        })
+                      }}
+                    >
+                      取帧
+                    </button>
                     {resultId && runId && (
                       <button
                         className="compare-pin"
@@ -379,11 +394,13 @@ export function Compare({ id, close }: { id?: string; close: () => void }) {
             <strong>双版本对比</strong>
             {pair[1] && (
               <small>
-                {pair[0].owner && pair[0].owner === pair[1].owner
-                  ? '同镜版本'
-                  : pair.every((v) => v.run)
-                    ? '跨镜对比'
-                    : '视频对比'}
+                {pair[0].asset.id === pair[1].asset.id
+                  ? '视频文件相同'
+                  : pair[0].owner && pair[0].owner === pair[1].owner
+                    ? '同镜版本'
+                    : pair.every((v) => v.run)
+                      ? '跨镜对比'
+                      : '视频对比'}
               </small>
             )}
           </div>

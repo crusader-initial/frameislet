@@ -17,6 +17,7 @@ export function template(
   name?: string,
 ): Graph
 export function output(data: Card['data'], runs: Run[]): Run | undefined
+export const EMPTY: '@empty'
 export const ORIGINAL: '@original'
 export function pinned(data: Card['data'], runs: Run[]): string | undefined
 export function selectVersion(runId?: string): Pick<Card['data'], 'runId' | 'keepUntilNext'>
