@@ -1,0 +1,132 @@
+.shot-dock {
+  position: absolute;
+  left: 50%;
+  bottom: 21px;
+  transform: translateX(-50%);
+  max-width: calc(100% - 26px);
+}
+.shot-dock .edit-shot {
+  height: 34px;
+  min-width: 0;
+  gap: 8px;
+  background: #b298ff16;
+  color: #d6c7ff;
+  padding: 0 13px;
+  font-size: 13px;
+}
+.shot-dock .edit-shot:hover {
+  background: #b79bff35;
+}
+.shot-dock .edit-shot svg {
+  width: 16px;
+  height: 16px;
+}
+.edit-shot b,
+.edit-shot small {
+  flex-shrink: 0;
+}
+.edit-shot small {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: #b9b1d3;
+}
+.edit-shot span {
+  border-left: 1px solid #ffffff21;
+  padding-left: 10px;
+  color: #ebeaf5;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 175px;
+  min-width: 0;
+}
+.toast:has(button) {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  width: max-content;
+  padding: 7px 9px 7px 16px;
+}
+.toast button {
+  color: #d0bbff;
+  pointer-events: auto;
+  font-weight: 600;
+  background: #b091ff1c;
+  flex-shrink: 0;
+  padding: 5px 10px;
+}
+.app:has(.shot-editor) .toast {
+  bottom: 14px;
+}
+.blank .row {
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.chapters button[aria-current] {
+  box-shadow: inset 0 0 0 1px #c0aaff3b;
+}
+@media (min-width: 1150px) {
+  main:has(.shot-dock) .task-notice.docked {
+    bottom: 76px;
+  }
+}
+@media (max-width: 1040px) {
+  .shot-dock {
+    bottom: 74px;
+  }
+  main:has(.shot-dock) .task-notice {
+    bottom: 132px;
+    top: auto;
+  }
+}
+@media (max-width: 760px), (max-height: 590px) {
+  .shot-dock {
+    bottom: 67px;
+  }
+  .shot-dock .icon {
+    min-width: 34px;
+    height: 38px;
+  }
+  .shot-dock .edit-shot {
+    height: 38px;
+    max-width: calc(100vw - 116px);
+    padding: 0 9px;
+  }
+  .toast {
+    width: max-content;
+    bottom: 119px;
+  }
+  .blank .row button {
+    padding: 0 10px;
+  }
+  .blank .row {
+    gap: 6px;
+  }
+  .blank {
+    width: min(92vw, 460px);
+  }
+}
+@media (max-width: 355px) {
+  .edit-shot span {
+    display: none;
+  }
+}
+@media (hover: none) {
+  .ref .icon {
+    opacity: 1;
+    min-width: 25px;
+    min-height: 25px;
+  }
+}
+.section-line .quick-add-ref {
+  display: none;
+  margin-left: 0;
+}
+.shot-compose .section-line .quick-add-ref {
+  display: inline-flex;
+  color: #d3c6fe;
+  background: #b18aff16;
+  height: 24px;
+  padding: 0 7px;
+  gap: 2px;
+}

@@ -2,42 +2,123 @@
 /** @typedef {import('../src/model').Graph} Graph */
 
 const fold = (value) => value.normalize('NFKC').toLowerCase()
+const compact = (code) => code.replace(/(^|\D)0+(?=\d)/g, '$1')
+
+/** @param {Card[]} nodes @param {unknown} stored */
+export function recentNodeIds(nodes, stored) {
+  if (!Array.isArray(stored)) return []
+  const known = new Set(nodes.map((n) => n.id))
+  return stored.filter((id) => typeof id === 'string' && known.delete(id)).slice(0, 5)
+}
+
+// Highlight the original spelling, even when normalization expands a ligature
+// or collapses a combining character before the match.
+function originalOffset(value, folded, offset, end = false) {
+  if (value.length === folded.length) return offset
+  let pos = 0
+  for (const { segment, index } of new Intl.Segmenter().segment(value)) {
+    if (offset === pos) return index
+    pos += fold(segment).length
+    if (offset < pos) return end ? index + segment.length : index
+  }
+  return value.length
+}
+
+/** @param {string} value @param {string[]} terms */
+export function highlightParts(value, terms) {
+  if (!terms.length) return [{ text: value, hit: false }]
+  const text = fold(value)
+  const matches = []
+  for (const term of terms) {
+    if (!term) continue
+    for (let i = text.indexOf(term); i >= 0; i = text.indexOf(term, i + term.length)) {
+      matches.push([originalOffset(value, text, i), originalOffset(value, text, i + term.length, true)])
+    }
+  }
+  const parts = []
+  let cursor = 0
+  for (const [start, end] of matches.sort((a, b) => a[0] - b[0])) {
+    if (end <= cursor) continue
+    if (start > cursor) parts.push({ text: value.slice(cursor, start), hit: false })
+    parts.push({ text: value.slice(Math.max(start, cursor), end), hit: true })
+    cursor = end
+  }
+  if (cursor < value.length) parts.push({ text: value.slice(cursor), hit: false })
+  return parts
+}
+
+function excerpt(value, terms) {
+  const text = fold(value)
+  const hit = terms.find((term) => text.includes(term))
+  const index = hit ? originalOffset(value, text, text.indexOf(hit)) : 0
+  let start = index > 12 ? index - 6 : 0
+  if (start && /[\uDC00-\uDFFF]/.test(value[start])) start--
+  let end = start + 64
+  if (end < value.length && /[\uDC00-\uDFFF]/.test(value[end])) end++
+  return (start ? '…' : '') + value.slice(start, end) + (end < value.length ? '…' : '')
+}
 
 /**
  * @param {Card[]} nodes
  * @param {string} query
  * @param {'' | import('../src/model').Kind} kind
+ * @param {string} sceneId
  */
-export function findNodes(nodes, query = '', kind = '') {
-  const terms = fold(query.trim()).split(/\s+/).filter(Boolean)
+export function findNodes(nodes, query = '', kind = '', sceneId = '') {
+  const terms = [...new Set(fold(query.trim()).split(/\s+/).filter(Boolean))]
+  const owners = new Map(nodes.map((n) => [n.id, n.data]))
   const results = []
   for (const node of nodes) {
     const { data } = node
     if (kind && data.kind !== kind) continue
-    const { shot, scene, frame, title } = data
-    const code = fold(shot?.code ?? '')
-    const names = [fold(title), code, code.replace(/(^|\D)0+(?=\d)/g, '$1')]
-    const context = [frame?.name, scene?.name, shot?.code].filter(Boolean).join(' · ')
-    const content = [data.text, data.prompt, shot?.line, shot?.staging, shot?.direction]
-      .filter(Boolean)
-      .join(' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-    const body = fold(content)
-    const fields = [...names, fold(context), body]
-    if (!terms.every((term) => fields.some((field) => field.includes(term)))) continue
-
-    // Keep a match deep in a long script visible in the results.
-    const hit = terms.find((term) => body.includes(term))
-    const start = hit ? Math.max(0, body.indexOf(hit) - 6) : 0
-    const preview = hit || !context ? (start ? '…' : '') + content.slice(start, start + 60) : context
+    const { shot, frame, title } = data
+    const owner = data.owner && owners.get(data.owner)
+    const scene = data.scene || (owner && owner.scene)
+    if (sceneId && scene?.id !== sceneId) continue
+    const code = shot?.code || (owner && owner.shot?.code) || ''
+    const fullTitle = code && !fold(title).includes(fold(code)) ? (code + ' ' + title).trim() : title
+    const name = fold(fullTitle)
+    const sceneName = scene?.name || ''
+    const foldedCode = fold(code)
+    const alias = compact(foldedCode)
+    // Map K1 and S1E3 back to the codes actually displayed on the card.
+    const needles = terms.map((term) => (term === alias ? foldedCode : term))
+    const names = [name, fold(title), foldedCode, alias]
+    const headings = [...names, fold(sceneName)]
+    const hits = needles.filter((term) => !headings.some((h) => h.includes(term)))
+    // Prefer evidence from a field not already visible in the heading.
+    const fields = [
+      ['分组', frame?.name],
+      ['台词', shot?.line],
+      ['文本', data.text],
+      ['调度', shot?.staging],
+      ['运镜', shot?.direction],
+      ['提示词', data.prompt],
+    ].flatMap(([source, value]) => {
+      if (typeof value !== 'string' || !value.trim()) return []
+      const text = value.trim().replace(/\s+/g, ' ')
+      return [{ source, value: text, searchable: needles.length ? fold(text) : '' }]
+    })
+    if (!hits.every((term) => fields.some((f) => f.searchable.includes(term)))) continue
+    const snippetTerms = hits.length ? hits : needles
+    const source =
+      fields.find((f) => snippetTerms.some((term) => f.searchable.includes(term))) ||
+      (!sceneName && fields[0])
     const rank =
       terms.length === 1 && names.includes(terms[0])
         ? 0
-        : terms.every((term) => names.some((name) => name.includes(term)))
+        : terms.every((term) => names.some((n) => n.includes(term)))
           ? 1
           : 2
-    results.push({ node, preview, rank })
+    results.push({
+      node,
+      rank,
+      terms: needles,
+      title: excerpt(fullTitle, needles),
+      scene: excerpt(sceneName, needles),
+      source: source ? source.source : '',
+      preview: source ? excerpt(source.value, snippetTerms) : '',
+    })
   }
   return results.sort((a, b) => a.rank - b.rank)
 }

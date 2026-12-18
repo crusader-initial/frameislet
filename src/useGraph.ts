@@ -6,6 +6,7 @@ export function useGraph(initial: Graph, notify: (message: string) => void) {
   const [graph, setGraph] = useState(initial)
   const live = useRef(initial)
   const flow = useReactFlow()
+  const changeNumber = useRef(0)
   type Entry = { graph: Graph; view?: Viewport }
   const past = useRef<Entry[]>([]),
     future = useRef<Entry[]>([])
@@ -52,6 +53,7 @@ export function useGraph(initial: Graph, notify: (message: string) => void) {
     live.current = g
     setGraph(g)
     if (mode !== 'ui') {
+      changeNumber.current++
       state.dirty = true
       status('保存中')
       clearTimeout(state.timer)
@@ -102,6 +104,7 @@ export function useGraph(initial: Graph, notify: (message: string) => void) {
     edit,
     saved,
     travel,
+    changeNumber,
     canUndo: past.current.length > 0,
     canRedo: future.current.length > 0,
   }

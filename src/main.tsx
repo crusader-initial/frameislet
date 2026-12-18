@@ -1,4 +1,14 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import {
+  Activity as ToolView,
+  lazy,
+  Suspense,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Background,
@@ -17,6 +27,9 @@ import {
 } from '@xyflow/react'
 import {
   Camera,
+  ChevronLeft,
+  ChevronRight,
+  PencilLine,
   Dices,
   HardDrive,
   History as SnapshotIcon,
@@ -105,6 +118,11 @@ import { Navigator, SelectionBar } from './Navigator'
 import { Frames, WorkspaceDialog, type WorkspaceAction } from './Workspace'
 import { prepareResults, changeReferences, setFrame, snapshot } from '../shared/workspace.mjs'
 import './workspace.css'
+import { timeline } from '../shared/timeline.mjs'
+import { activeShot, focusGroup, openTool } from '../shared/experience.mjs'
+import './experience.css'
+
+const ShotEditor = lazy(() => import('./ShotEditor'))
 
 const StudioTools = lazy(() => import('./StudioTools'))
 const Panel = lazy(() => import('./Panels').then((m) => ({ default: m.Panel })))
@@ -136,7 +154,9 @@ const message = (e: unknown) => (e instanceof Error ? e.message : '操作未完�
 function Editor({ init, load }: { init: Initial; load: (id: string, notice?: string) => Promise<void> }) {
   const [toast, say] = useState('')
   const toastTime = useRef<number>(0)
-  function notify(msg: string) {
+  const [undoAt, offerUndo] = useState<number>()
+  function notify(msg: string, undo?: number) {
+    offerUndo(undo)
     say(msg)
     clearTimeout(toastTime.current)
     toastTime.current = window.setTimeout(() => say(''), 3600)
@@ -145,7 +165,10 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     if (init.notice) notify(init.notice)
     return () => clearTimeout(toastTime.current)
   }, [])
-  const { graph, live, flush, apply, edit, saved, travel, canUndo, canRedo } = useGraph(init.graph, notify)
+  const { graph, live, flush, apply, edit, saved, travel, canUndo, canRedo, changeNumber } = useGraph(
+    init.graph,
+    notify,
+  )
   const [activity, setActivity] = useState<Activity>(init)
   const { assets, runs, busy, queue } = activity
   const takes = useMemo(() => inspectTakes(graph, assets, runs), [graph, assets, runs])
@@ -184,7 +207,19 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   const [hand, setHand] = useState(false)
   const [map, setMap] = useState(false)
   const [hoverDrop, setHoverDrop] = useState(false)
-  const [panel, open] = useState<Overlay>()
+  const [panels, setPanels] = useState<Overlay[]>([])
+  const panel = panels.at(-1),
+    parent = panels.at(-2)
+  function open(next?: Overlay) {
+    setPanels((path) => openTool(path, next))
+  }
+  function back() {
+    setPanels((path) => path.slice(0, -1))
+  }
+  function locateAndClose(id: string) {
+    open(undefined)
+    focusNode(id)
+  }
   const [menu, pop] = useState<Menu>()
   const [navigation, navigate] = useState(false)
   const [action, setAction] = useState<WorkspaceAction>()
@@ -207,6 +242,12 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   const [current, setCurrent] = useState<string>(() =>
     scenes.length ? (sessionStorage.getItem('scene-' + graph.id) ?? scenes[0].id) : '',
   )
+  const shots = useMemo(
+    () => timeline(graph, assets, runs, loadOrder(graph)).shots,
+    [graph, assets, runs, panel?.type],
+  )
+  const shotIndex = activeShot(graph.nodes, shots, current)
+  const chosenShot = shots[shotIndex]
   const [allWires, setAllWires] = useState(false)
   const activeScene = useRef(current)
   function visit(id: string, duration = 280) {
@@ -216,6 +257,18 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       return
     }
     const chapter = groups.find((g) => g.id === id)
+    const narrow = innerWidth <= 600
+    const story = chapter && narrow && shots.find((s) => chapter.shots.some((n) => n.id === s.id))
+    if (story) {
+      const node = live.current.nodes.find((n) => n.id === story.id)
+      if (node) {
+        activeScene.current = id
+        setCurrent(id)
+        sessionStorage.setItem('scene-' + graph.id, id)
+        locate(node.id, duration)
+        return
+      }
+    }
     const target = chapter ? [chapter] : groups
     const x = Math.min(...target.map((g) => g.box.x)),
       y = Math.min(...target.map((g) => g.box.y))
@@ -274,13 +327,23 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     }
   }, [])
   const center = () => flow.screenToFlowPosition(point(innerWidth / 2 + 18, innerHeight / 2 + 18))
-  function locate(id: string) {
+  function locate(id: string, duration = 300) {
     const n = live.current.nodes.find((n) => n.id === id)
     if (n)
       void flow.setCenter(
         n.position.x + (n.measured?.width || 340) / 2,
         n.position.y + (n.measured?.height || 280) / 2,
-        { zoom: Math.min(1, (innerHeight - 160) / (n.measured?.height || 500)), duration: 300 },
+        {
+          zoom: Math.max(
+            0.1,
+            Math.min(
+              1,
+              (innerHeight - (innerWidth <= 760 ? 310 : 220)) / (n.measured?.height || 500),
+              (innerWidth - 44) / (n.measured?.width || 410),
+            ),
+          ),
+          duration,
+        },
       )
   }
   function pick(ids: string[]) {
@@ -615,7 +678,14 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       '',
       trackView,
     )
-    if (reframe) setTimeout(() => void fit(), 80)
+    if (reframe)
+      setTimeout(() => {
+        const group = focusGroup(
+          live.current.nodes,
+          nodes.map((n) => n.id),
+        )
+        if (group.length) void flow.fitView({ ...fitOptions(), nodes: group, duration: 220, maxZoom: 1.05 })
+      }, 80)
   }
   function free(x: number, y: number, extra: Card[] = []) {
     const list = [...live.current.nodes, ...extra]
@@ -652,6 +722,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     const pair = generator(gen, result, pos.x, pos.y) as Card[]
     pair[0].selected = true
     insert(pair, [...refs.map((n) => edge(n.id, gen)), edge(gen, result)], true)
+    return gen
   }
   function restoreShot(run: Run) {
     const { files, ...params } = run.input
@@ -667,16 +738,43 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     const refs = files.map((f, i) =>
       node(uid(), 0, y + i * 276, { title: f.title, kind: reference[i]!.kind, assetId: f.id }),
     )
-    insert([...refs, ...pair], [...refs.map((n) => edge(n.id, gen)), edge(gen, result)])
+    insert([...refs, ...pair], [...refs.map((n) => edge(n.id, gen)), edge(gen, result)], true, true)
     open(undefined)
-    setTimeout(() => locate(gen), 120)
     notify('已还原为独立镜头，未提交生成')
   }
   function linkToNew(id: string) {
     addGen(undefined, [id])
   }
+  function referencePosition(gen: Card | undefined, extra: Card[], c: XYPosition) {
+    const all = [...live.current.nodes, ...extra]
+    const scene = gen?.data.scene
+    const pos = free(gen ? gen.position.x - 410 : c.x - 165, gen ? gen.position.y + 88 : c.y - 110, extra)
+    if (scene && gen) {
+      const row = all.filter((n) => n.data.scene?.id === scene.id && n.data.kind === 'image')
+      pos.x = gen.position.x - 410
+      pos.y = gen.position.y + 80
+      // Prefer the gap next to the shot, otherwise append to its reference row.
+      if (
+        all.some(
+          (n) =>
+            n.position.x < pos.x + 340 &&
+            n.position.x + (n.measured?.width || 360) > pos.x - 20 &&
+            n.position.y < pos.y + 370 &&
+            n.position.y + (n.measured?.height || 460) > pos.y - 20,
+        )
+      ) {
+        pos.x = Math.max(gen.position.x, ...row.map((n) => n.position.x + 350))
+        pos.y = row[0]?.position.y ?? gen.position.y + 648
+        while (all.some((n) => Math.abs(n.position.x - pos.x) < 340 && Math.abs(n.position.y - pos.y) < 390))
+          pos.x += 350
+      }
+    }
+
+    return pos
+  }
   function placeMedia(media: Asset[], target?: string, p?: XYPosition) {
     const gen = live.current.nodes.find((n) => n.id === target)
+    if (target && !gen) return notify('镜头已移除，刚上传的文件仍在素材库')
     if (gen && ['image', 'audio', 'video'].includes(gen.data.kind)) {
       const a = media[0]
       if (!a || a.kind !== gen.data.kind || media.length !== 1) {
@@ -691,44 +789,31 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     const nodes: Card[] = [],
       edges: Edge[] = []
     for (const [i, a] of media.entries()) {
-      const x = p ? p.x : gen ? gen.position.x - 430 : c.x - 155
-      const y = p ? p.y : gen ? gen.position.y + 110 : c.y - 110
-      const pos = free(x, y + i * 270, nodes)
-      const n = node(uid(), pos.x, pos.y, { kind: a.kind, title: shortName(a), assetId: a.id })
+      const x = p ? p.x : c.x - 155
+      const y = p ? p.y : c.y - 110
+      const pos = gen ? referencePosition(gen, nodes, c) : free(x, y + i * 270, nodes)
+      const n = node(uid(), pos.x, pos.y, {
+        kind: a.kind,
+        title: shortName(a),
+        assetId: a.id,
+        scene: gen?.data.scene ? { ...gen.data.scene, ...pos } : undefined,
+      })
       nodes.push({ ...n, selected: true } as Card)
       if (gen) edges.push(edge(n.id, gen.id))
     }
-    if (nodes.length) insert(nodes, edges, !p || media.length > 1)
+    if (!nodes.length) return
+    if (!gen) return insert(nodes, edges, !p || media.length > 1, true)
+    const g = live.current
+    apply({ ...g, nodes: [...g.nodes, ...nodes.map(unselect)], edges: [...g.edges, ...edges] })
+    notify('已将 ' + nodes.length + ' 份参考素材连接到「' + gen.data.title + '」', changeNumber.current)
   }
   function addReference(asset: Asset, target?: string, extracted?: Info['extracted'], title?: string) {
     const g = live.current
     const gen = g.nodes.find((n) => n.id === target && n.data.kind === 'generate')
     if (target && !gen) throw Error('目标镜头已移除，请重新选择')
     const c = center()
+    const pos = referencePosition(gen, [], c)
     const scene = gen?.data.scene
-    const pos = free(gen ? gen.position.x - 410 : c.x - 165, gen ? gen.position.y + 88 : c.y - 110)
-    if (scene && gen) {
-      const row = g.nodes.filter((n) => n.data.scene?.id === scene.id && n.data.kind === 'image')
-      pos.x = gen.position.x - 410
-      pos.y = gen.position.y + 80
-      // Prefer the gap next to the shot, otherwise append to its reference row.
-      if (
-        g.nodes.some(
-          (n) =>
-            n.position.x < pos.x + 340 &&
-            n.position.x + (n.measured?.width || 360) > pos.x - 20 &&
-            n.position.y < pos.y + 370 &&
-            n.position.y + (n.measured?.height || 460) > pos.y - 20,
-        )
-      ) {
-        pos.x = Math.max(gen.position.x, ...row.map((n) => n.position.x + 350))
-        pos.y = row[0]?.position.y ?? gen.position.y + 648
-        while (
-          g.nodes.some((n) => Math.abs(n.position.x - pos.x) < 340 && Math.abs(n.position.y - pos.y) < 390)
-        )
-          pos.x += 350
-      }
-    }
     const n = node(uid(), pos.x, pos.y, {
       kind: asset.kind,
       title: title || shortName(asset),
@@ -797,7 +882,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     }))
     showProcessing('')
     if (media.length) {
-      open(undefined)
+      if (panel?.type === 'assets') back()
       placeMedia(media, target, p)
     }
     if (errors.length) notify(errors.join(' / '))
@@ -810,7 +895,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       : result.changed
         ? '提示词编号已同步更新'
         : msg
-    notify(note + (result.shared ? '，请核对上游文本中的编号' : ''))
+    notify(note + (result.shared ? '，请核对上游文本中的编号' : ''), changeNumber.current)
   }
   function order(id: string, from: number, to: number) {
     if (from === to) return
@@ -878,10 +963,10 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   }
   useEffect(() => {
     function keys(e: KeyboardEvent) {
-      if (e.isComposing) return
+      if (e.isComposing || e.defaultPrevented) return
       if (e.key === 'Escape') {
         pop(undefined)
-        open(undefined)
+        back()
         navigate(false)
         setAction(undefined)
         return
@@ -928,6 +1013,12 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         } else return
       } else if (!e.altKey) {
         if (['delete', 'backspace'].includes(k)) remove()
+        else if (
+          k === 'enter' &&
+          chosenShot &&
+          !(e.target instanceof Element && e.target.closest('button,video,a,[contenteditable]'))
+        )
+          open({ type: 'shot', id: chosenShot.id })
         else if (k === 'v') setHand(false)
         else if (k === 'h') setHand(true)
         else if (k === 'f') void fit()
@@ -940,6 +1031,11 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       e.preventDefault()
     }
     function paste(e: ClipboardEvent) {
+      if (panel?.type === 'shot' && e.clipboardData?.files.length) {
+        e.preventDefault()
+        void importFiles(Array.from(e.clipboardData.files), panel.id)
+        return
+      }
       if (panel || navigation || action || isField(e.target)) return
       if (e.clipboardData?.files.length) void importFiles(Array.from(e.clipboardData.files))
       else if (clipboard.current) {
@@ -1117,6 +1213,27 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       </div>
     )
   }
+  function renderPanel(panel: Overlay, parent?: Overlay) {
+    return (
+      <Panel
+        key={panel.type + panel.id}
+        {...{ panel, parent, health, notify, resume, locate: locateAndClose, newProject }}
+        connect={() => refreshHealth(true)}
+        placeTemplate={placeTemplate}
+        close={back}
+        setName={(name) => {
+          if (panel.id) edit(panel.id, { title: name })
+          else apply({ ...graph, name })
+          open(undefined)
+        }}
+        addFiles={() => chooseFiles(panel.id, panel.point)}
+        addAsset={(a) => {
+          placeMedia([a], panel.id, panel.point)
+          back()
+        }}
+      />
+    )
+  }
   return (
     <Studio.Provider
       value={{
@@ -1157,7 +1274,9 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           if (!e.dataTransfer.files.length) return
           const target = (e.target as Element).closest('.react-flow__node')?.getAttribute('data-id')
           const gen = graph.nodes.find((n) => n.id === target && n.data.kind === 'generate')
-          const dest = panel?.type === 'assets' ? panel.id : gen?.id
+          if (panel && !['assets', 'shot', 'context', 'prompt'].includes(panel.type))
+            return notify('请先回到画布或镜头编辑器再拖入素材')
+          const dest = panel ? panel.id : gen?.id
           void importFiles(
             Array.from(e.dataTransfer.files),
             dest,
@@ -1165,7 +1284,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           )
         }}
       >
-        <header className="topbar">
+        <header className="topbar" inert={!!panel || !!action}>
           <div className="brand" title="FrameIslet · 帧屿">
             <img src="/mark.svg" alt="" />
             帧屿
@@ -1200,7 +1319,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           </button>
           <button className="connection" onClick={() => open({ type: 'settings' })} title="模型连接">
             <i className={'dot ' + (health?.ok ? '' : 'off')} />
-            <span>{health?.model || 'MiniMax-H3'}</span>
+            <span>{health && !health.ok ? '未连接' : health?.model || 'MiniMax-H3'}</span>
             <ChevronDown size={14} />
           </button>
           <span className="divider" />
@@ -1269,11 +1388,14 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
             <ChevronDown size={14} />
           </button>
         </header>
-        <main className={hand ? 'hand-mode' : ''}>
+        <main inert={!!panel || !!action} className={hand ? 'hand-mode' : ''}>
           <Chapters
             scenes={scenes}
             current={current}
-            visit={visit}
+            visit={(id) => {
+              pick([])
+              visit(id)
+            }}
             all={allWires}
             toggle={() => setAllWires(!allWires)}
           />
@@ -1399,13 +1521,47 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
               />
             )
           )}
+          {!navigation && !panel && !menu && !action && chosenShot && (
+            <div role="group" aria-label="逐镜编辑" className="shot-dock floating">
+              <Button
+                title="上一镜"
+                disabled={shotIndex === 0}
+                onClick={() => focusNode(shots[shotIndex - 1].id)}
+              >
+                <ChevronLeft />
+              </Button>
+              <button
+                className="edit-shot"
+                title={chosenShot.title + ' · 回车编辑'}
+                onClick={() => open({ type: 'shot', id: chosenShot.id })}
+              >
+                <PencilLine />
+                <b>编辑镜头</b>
+                <small>
+                  {shotIndex + 1}/{shots.length}
+                </small>
+                <span>{chosenShot.title}</span>
+              </button>
+              <Button
+                title="下一镜"
+                disabled={shotIndex === shots.length - 1}
+                onClick={() => focusNode(shots[shotIndex + 1].id)}
+              >
+                <ChevronRight />
+              </Button>
+            </div>
+          )}
           {!graph.nodes.length && (
             <div className="blank">
               <img src="/mark.svg" alt="" />
               <h2>从一个镜头开始</h2>
-              <p>拖入图片、视频或音频，或从样例探索全参考生成。</p>
+              <p>可以先写提示词，或拖入图片、视频和音频。</p>
               <div className="row">
-                <button className="primary" onClick={() => chooseFiles()}>
+                <button className="primary" onClick={() => open({ type: 'shot', id: addGen() })}>
+                  <PencilLine />
+                  新建镜头
+                </button>
+                <button className="minor" onClick={() => chooseFiles()}>
                   <Upload />
                   上传素材
                 </button>
@@ -1516,45 +1672,57 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
               </div>
             }
           >
-            {['frame', 'variants', 'snapshots', 'storage'].includes(panel.type) ? (
+            {panels.map((item, i) => {
+              if (item.type === 'review')
+                return (
+                  <div key="review" hidden={panel !== item}>
+                    {renderPanel(item)}
+                  </div>
+                )
+              if (item.type === 'shot' && item.id)
+                return (
+                  <ToolView key={'shot-' + item.id} mode={panel === item ? 'visible' : 'hidden'}>
+                    <ShotEditor
+                      id={item.id}
+                      shots={shots}
+                      parent={panels[i - 1]}
+                      saved={saved}
+                      close={back}
+                      locate={locateAndClose}
+                      move={focusNode}
+                    />
+                  </ToolView>
+                )
+              return null
+            })}
+            {panel.type === 'review' || panel.type === 'shot' ? null : [
+                'frame',
+                'variants',
+                'snapshots',
+                'storage',
+              ].includes(panel.type) ? (
               <StudioTools
                 key={panel.type + panel.id}
                 {...{ panel, health, notify, load, adopt }}
                 refresh={jobs}
                 start={startQueue}
                 add={addReference}
-                close={() => open(undefined)}
+                close={back}
               />
             ) : panel.type === 'timeline' ? (
-              <Timeline close={() => open(undefined)} focus={focusNode} />
+              <Timeline close={back} focus={locateAndClose} />
             ) : panel.type === 'compare' ? (
-              <Compare id={panel.id} close={() => open(undefined)} />
+              <Compare id={panel.id} close={back} />
             ) : panel.type === 'queue' ? (
               <Queue
-                close={() => open(undefined)}
+                close={back}
                 start={startQueue}
                 refresh={jobs}
                 health={health}
                 changeProject={changeProject}
               />
             ) : (
-              <Panel
-                key={panel.type + panel.id}
-                {...{ panel, health, notify, resume, locate: focusNode, newProject }}
-                connect={() => refreshHealth(true)}
-                placeTemplate={placeTemplate}
-                close={() => open(undefined)}
-                setName={(name) => {
-                  if (panel.id) edit(panel.id, { title: name })
-                  else apply({ ...graph, name })
-                  open(undefined)
-                }}
-                addFiles={() => chooseFiles(panel.id, panel.point)}
-                addAsset={(a) => {
-                  placeMedia([a], panel.id, panel.point)
-                  open(undefined)
-                }}
-              />
+              renderPanel(panel, parent)
             )}
           </Suspense>
         )}
@@ -1568,6 +1736,18 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         {toast && (
           <div role="status" className="toast">
             {toast}
+            {canUndo && undoAt === changeNumber.current && (
+              <button
+                onClick={() => {
+                  if (undoAt === changeNumber.current) {
+                    travel(true)
+                    notify('已撤销上一步操作')
+                  }
+                }}
+              >
+                撤销
+              </button>
+            )}
           </div>
         )}
         <input

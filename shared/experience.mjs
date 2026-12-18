@@ -1,0 +1,44 @@
+/** @typedef {import('../src/model').Overlay} Overlay */
+/** @typedef {import('../src/model').Card} Card */
+
+// Preserve a short path back to the user's work. Switching shots replaces
+// the current editor. Switching tools never builds a loop in the path.
+const parents = new Set(['review', 'shot', 'context', 'history', 'prompt', 'compare', 'assets'])
+/** @param {Overlay[]} stack @param {Overlay|undefined} next @returns {Overlay[]} */
+export function openTool(stack, next) {
+  if (!next) return []
+  const index = stack.findIndex((item) => item.type === next.type)
+  if (index >= 0) return [...stack.slice(0, index), next]
+  const parent = stack.at(-1)
+  const keep =
+    parent &&
+    parents.has(parent.type) &&
+    !(parent.type === 'assets' && next.type !== 'media') &&
+    !(parent.type === 'compare' && next.type !== 'frame')
+  const path = keep ? stack : stack.slice(0, -1)
+  return [...path, next]
+}
+
+/** @param {Card[]} nodes @param {{id:string}[]} shots @param {string} scene */
+export function activeShot(nodes, shots, scene) {
+  const selected = nodes.filter((n) => n.selected)
+  if (selected.length > 1) return -1
+  const card = selected[0]
+  const found = card && shots.findIndex((s) => s.id === (card.data.owner || card.id))
+  if (found !== undefined && found >= 0) return found
+  if (card) return -1
+  if (scene) {
+    const ids = new Set(nodes.filter((n) => n.data.scene?.id === scene).map((n) => n.id))
+    return shots.findIndex((s) => ids.has(s.id))
+  }
+  return nodes.some((n) => n.data.scene) || !shots.length ? -1 : 0
+}
+
+/** @param {Card[]} nodes @param {string[]} ids */
+export function focusGroup(nodes, ids) {
+  const wanted = new Set(ids)
+  const cards = nodes.filter((n) => wanted.has(n.id))
+  return cards.filter((n) => n.data.kind === 'generate').length === 1 && cards.length > 6
+    ? cards.filter((n) => ['generate', 'result'].includes(n.data.kind))
+    : cards
+}

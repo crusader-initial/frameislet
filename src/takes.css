@@ -123,3 +123,133 @@ button.clip-choice {
     gap: 6px;
   }
 }
+
+.poster .video-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #151519;
+}
+.clip-choice .video-thumb {
+  width: 62px;
+  height: 44px;
+  border-radius: 6px;
+  flex: none;
+}
+.video-thumb:not([src]) {
+  background: linear-gradient(115deg, #19191f, #272630, #19191f);
+}
+.art:has(.video-thumb[data-failed])::before {
+  content: '封面不可用';
+  position: absolute;
+  top: 68%;
+  width: 100%;
+  text-align: center;
+  color: #cbc9d7;
+  font-size: 12px;
+}
+.art .video-thumb {
+  object-position: center 38%;
+}
+.art .take-motion {
+  position: absolute;
+  inset: 0;
+  object-fit: contain;
+  background: #101013;
+}
+.result .empty-result {
+  position: relative;
+}
+.take-picker,
+.art .take-peek,
+.take-current-note {
+  position: absolute;
+  top: 9px;
+  left: 9px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  line-height: 1.4;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: white;
+  background: #17141fd9;
+  box-shadow: 0 0 0 1px #ffffff20;
+  backdrop-filter: blur(7px);
+}
+.take-picker span {
+  color: #d1cddc;
+  font-weight: 400;
+}
+.take-picker:hover,
+.take-picker:focus-within {
+  box-shadow: 0 0 0 1.5px #cbb5ff;
+}
+.take-picker select {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  font-size: 14px;
+}
+.result .take-picker svg {
+  color: inherit;
+  width: 14px;
+  height: 14px;
+}
+.take-details {
+  pointer-events: none;
+}
+.art .take-peek {
+  color: #dfceff;
+}
+.take-current-note {
+  left: auto;
+  right: 9px;
+  color: #ffd9a0;
+}
+.take-facts {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 22px 10px 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  color: white;
+  background: linear-gradient(transparent, #100f16ed);
+}
+.take-facts em {
+  font-style: normal;
+  color: #c5c3d2;
+}
+.result .art:has(.take-details) :is(.meta, .enlarge, .play) {
+  visibility: hidden;
+}
+.result .take-bar .take-chip:focus-visible {
+  outline: 2px solid #f1edff;
+  outline-offset: -2px;
+}
+.scene-card .take-picker,
+.scene-card .take-peek,
+.scene-card .take-current-note,
+.scene-card .take-facts,
+.scene-card .take-bar .take-chip {
+  font-size: 15px;
+}
+.scene-card .take-bar .take-chip {
+  min-width: 38px;
+}
+.scene-card .art .meta,
+.scene-card .take-bar .take-again {
+  font-size: 14px;
+}

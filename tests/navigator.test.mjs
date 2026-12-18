@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { node } from '../shared/graph.mjs'
-import { arrangeSelection, findNodes } from '../shared/navigator.mjs'
+import { arrangeSelection, findNodes, recentNodeIds, highlightParts } from '../shared/navigator.mjs'
 
 test('按中文剧本、分组、场次、提示词和分镜号组合搜索，类型过滤不影响原顺序', () => {
   const nodes = [
@@ -23,6 +23,78 @@ test('按中文剧本、分组、场次、提示词和分镜号组合搜索，�
   assert.deepEqual(ids('雨', 'audio'), [])
   assert.deepEqual(ids(' '), ['script', 'shot', 'bridge'])
   assert.match(findNodes(nodes, '雨中')[0].preview, /雨中/)
+})
+
+test('按场次与类型组合筛选，用镜号也能找到对应成片', () => {
+  const cards = [
+    node('generate', 0, 0, {
+      kind: 'generate',
+      title: '河边',
+      shot: { code: 'K01' },
+      scene: { id: 'first', name: '序幕' },
+    }),
+    node('out', 0, 0, { kind: 'result', title: '定稿', owner: 'generate' }),
+    node('other', 0, 0, { kind: 'result', title: '定稿', scene: { id: 'last', name: '尾声' } }),
+  ]
+  const results = findNodes(cards, 'ｋ１ 定稿', 'result', 'first')
+  assert.equal(results.length, 1)
+  assert.equal(results[0].node.id, 'out')
+  assert.equal(results[0].title, 'K01 定稿')
+  assert.equal(results[0].scene, '序幕')
+  assert.deepEqual(
+    highlightParts(results[0].title, results[0].terms)
+      .filter((s) => s.hit)
+      .map((s) => s.text),
+    ['K01', '定稿'],
+  )
+  assert.deepEqual(
+    findNodes(cards, '定稿', '', 'last').map((r) => r.node.id),
+    ['other'],
+  )
+})
+
+test('标题、场次和命中片段保留关键词，区分台词与提示词来源', () => {
+  const cards = [
+    node('shot', 0, 0, {
+      kind: 'generate',
+      title: '桥'.repeat(90) + '风景',
+      scene: { name: '晨'.repeat(84) + '早市' },
+      shot: { code: 'K11', line: '别走' },
+      prompt: '雨'.repeat(200) + '转场',
+    }),
+  ]
+  const [result] = findNodes(cards, '风景 早市 转场')
+  assert.match(result.title, /….*风景/)
+  assert.match(result.scene, /….*早市/)
+  assert.match(result.preview, /….*转场/)
+  assert.equal(result.source, '提示词')
+  assert.equal(findNodes(cards, '别走')[0].source, '台词')
+  assert.equal(findNodes(cards, 'K11 提示词不存在').length, 0)
+})
+
+test('高亮支持重叠、全角、组合字符和正则符号，保留原文', () => {
+  const text = 'ＡＰＩ.* ﬃ[🐟] é 风景色'
+  const parts = highlightParts(text, ['api', '.*', 'ffi', '[🐟]', 'é', '风景', '景色'])
+  assert.equal(parts.map((s) => s.text).join(''), text)
+  assert.equal(
+    parts
+      .filter((s) => s.hit)
+      .map((s) => s.text)
+      .join(''),
+    'ＡＰＩ.*ﬃ[🐟]é风景色',
+  )
+  assert.deepEqual(highlightParts(text, []), [{ text, hit: false }])
+})
+
+test('最近定位保留最新的五个有效 ID，去掉重复项、跨画布和已删除节点', () => {
+  const cards = ['a', 'b', 'c', 'd', 'e', 'f'].map((id) =>
+    node(id, 0, 0, { kind: 'text', title: '草稿', text: '' }),
+  )
+  const history = ['d', 'missing', 'b', 'd', null, 2, 'c', 'f', 'e', 'a']
+  assert.deepEqual(recentNodeIds(cards, history), ['d', 'b', 'c', 'f', 'e'])
+  assert.deepEqual(recentNodeIds(cards.slice(0, 2), history), ['b', 'a'])
+  assert.deepEqual(recentNodeIds(cards, { id: 'a' }), [])
+  assert.deepEqual(recentNodeIds([], history), [])
 })
 
 function fixture() {

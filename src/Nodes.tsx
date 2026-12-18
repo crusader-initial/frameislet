@@ -44,6 +44,7 @@ import {
 import { inputs, output, pinned, selectVersion, type ShotVersion } from '../shared/graph.mjs'
 import { describeRun, needsReview } from '../shared/generation.mjs'
 import { TaskIcon, TaskProgress } from './Generation'
+import './takes.css'
 import type { inspectTakes } from '../shared/takes.mjs'
 import {
   getAsset,
@@ -120,22 +121,148 @@ export function MiniLogo() {
     </svg>
   )
 }
+// On a long episode, hundreds of <video preload="metadata"> elements can
+// exhaust the browser's media pipeline before the first scene has a poster.
+// Only keep decoders for visible work. A shared blob can serve many cards.
+type DrawPoster = (image: Blob | null) => void
+const posters = new Map<string, Blob>()
+const posterJobs = new Map<string, { running: boolean; subscribers: Set<DrawPoster> }>()
+let decoding = 0
+
+function decodePoster(src: string, finish: DrawPoster) {
+  const video = document.createElement('video')
+  video.muted = true
+  video.playsInline = true
+  const timer = window.setTimeout(() => done(null), 10000)
+  let settled = false
+  function done(blob: Blob | null) {
+    if (settled) return
+    settled = true
+    clearTimeout(timer)
+    video.onerror = video.onloadedmetadata = video.onseeked = null
+    video.removeAttribute('src')
+    video.load()
+    finish(blob)
+  }
+  video.onerror = () => done(null)
+  video.onloadedmetadata = () => {
+    video.currentTime = Number.isFinite(video.duration) ? video.duration * 0.64 : 0.1
+  }
+  video.onseeked = () => {
+    const { videoWidth: w, videoHeight: h } = video
+    if (!w || !h) return done(null)
+    const scale = Math.min(1, 384 / Math.max(w, h))
+    const frame = document.createElement('canvas')
+    frame.width = Math.max(1, Math.round(w * scale))
+    frame.height = Math.max(1, Math.round(h * scale))
+    const ctx = frame.getContext('2d')
+    if (!ctx) return done(null)
+    try {
+      ctx.drawImage(video, 0, 0, frame.width, frame.height)
+      frame.toBlob(done, 'image/jpeg', 0.84)
+    } catch {
+      done(null)
+    }
+  }
+  video.preload = 'auto'
+  video.src = src
+}
+
+function drawNext() {
+  for (const [src, job] of posterJobs) {
+    if (decoding >= 3) break
+    if (job.running) continue
+    job.running = true
+    decoding++
+    decodePoster(src, (blob) => {
+      decoding--
+      posterJobs.delete(src)
+      if (blob) {
+        if (posters.size >= 96) posters.delete(posters.keys().next().value!)
+        posters.set(src, blob)
+      }
+      for (const draw of job.subscribers) draw(blob)
+      drawNext()
+    })
+  }
+}
+
+function subscribePoster(src: string, draw: DrawPoster) {
+  const image = posters.get(src)
+  if (image) {
+    draw(image)
+    return
+  }
+  const job = posterJobs.get(src) ?? { running: false, subscribers: new Set<DrawPoster>() }
+  job.subscribers.add(draw)
+  posterJobs.set(src, job)
+  drawNext()
+  return () => {
+    job.subscribers.delete(draw)
+    if (!job.running && !job.subscribers.size) posterJobs.delete(src)
+  }
+}
+
+function VideoThumb({ src }: { src: string }) {
+  const ref = useRef<HTMLImageElement>(null)
+  useEffect(() => {
+    const el = ref.current!
+    let url: string | undefined
+    let cancel: (() => void) | undefined
+    function clear() {
+      cancel?.()
+      cancel = undefined
+      if (url) URL.revokeObjectURL(url)
+      url = undefined
+      el.removeAttribute('src')
+      delete el.dataset.failed
+    }
+    const observer = new IntersectionObserver((entries) => {
+      clear()
+      if (entries.at(-1)?.isIntersecting)
+        cancel = subscribePoster(src, (blob) => {
+          if (!blob) {
+            el.dataset.failed = 'true'
+            return
+          }
+          url = URL.createObjectURL(blob)
+          el.src = url
+        })
+    })
+    observer.observe(el)
+    return () => {
+      observer.takeRecords()
+      observer.disconnect()
+      clear()
+    }
+  }, [src])
+  return <img className="video-thumb" ref={ref} alt="" draggable={false} />
+}
 export function Thumb({ asset }: { asset?: Asset }) {
   if (!asset) return <CircleAlert />
   if (asset.kind === 'image') return <img draggable={false} src={asset.url} alt={asset.title} />
   if (asset.kind === 'audio') return <AudioLines />
-  return (
-    <video
-      preload="metadata"
-      muted
-      playsInline
-      src={asset.url + '#t=' + ((asset.duration || 0.2) * 0.64).toFixed(2)}
-    />
-  )
+  return <VideoThumb src={asset.url} />
 }
-function MediaBody({ asset, peek }: { asset: Asset; peek?: ShotVersion }) {
+function PreviewClip({ asset }: { asset: Asset }) {
+  const ref = useRef<HTMLVideoElement>(null)
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  useEffect(() => {
+    const video = ref.current
+    if (!video) return
+    video.src = asset.url
+    return () => {
+      video.pause()
+      video.removeAttribute('src')
+      video.load()
+    }
+  }, [asset.url, reduced])
+  if (reduced) return <Thumb asset={asset} />
+  return <video ref={ref} className="take-motion" muted autoPlay loop playsInline />
+}
+function MediaBody({ asset, peek, children }: { asset: Asset; peek?: ShotVersion; children?: ReactNode }) {
   const { open } = useContext(Studio)
-  const preview = () => open({ type: 'media', id: asset.id })
+  const preview = () => open({ type: 'media', id: peek?.asset.id || asset.id })
   return asset.kind === 'audio' ? (
     <div className="audio-preview">
       <AudioLines size={44} />
@@ -143,14 +270,8 @@ function MediaBody({ asset, peek }: { asset: Asset; peek?: ShotVersion }) {
     </div>
   ) : (
     <div className="art" onDoubleClick={preview}>
-      {peek ? (
-        <>
-          <video key={peek.id} src={peek.asset.url} muted autoPlay loop playsInline />
-          <span className="take-peek">{peek.label} · 预览</span>
-        </>
-      ) : (
-        <Thumb asset={asset} />
-      )}
+      {peek && !peek.current ? <PreviewClip asset={peek.asset} /> : <Thumb asset={asset} />}
+      {children}
       {asset.kind === 'video' && (
         <Button className="play" title="播放视频" onClick={preview}>
           <Play fill="currentColor" />
@@ -244,7 +365,7 @@ function useTask(id?: string) {
     local: !!run && run === attempt,
   }
 }
-export function Generate({ id, data }: { id: string; data: Info }) {
+export function Generate({ id, data, expanded = false }: { id: string; data: Info; expanded?: boolean }) {
   const { assets, runs, graph, open, edit, order, disconnect, generate, busy, model } = useContext(Studio)
   const refs = inputs(graph, id, assets, runs)
   const { info, review, percent } = useTask(id)
@@ -261,6 +382,12 @@ export function Generate({ id, data }: { id: string; data: Info }) {
       </button>
       <div className="section-line">
         参考素材 <span className="count">{refs.length}</span>
+        {expanded && refs.length > 0 && (
+          <button className="quick-add-ref" onClick={() => open({ type: 'assets', id })}>
+            <Plus />
+            添加
+          </button>
+        )}
         <button onClick={() => open({ type: 'context', id })}>
           <Layers3 size={14} /> 查看上下文
         </button>
@@ -301,8 +428,17 @@ export function Generate({ id, data }: { id: string; data: Info }) {
             </Button>
           </div>
         ))}
-        <Button className="plus-ref" title="添加参考素材" onClick={() => open({ type: 'assets', id })}>
+        <Button
+          className={'plus-ref' + (expanded && !refs.length ? ' empty-ref' : '')}
+          title="添加参考素材"
+          onClick={() => open({ type: 'assets', id })}
+        >
           <Plus />
+          {expanded && !refs.length && (
+            <span>
+              添加图片或视频<small>可直接拖入或粘贴，还可搭配音频</small>
+            </span>
+          )}
         </Button>
       </div>
       <div className="section-line">提示词</div>
@@ -378,34 +514,114 @@ export function Generate({ id, data }: { id: string; data: Info }) {
     </div>
   )
 }
+const takeDate = new Intl.DateTimeFormat('zh-CN', {
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+const takeFacts = (v: ShotVersion) =>
+  v.run ? '种子 ' + v.run.input.seed + ' · ' + takeDate.format(v.run.created) : '导入原片'
+
+function TakeDetails({
+  versions,
+  selected,
+  peek,
+  choose,
+}: {
+  versions: ShotVersion[]
+  selected?: ShotVersion
+  peek?: ShotVersion
+  choose: (v: ShotVersion) => void
+}) {
+  if (peek) {
+    const same = !peek.current && selected?.asset.id === peek.asset.id
+    const seed = selected?.run?.input.seed
+    return (
+      <div className="take-details">
+        <span className="take-peek">
+          {peek.label} · {peek.current ? '使用中' : '预览'}
+        </span>
+        {!peek.current && selected && (
+          <span className="take-current-note">
+            {same ? '与 ' + selected.label + ' 文件相同' : '当前 ' + selected.label}
+          </span>
+        )}
+        <div className="take-facts">
+          {peek.run ? (
+            <>
+              <span>
+                种子 {seed !== undefined && seed !== peek.run.input.seed && <em>{seed} → </em>}
+                {peek.run.input.seed}
+              </span>
+              <span>{takeDate.format(peek.run.created)}</span>
+            </>
+          ) : (
+            <span>导入原片 · 无生成参数</span>
+          )}
+        </div>
+      </div>
+    )
+  }
+  if (versions.length < 2) return null
+  return (
+    <label
+      className="take-picker nodrag nopan nowheel"
+      onDoubleClick={(e) => e.stopPropagation()}
+      title="切换成片版本，查看种子和生成时间"
+    >
+      {selected?.label || '选版'} <span>共 {versions.length} 版</span>
+      <ChevronDown />
+      <select
+        aria-label="切换成片版本"
+        value={selected?.id || ''}
+        onChange={(e) => {
+          const v = versions.find((v) => v.id === e.target.value)
+          if (v) choose(v)
+        }}
+      >
+        {!selected && (
+          <option value="" disabled>
+            请选择成片
+          </option>
+        )}
+        {versions.map((v) => (
+          <option key={v.id} value={v.id}>
+            {v.label} · {takeFacts(v)}
+            {v.current ? ' · 使用中' : ''}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
 function TakeBar({
-  id,
+  choose,
   owner,
   versions,
   preview,
 }: {
-  id: string
+  choose: (v: ShotVersion) => void
   owner: string
   versions: ShotVersion[]
   preview: (value?: ShotVersion) => void
 }) {
-  const { edit, generate, busy } = useContext(Studio)
+  const { generate, busy } = useContext(Studio)
   const { info, review } = useTask(owner)
   const rail = useRef<HTMLDivElement>(null)
   const current = versions.findIndex((v) => v.current)
   const many = versions.length > 4
-  useEffect(() => {
+  function reveal(index: number) {
     const wrap = rail.current
-    const active = wrap?.children[current] as HTMLElement | undefined
+    const active = wrap?.children[index] as HTMLButtonElement | undefined
     if (!active || !wrap) return
     if (active.offsetLeft < wrap.scrollLeft) wrap.scrollLeft = active.offsetLeft
     else if (active.offsetLeft + active.offsetWidth > wrap.scrollLeft + wrap.clientWidth)
       wrap.scrollLeft = active.offsetLeft + active.offsetWidth - wrap.clientWidth
-  }, [current, many])
-  function choose(v: ShotVersion) {
-    preview()
-    if (!v.current) edit(id, selectVersion(v.id))
   }
+  useEffect(() => reveal(current), [current, many])
   return (
     <div className="take-bar nodrag nopan nowheel" onMouseLeave={() => preview()}>
       {many && (
@@ -413,17 +629,52 @@ function TakeBar({
           <ChevronLeft />
         </Button>
       )}
-      <div className="take-rail" role="group" aria-label="成片版本" ref={rail}>
-        {versions.map((v) => (
+      <div
+        className="take-rail"
+        role="group"
+        aria-label="成片版本"
+        aria-description="左右键预览，回车采用，Esc 取消预览"
+        ref={rail}
+        onWheel={(e) => {
+          if (!e.deltaX && !e.ctrlKey && !e.metaKey) e.currentTarget.scrollLeft += e.deltaY
+        }}
+      >
+        {versions.map((v, index) => (
           <button
             key={v.id}
             className="take-chip"
             aria-pressed={v.current}
+            aria-description={takeFacts(v)}
+            tabIndex={index === Math.max(current, 0) ? 0 : -1}
             title={v.label + (v.current ? ' · 正在使用' : ' · 点击使用，悬停预览')}
-            onMouseEnter={() => {
-              if (!v.current) preview(v)
-            }}
+            onMouseEnter={() => preview(v)}
             onMouseLeave={() => preview()}
+            onFocus={(e) => {
+              if (e.currentTarget.matches(':focus-visible')) preview(v)
+            }}
+            onBlur={() => preview()}
+            onKeyDown={(e) => {
+              if (e.ctrlKey || e.metaKey || e.altKey) return
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.stopPropagation()
+                return
+              }
+              const destinations: Record<string, number> = {
+                ArrowLeft: Math.max(0, index - 1),
+                ArrowRight: Math.min(versions.length - 1, index + 1),
+                Home: 0,
+                End: versions.length - 1,
+                Escape: Math.max(current, 0),
+              }
+              const i = destinations[e.key]
+              if (i === undefined) return
+              e.preventDefault()
+              e.stopPropagation()
+              const button = rail.current?.children[i] as HTMLButtonElement | undefined
+              button?.focus({ preventScroll: true })
+              reveal(i)
+              preview(e.key === 'Escape' ? undefined : versions[i])
+            }}
             onClick={() => choose(v)}
           >
             {v.label}
@@ -470,21 +721,32 @@ function TakeBar({
   )
 }
 function Result({ data, id }: { data: Info; id: string }) {
-  const { takes, open } = useContext(Studio)
-  const [peek, preview] = useState<ShotVersion>()
+  const { takes, open, edit } = useContext(Studio)
+  const [previewId, setPreviewId] = useState<string>()
   const { run, info, percent, local } = useTask(data.owner)
   const take = takes.get(data.owner!)
   const versions = take?.versions || []
   const shown = take?.current
   const asset = shown?.asset
+  const peek = previewId ? versions.find((v) => v.id === previewId) : undefined
+  const visible = asset || peek?.asset
+  const preview = (v?: ShotVersion) => setPreviewId(v?.id)
+  function choose(v: ShotVersion) {
+    preview()
+    if (!v.current) edit(id, selectVersion(v.id))
+  }
+  const detailsOverlay = <TakeDetails versions={versions} selected={shown} peek={peek} choose={choose} />
   const history = () => open({ type: 'history', id: data.owner })
   const details = () => (local && !info?.running ? open({ type: 'context', id: data.owner }) : history())
   return (
     <>
-      {asset ? (
-        <MediaBody asset={asset} peek={peek} />
+      {visible ? (
+        <MediaBody asset={visible} peek={peek}>
+          {detailsOverlay}
+        </MediaBody>
       ) : (
         <div className="empty-result">
+          {detailsOverlay}
           {info && info.tone !== 'ok' ? (
             <>
               <TaskIcon info={info} />
@@ -517,7 +779,9 @@ function Result({ data, id }: { data: Info; id: string }) {
           )}
         </div>
       )}
-      {!!versions.length && <TakeBar id={id} owner={data.owner!} versions={versions} preview={preview} />}
+      {!!versions.length && (
+        <TakeBar choose={choose} owner={data.owner!} versions={versions} preview={preview} />
+      )}
       <div className="result-footer nodrag">
         {info && info.tone !== 'ok' && asset ? (
           <button className="task-current" onClick={details} title={info.hint}>
@@ -663,6 +927,11 @@ export function StudioNode({ data, id, selected }: NodeProps<Card>) {
         )}
         {data.scene && data.kind === 'text' && (
           <Button title="展开剧本" onClick={() => open({ type: 'script', id })}>
+            <Maximize2 />
+          </Button>
+        )}
+        {data.kind === 'generate' && !data.shot && (
+          <Button title="打开镜头编辑器" onClick={() => open({ type: 'shot', id })}>
             <Maximize2 />
           </Button>
         )}

@@ -1,0 +1,379 @@
+.dialog.panel-shot.shot-editor {
+  width: min(1024px, 96vw);
+  max-height: 94dvh;
+}
+.dialog.shot-editor > header {
+  padding: 12px 15px;
+  gap: 9px;
+  justify-content: flex-start;
+}
+.shot-back,
+.editor-save,
+.shot-pager,
+.shot-pager label,
+.shot-caption,
+.editor-details,
+.editor-status,
+.editor-film-actions,
+.editor-actions,
+.editor-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.shot-back,
+.editor-save {
+  font-size: 12px;
+  color: #b9b7c8;
+  padding: 5px 8px;
+  flex-shrink: 0;
+}
+.shot-back {
+  color: #cdbbff;
+  background: #b193ff15;
+}
+.shot-editor .editor-save svg {
+  color: var(--green);
+}
+.shot-editor .editor-save.warning,
+.shot-editor .editor-save.warning svg {
+  color: #ffbf94;
+}
+.shot-pager {
+  min-width: 0;
+  gap: 5px;
+}
+.shot-pager label {
+  position: relative;
+  min-width: 0;
+  padding: 6px 11px;
+  border-radius: 9px;
+}
+.shot-pager label:hover,
+.shot-pager label:focus-within {
+  background: #ffffff09;
+}
+.shot-pager select {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.shot-pager label small {
+  font-size: 12px;
+  color: #c7b5ff;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.shot-pager label svg {
+  width: 16px;
+  color: #b9b4c7;
+  flex: none;
+}
+.shot-pager strong,
+.editor-details span,
+.shot-compose .model strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.shot-editor .icon {
+  flex: none;
+}
+.editor-tabs {
+  display: none;
+}
+.editor-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.86fr) minmax(0, 1.14fr);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.shot-watch,
+.shot-compose {
+  padding: 20px 23px 16px;
+  min-width: 0;
+}
+.shot-watch {
+  display: flex;
+  flex-direction: column;
+  background: #19191e;
+  border-right: 1px solid #35343e;
+}
+.shot-caption {
+  justify-content: space-between;
+  margin-bottom: 14px;
+  min-height: 32px;
+}
+.shot-caption strong {
+  flex: none;
+  font-size: 14px;
+}
+.shot-caption select {
+  padding: 6px 9px;
+  font-size: 12px;
+  color: #d7c9ff;
+  background: #302a3e;
+  max-width: 70%;
+  width: auto;
+}
+.editor-player {
+  background: #0e0e11;
+  flex: 1;
+  min-height: 255px;
+  display: grid;
+  place-items: center;
+  position: relative;
+  text-align: center;
+  color: #aaa8b7;
+  border-radius: 12px;
+  border: 1px solid #ffffff0d;
+  overflow: hidden;
+}
+.editor-player video,
+.editor-player img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.editor-player div {
+  padding: 24px;
+  font-size: 13px;
+}
+.editor-player svg {
+  width: 36px;
+  height: 36px;
+  color: #bba7ec;
+  stroke-width: 1.4;
+}
+.editor-film-actions {
+  min-height: 44px;
+  font-size: 12px;
+  color: #b0aebd;
+  gap: 4px;
+}
+.editor-film-actions span {
+  margin-right: auto;
+}
+.editor-actions {
+  margin-top: 3px;
+}
+.editor-actions button,
+.editor-tabs button {
+  justify-content: center;
+  flex: auto;
+  white-space: nowrap;
+  background: #28282f;
+  border: 1px solid #393940;
+  color: #dbdae6;
+  height: 36px;
+  gap: 6px;
+  font-size: 13px;
+}
+.editor-actions button svg,
+.editor-save svg,
+.shot-back svg {
+  width: 16px;
+  height: 16px;
+}
+.editor-details {
+  font-size: 13px;
+  font-weight: 500;
+  color: #cfcbdf;
+  justify-content: space-between;
+  min-height: 22px;
+  margin-bottom: 11px;
+}
+.editor-details small {
+  color: #a9a8b5;
+  font-size: 12px;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.shot-compose .gen-body {
+  padding: 0;
+}
+.shot-compose .small-tag {
+  flex: none;
+}
+.shot-compose .ref,
+.shot-compose .plus-ref.icon {
+  height: 78px;
+  width: 65px;
+}
+.shot-compose .refs .plus-ref.empty-ref {
+  width: 100%;
+  color: #cfbfff;
+  gap: 10px;
+  border: 1px dashed #645780;
+  font-size: 13px;
+}
+.shot-compose .empty-ref span {
+  text-align: left;
+}
+.shot-compose .empty-ref small {
+  display: block;
+  font-size: 12px;
+  color: #aaa8b8;
+  font-weight: 400;
+  margin-top: 3px;
+}
+.shot-compose .model {
+  height: 37px;
+}
+.shot-editor .shot-compose .prompt-box {
+  height: clamp(140px, calc(91dvh - 496px), 340px);
+}
+.shot-compose .parameters {
+  margin: 12px 0;
+}
+.shot-compose .section-line {
+  height: 36px;
+}
+.editor-status {
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #bcbac9;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.editor-status span {
+  flex: 1;
+  min-width: min(175px, 100%);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.editor-status svg {
+  color: var(--green);
+  width: 16px;
+  height: 16px;
+}
+.editor-status.problem,
+.editor-status.problem svg {
+  color: #ffca9e;
+}
+.editor-status.modified,
+.editor-status.modified svg {
+  color: #cbbaff;
+}
+.editor-status button {
+  color: #c6b5fc;
+  font-size: 12px;
+  padding: 3px 6px;
+  margin-left: auto;
+  white-space: nowrap;
+  background: #b7a0ff0e;
+}
+@media (max-width: 870px) {
+  .shot-watch,
+  .shot-compose {
+    padding: 14px;
+  }
+  .editor-actions button {
+    font-size: 12px;
+    gap: 4px;
+    padding: 0 5px;
+  }
+  .editor-actions {
+    gap: 5px;
+  }
+}
+@media (max-width: 760px) {
+  .dialog.panel-shot.shot-editor {
+    height: 96dvh;
+    max-height: 96dvh;
+  }
+  .dialog.shot-editor > header {
+    padding: 8px;
+    gap: 1px;
+  }
+  .shot-pager {
+    flex: 1;
+    gap: 0;
+    justify-content: space-between;
+  }
+  .shot-pager label {
+    padding: 4px;
+    gap: 5px;
+    font-size: 14px;
+  }
+  .shot-pager label small {
+    font-size: 11px;
+  }
+  .shot-pager label svg {
+    width: 12px;
+  }
+  .shot-editor header .spacer,
+  .shot-back {
+    display: none;
+  }
+  .editor-tabs {
+    display: flex;
+    margin: 10px 14px 0;
+    gap: 4px;
+    background: #18181c;
+    border-radius: 9px;
+    padding: 3px;
+  }
+  .editor-tabs button {
+    flex: 1;
+    background: none;
+    border: 0;
+    height: 32px;
+    color: #acaabd;
+  }
+  .editor-tabs button[aria-pressed='true'] {
+    color: #ddcfff;
+    background: #413951;
+  }
+  .editor-grid {
+    display: block;
+    flex: 1;
+  }
+  .editor-grid[data-tab='input'] .shot-watch,
+  .editor-grid[data-tab='output'] .shot-compose {
+    display: none;
+  }
+  .shot-watch {
+    min-height: 100%;
+    border: none;
+    background: none;
+  }
+  .shot-compose .ref,
+  .shot-compose .plus-ref.icon {
+    width: 58px;
+    height: 67px;
+  }
+  .shot-editor .shot-compose .prompt-box {
+    height: clamp(132px, calc(96dvh - 483px), 415px);
+  }
+  .shot-compose .parameters label,
+  .shot-compose .parameters button {
+    gap: 3px;
+    padding: 0 3px;
+  }
+  .shot-compose .section-line {
+    height: 33px;
+  }
+  .shot-compose .editor-details {
+    font-size: 12px;
+  }
+}
+@media (max-width: 550px) {
+  .editor-save:not(.warning) {
+    display: none;
+  }
+  .editor-save.warning {
+    font-size: 11px;
+    padding: 2px;
+  }
+  .shot-compose .parameters {
+    gap: 5px;
+  }
+  .shot-compose .generate kbd {
+    display: none;
+  }
+}

@@ -159,7 +159,8 @@ export function nodeRun(runs: Run[], nodeId: string, attempt?: Run) {
 export const getAsset = (assets: Asset[], id?: string) => assets.find((a) => a.id === id)
 export const sizeText = (a: Asset) =>
   a.width ? a.width + ' × ' + a.height : Math.round(a.size / 1024) + ' KB'
-export const timeText = (s = 0) => '0:' + String(Math.round(s)).padStart(2, '0')
+export const timeText = (s = 0) =>
+  Math.floor(Math.round(s) / 60) + ':' + String(Math.round(s) % 60).padStart(2, '0')
 export const shortName = (a: Asset) => (a.generated ? '生成视频 · ' + a.id.slice(0, 5) : a.title)
 export const kindName = {
   image: '图片',

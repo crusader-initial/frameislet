@@ -43,7 +43,7 @@ import {
   type Overlay,
   type Run,
 } from './model'
-import { Button, Generate, Prompt, Studio, Thumb } from './Nodes'
+import { Button, Prompt, Studio, Thumb } from './Nodes'
 import { describeRun, needsReview, isPending, elapsedTime } from '../shared/generation.mjs'
 import { freshSeed } from '../shared/takes.mjs'
 import './takes.css'
@@ -52,7 +52,6 @@ import { RunHelp } from './Generation'
 import { Settings } from './Settings'
 import { Review } from './Review'
 import { Library } from './Workspace'
-import { clock } from './Scenes'
 const titles = {
   frame: '视频取帧',
   variants: '多种子试片',
@@ -63,7 +62,7 @@ const titles = {
   queue: '批量生成',
   timeline: '整集时间线',
   compare: '双版本对比',
-  shot: '分镜编辑',
+  shot: '镜头编辑',
   script: '场次剧本',
   history: '生成记录',
   review: '镜头检查',
@@ -79,6 +78,7 @@ const titles = {
   new: '新建画布',
 }
 type Props = {
+  parent?: Overlay
   panel: Overlay
   health?: Health
   close: () => void
@@ -456,6 +456,7 @@ function Version({
   )
 }
 export function Panel({
+  parent,
   panel,
   health,
   close,
@@ -526,18 +527,6 @@ export function Panel({
           </div>
         </>
       )
-      break
-    case 'shot':
-      if (data?.shot)
-        content = (
-          <>
-            <div className="shot-details">
-              {clock(data.shot.start)} – {clock(data.shot.end)}　·　原稿 {data.shot.sourceModel} /{' '}
-              {data.shot.mode}
-            </div>
-            <Generate id={id} data={data} />
-          </>
-        )
       break
     case 'media':
       content = asset ? (
@@ -884,6 +873,10 @@ export function Panel({
           </p>
           {[
             ['搜索画布', '⌘ / Ctrl K'],
+            ['编辑当前镜头', 'Enter'],
+            ['编辑器中切镜（输入框外）', 'Alt + ← / →'],
+            ['从镜头检查搜索框进入编辑', 'Shift + Enter'],
+            ['返回上一层', 'Esc'],
             ['创建或管理分组', '⌘ / Ctrl G'],
             ['平移画布', '空格 + 拖动 / H'],
             ['缩放', '滚轮 / 双指捏合'],
@@ -911,13 +904,21 @@ export function Panel({
         if (e.target === e.currentTarget) close()
       }}
     >
-      <section role="dialog" aria-label={titles[type]} className={'dialog panel-' + type}>
+      <section role="dialog" aria-modal="true" aria-label={titles[type]} className={'dialog panel-' + type}>
         <header>
           <strong>{type === 'shot' || type === 'script' ? data?.title : titles[type]}</strong>
-          {data?.shot && type !== 'shot' && type !== 'rename' && (
-            <button className="back-shot" onClick={() => open({ type: 'shot', id })}>
-              返回分镜
+          {parent ? (
+            <button className="back-shot" onClick={close}>
+              返回{titles[parent.type]}
             </button>
+          ) : (
+            data?.shot &&
+            type !== 'shot' &&
+            type !== 'rename' && (
+              <button className="back-shot" onClick={() => open({ type: 'shot', id })}>
+                返回分镜
+              </button>
+            )
           )}
           <Button title="关闭" onClick={close}>
             <X />

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { ViewportPortal } from '@xyflow/react'
 import { ListVideo, Cable, Film, PanelsTopLeft } from 'lucide-react'
 import type { Card, Info } from './model'
@@ -45,10 +46,26 @@ export function Chapters({
   toggle: () => void
   all: boolean
 }) {
+  const bar = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const nav = bar.current
+    const button = nav?.querySelector<HTMLElement>('[aria-current]')
+    if (!nav || !button) return
+    if (
+      button.offsetLeft < nav.scrollLeft ||
+      button.offsetLeft + button.offsetWidth > nav.scrollLeft + nav.clientWidth
+    )
+      nav.scrollLeft = button.offsetLeft - (nav.clientWidth - button.offsetWidth) / 2
+  }, [current])
   if (!scenes.length) return null
   return (
-    <nav className="chapters floating" aria-label="场次导航">
-      <button className={!current ? 'active' : ''} onClick={() => visit('')} title="查看整集">
+    <nav ref={bar} className="chapters floating" aria-label="场次导航">
+      <button
+        aria-current={!current ? 'location' : undefined}
+        className={!current ? 'active' : ''}
+        onClick={() => visit('')}
+        title="查看整集"
+      >
         <PanelsTopLeft />
         全集 {clock(scenes.reduce((a, g) => a + g.duration, 0))}
       </button>
@@ -56,6 +73,7 @@ export function Chapters({
       {scenes.map((g) => (
         <button
           key={g.id}
+          aria-current={current === g.id ? 'location' : undefined}
           className={g.id === current ? 'active' : ''}
           onClick={() => visit(g.id)}
           title={g.name + ' · ' + g.duration + ' 秒'}
