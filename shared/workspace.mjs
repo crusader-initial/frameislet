@@ -22,6 +22,8 @@ export function snapshot(graph, chosen, runs, name) {
       // A reusable shot has no episode position or remote run handle.
       delete data.runId
       delete data.keepUntilNext
+      delete data.finalized
+      delete data.takeNotes
       delete data.scene
       return { id, position: { ...position }, data }
     })
@@ -86,7 +88,7 @@ export function prepareResults(graph, ids, runs = []) {
     if (!targets.has(shot.id) || shot.data.kind !== 'generate') continue
     const index = nodes.findIndex((n) => n.data.owner === shot.id)
     if (index !== -1) {
-      if (nodes[index].data.runId) {
+      if (nodes[index].data.runId && !nodes[index].data.finalized) {
         const data = { ...nodes[index].data }
         const latest = runs.find((r) => r.nodeId === shot.id && r.status === 'completed' && r.assetId)
         // A pending, rejected or failed attempt must not change the visible take.

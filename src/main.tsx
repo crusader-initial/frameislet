@@ -1,3 +1,4 @@
+import { t, statusLabel } from './language'
 import {
   Activity as ToolView,
   lazy,
@@ -52,6 +53,7 @@ import {
   FileArchive,
   FilePlus2,
   FolderOpen,
+  FolderHeart,
   Hand,
   History,
   Images,
@@ -75,6 +77,7 @@ import {
   ImagePlus,
 } from 'lucide-react'
 import { assemble, canLink, check, edge, generator, node, output, template, uid } from '../shared/graph.mjs'
+import { Welcome } from './Guide'
 import cases from '../shared/cases.json'
 import { downloadOwner, inspectTakes, inputChanges } from '../shared/takes.mjs'
 import {
@@ -106,7 +109,7 @@ import {
   type Overlay,
   type Run,
 } from './model'
-import { Studio, StudioNode, Button } from './Nodes'
+import { Studio, Button } from './Nodes'
 import { GenerationNotice } from './Generation'
 import { isPending, needsReview, describeRun, unreadTask } from '../shared/generation.mjs'
 import { useGraph } from './useGraph'
@@ -121,7 +124,13 @@ import './workspace.css'
 import { timeline } from '../shared/timeline.mjs'
 import { activeShot, focusGroup, openTool } from '../shared/experience.mjs'
 import './experience.css'
+import './language.css'
+import { LockKeyhole, LockKeyholeOpen } from 'lucide-react'
+import { BoardContext, BoardCard, BoardGuides, BoardViews, useBoardTools } from './BoardTools'
 
+import { attachEntry } from '../shared/catalog.mjs'
+import type { CatalogEntry } from './model'
+const Catalog = lazy(() => import('./Catalog'))
 const ShotEditor = lazy(() => import('./ShotEditor'))
 
 const StudioTools = lazy(() => import('./StudioTools'))
@@ -129,7 +138,7 @@ const Panel = lazy(() => import('./Panels').then((m) => ({ default: m.Panel })))
 const Timeline = lazy(() => import('./Timeline').then((m) => ({ default: m.Timeline })))
 const Compare = lazy(() => import('./Compare').then((m) => ({ default: m.Compare })))
 const Queue = lazy(() => import('./Queue').then((m) => ({ default: m.Queue })))
-const nodeTypes = { studio: StudioNode }
+const nodeTypes = { studio: BoardCard }
 const savedKey = 'h3-current'
 const viewKey = (id: string) => 'h3-view-' + id
 function fitOptions(): FitViewOptions<Card> {
@@ -169,6 +178,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     init.graph,
     notify,
   )
+  const [catalog, setCatalog] = useState(init.catalog || [])
   const [activity, setActivity] = useState<Activity>(init)
   const { assets, runs, busy, queue } = activity
   const takes = useMemo(() => inspectTakes(graph, assets, runs), [graph, assets, runs])
@@ -250,6 +260,11 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   const chosenShot = shots[shotIndex]
   const [allWires, setAllWires] = useState(false)
   const activeScene = useRef(current)
+  const board = useBoardTools(graph, zoom, pick, notify, current, (id) => {
+    activeScene.current = id
+    setCurrent(id)
+    sessionStorage.setItem('scene-' + graph.id, id)
+  })
   function visit(id: string, duration = 280) {
     const groups = collectScenes(live.current.nodes)
     if (!groups.length) {
@@ -297,7 +312,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     apply(
       {
         ...g,
-        nodes: g.nodes.map((n) => ({ ...n, selected: n.data.scene?.id === id })),
+        nodes: g.nodes.map((n) => ({ ...n, selected: n.data.scene?.id === id && !board.hidden.has(n.id) })),
         edges: g.edges.map(unselect),
       },
       'ui',
@@ -311,7 +326,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       visit(activeScene.current, 0)
     }
   }, [measured])
-  const fit = (duration = 260) => flow.fitView({ ...fitOptions(), duration })
+  const fit = (duration = 260) => flow.fitView({ ...fitOptions(), duration, includeHiddenNodes: true })
   useEffect(() => {
     let delay = 0
     const resize = () => {
@@ -328,6 +343,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   }, [])
   const center = () => flow.screenToFlowPosition(point(innerWidth / 2 + 18, innerHeight / 2 + 18))
   function locate(id: string, duration = 300) {
+    if (duration > 0) board.reveal(id)
     const n = live.current.nodes.find((n) => n.id === id)
     if (n)
       void flow.setCenter(
@@ -499,6 +515,26 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     await load(g.id)
   }
   function newProject(key?: string, name?: string) {
+    if (key === 'walkthrough') {
+      const demo = template(
+        cases.find((c) => c.key === 'pair'),
+        uid(),
+        name || '纸船 · 双镜练习',
+      )
+      const first = demo.nodes.find((n) => n.data.kind === 'generate')!
+      const output = demo.nodes.find((n) => n.data.kind === 'result')!
+      first.data.title = 'K01 · 出发'
+      output.data.assetId = 'motion'
+      const [second, final] = generator(uid(), uid(), 424, 622, '图1 纸船离开桥下，跟随船头拉远。')
+      second.data.title = 'K02 · 远去'
+      final.data.assetId = 'motion'
+      first.data.cuts = [{ assetId: 'motion', start: 0, end: 2.5 }]
+      second.data.cuts = [{ assetId: 'motion', start: 2.5, end: 5 }]
+      demo.nodes.push(second, final)
+      demo.edges.push(edge(demo.nodes[0].id, second.id), edge(second.id, final.id))
+      runAsync(() => create(demo))
+      return
+    }
     runAsync(() =>
       create(
         template(
@@ -807,6 +843,40 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     apply({ ...g, nodes: [...g.nodes, ...nodes.map(unselect)], edges: [...g.edges, ...edges] })
     notify('已将 ' + nodes.length + ' 份参考素材连接到「' + gen.data.title + '」', changeNumber.current)
   }
+  function insertEntry(entry: CatalogEntry, selected: string[], target: string) {
+    const g = live.current
+    const c = center()
+    if (!target) {
+      const media = entry.items.filter((i) => selected.includes(i.id)).map((i) => getAsset(assets, i.id))
+      if (media.some((a) => !a)) throw Error('请检查资产文件')
+      placeMedia(media as Asset[])
+    } else {
+      const shot = g.nodes.find((n) => n.id === target)
+      const { next, added } = attachEntry(
+        g,
+        target,
+        entry,
+        selected,
+        assets,
+        runs,
+        (a, label, extra) => {
+          const pos = referencePosition(shot, extra, c)
+          const scene = shot?.data.scene
+          return node(uid(), pos.x, pos.y, {
+            title: label,
+            assetId: a.id,
+            kind: a.kind,
+            scene: scene ? { ...scene, ...pos } : undefined,
+          })
+        },
+        panel?.mention,
+      )
+      if (next.nodes.find((n) => n.id === target)?.data.prompt !== shot?.data.prompt || added)
+        applyEdit(next, '已引用「' + entry.name + '」 · 新增 ' + added + ' 份参考，编号已写入提示词')
+      else notify('这组参考已连接，保留原有编号')
+    }
+    back()
+  }
   function addReference(asset: Asset, target?: string, extracted?: Info['extracted'], title?: string) {
     const g = live.current
     const gen = g.nodes.find((n) => n.id === target && n.data.kind === 'generate')
@@ -833,6 +903,8 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   }
   function adopt(id: string, run: Run) {
     const g = live.current
+    if (g.nodes.some((n) => n.data.owner === id && n.data.finalized && n.data.runId !== run.id))
+      throw Error('该镜已定稿，先在镜头编辑器解除定稿再采用其他试片')
     if (!g.nodes.some((n) => n.data.owner === id) || run.nodeId !== id || run.status !== 'completed')
       throw Error('成片已变化，请先刷新')
     apply({
@@ -887,6 +959,10 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     }
     if (errors.length) notify(errors.join(' / '))
   }
+  function applyEdit(next: Graph, msg: string) {
+    apply(next)
+    notify(msg, changeNumber.current)
+  }
   function updateRefs(next: Graph, msg: string) {
     const result = changeReferences(live.current, next)
     apply(result.graph)
@@ -915,6 +991,8 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   function remove(ids = selected(live.current), wires = true) {
     const g = live.current
     const deleted = withPairs(g, ids)
+    if ([...deleted].some((id) => board.hidden.has(id)))
+      return notify(t('部分关联节点已折叠，请先展开再移除', 'Expand linked cards before deleting them.'))
     const edges = g.edges.filter(
       (e) =>
         !deleted.has(e.source) &&
@@ -952,13 +1030,15 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       apply({
         ...g,
         nodes: g.nodes.map((n) =>
-          n.data.scene ? { ...n, position: { x: n.data.scene.x, y: n.data.scene.y } } : n,
+          n.data.scene && !board.fixed(n.id)
+            ? { ...n, position: { x: n.data.scene.x, y: n.data.scene.y } }
+            : n,
         ),
       })
       setTimeout(() => visit(current), 80)
       return
     }
-    apply(arrange(live.current))
+    apply(board.keepPositions(arrange(live.current)))
     setTimeout(() => void fit(), 80)
   }
   useEffect(() => {
@@ -1005,7 +1085,10 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           clipboard.current = { g: graph, ids, offset: 0 }
           notify('已复制 ' + ids.length + ' 个节点')
         } else if (k === 'a')
-          apply({ ...graph, nodes: graph.nodes.map((n) => ({ ...n, selected: true })) }, 'ui')
+          apply(
+            { ...graph, nodes: graph.nodes.map((n) => ({ ...n, selected: !board.hidden.has(n.id) })) },
+            'ui',
+          )
         else if (k === 'enter') {
           const n = graph.nodes.find((n) => n.selected && n.data.kind === 'generate')
           if (n) void generate(n.id)
@@ -1019,6 +1102,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           !(e.target instanceof Element && e.target.closest('button,video,a,[contenteditable]'))
         )
           open({ type: 'shot', id: chosenShot.id })
+        else if (k === 'l' && ids.length && !e.repeat) board.toggleLock(ids)
         else if (k === 'v') setHand(false)
         else if (k === 'h') setHand(true)
         else if (k === 'f') void fit()
@@ -1092,7 +1176,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     )
     const projects = m.type === 'project'
     const width = projects ? 268 : 215
-    const height = { project: 538, tools: 358, export: 201, add: 290, node: 480, edge: 70 }[m.type]
+    const height = { project: 576, tools: 358, export: 201, add: 290, node: 540, edge: 70 }[m.type]
     return (
       <div
         className="menu-mask"
@@ -1110,15 +1194,16 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         >
           {projects && (
             <>
-              {item(<SnapshotIcon />, '整集快照', () => open({ type: 'snapshots' }))}
-              {item(<HardDrive />, '素材空间', () => open({ type: 'storage' }))}
+              {item(<SnapshotIcon />, t('整集快照', 'Snapshots'), () => open({ type: 'snapshots' }))}
+              {item(<FolderHeart />, t('项目资产', 'Project assets'), () => open({ type: 'catalog' }))}
+              {item(<HardDrive />, t('素材空间', 'Media storage'), () => open({ type: 'storage' }))}
               <hr />
-              {item(<FilePlus2 />, '新建画布', () => open({ type: 'new' }))}
-              {item(<Pencil />, '重命名画布', () => open({ type: 'rename' }))}
-              {item(<LayoutGrid />, '从模板新建', () => open({ type: 'templates' }))}
-              {item(<FolderOpen />, '导入工程包', () => projectFile.current?.click())}
+              {item(<FilePlus2 />, t('新建画布', 'New canvas'), () => open({ type: 'new' }))}
+              {item(<Pencil />, t('重命名画布', 'Rename canvas'), () => open({ type: 'rename' }))}
+              {item(<LayoutGrid />, t('从模板新建', 'From template'), () => open({ type: 'templates' }))}
+              {item(<FolderOpen />, t('导入工程包', 'Import project'), () => projectFile.current?.click())}
               <hr />
-              <div className="menu-caption">本机画布</div>
+              <div className="menu-caption">{t('本机画布', 'Local canvases')}</div>
               <div className="project-list">
                 {init.projects.map((p) => (
                   <button
@@ -1138,33 +1223,44 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           )}
           {m.type === 'add' && (
             <>
-              {item(<Upload />, '上传素材', () => chooseFiles(undefined, m.point))}
-              {item(<Type />, '文本节点', () => addText(m.point), 'T')}
-              {item(<Clapperboard />, '视频生成', () => addGen(m.point), 'G')}
+              {item(<Upload />, t('上传素材', 'Upload media'), () => chooseFiles(undefined, m.point))}
+              {item(<Type />, t('文本节点', 'Text'), () => addText(m.point), 'T')}
+              {item(<Clapperboard />, t('视频生成', 'Video generator'), () => addGen(m.point), 'G')}
               <hr />
-              {item(<Images />, '素材库', () => open({ type: 'assets', point: m.point }))}
-              {item(<LayoutGrid />, '模板库', () => open({ type: 'templates' }))}
-              {item(<Workflow />, '整理布局', arrangeAll)}
+              {item(<Images />, t('素材库', 'Media library'), () => open({ type: 'assets', point: m.point }))}
+              {item(<LayoutGrid />, t('模板库', 'Templates'), () => open({ type: 'templates' }))}
+              {item(<Workflow />, t('整理布局', 'Auto layout'), arrangeAll)}
             </>
           )}
           {m.type === 'tools' && (
             <>
-              {item(<SnapshotIcon />, '整集快照', () => open({ type: 'snapshots' }))}
-              {item(<Dices />, '多种子试片', () => open({ type: 'variants', id: downloadOwner(graph) }))}
-              {item(<HardDrive />, '素材空间', () => open({ type: 'storage' }))}
-              {item(<ListChecks />, '镜头检查', () => open({ type: 'review' }))}
-              {item(<ListVideo />, '批量生成', () => open({ type: 'queue' }))}
-              {item(<GalleryHorizontalEnd />, '整集时间线', () => open({ type: 'timeline' }))}
-              {item(<Columns2 />, '双版本对比', () => open({ type: 'compare' }))}
-              {item(<History />, '生成记录', () => open({ type: 'history' }))}
+              {item(<SnapshotIcon />, t('整集快照', 'Snapshots'), () => open({ type: 'snapshots' }))}
+              {item(<Dices />, t('多种子试片', 'Seed trials'), () =>
+                open({ type: 'variants', id: downloadOwner(graph) }),
+              )}
+              {item(<HardDrive />, t('素材空间', 'Media storage'), () => open({ type: 'storage' }))}
+              {item(<ListChecks />, t('镜头检查', 'Review'), () => open({ type: 'review' }))}
+              {item(<ListVideo />, t('批量生成', 'Batch'), () => open({ type: 'queue' }))}
+              {item(<GalleryHorizontalEnd />, t('整集时间线', 'Episode timeline'), () =>
+                open({ type: 'timeline' }),
+              )}
+              {item(<Columns2 />, t('双版本对比', 'Compare takes'), () => open({ type: 'compare' }))}
+              {item(<History />, t('生成记录', 'History'), () => open({ type: 'history' }))}
             </>
           )}
           {m.type === 'export' && (
             <>
-              {item(<GalleryHorizontalEnd />, '时间线与粗剪导出', () => open({ type: 'timeline' }))}
-              {item(<FileArchive />, '导出工程包', () => void archive(), '含历史版本')}
-              {item(<FolderOpen />, '导入工程包', () => projectFile.current?.click())}
-              {item(<Video />, '下载单镜成片', () => {
+              {item(<GalleryHorizontalEnd />, t('时间线与粗剪导出', 'Export rough cut'), () =>
+                open({ type: 'timeline' }),
+              )}
+              {item(
+                <FileArchive />,
+                t('导出工程包', 'Export project'),
+                () => void archive(),
+                t('含历史版本', 'All takes'),
+              )}
+              {item(<FolderOpen />, t('导入工程包', 'Import project'), () => projectFile.current?.click())}
+              {item(<Video />, t('下载单镜成片', 'Download shot'), () => {
                 const id = downloadOwner(graph)
                 const take = id && takes.get(id)?.current
                 const shot = id && graph.nodes.find((n) => n.id === id)
@@ -1176,39 +1272,58 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           {n && (
             <>
               {['result', 'generate'].includes(n.data.kind) &&
-                item(<Dices />, '多种子试片', () => open({ type: 'variants', id: n.data.owner || n.id }))}
+                item(<Dices />, t('多种子试片', 'Seed trials'), () =>
+                  open({ type: 'variants', id: n.data.owner || n.id }),
+                )}
               {media?.kind === 'video' &&
-                item(<Camera />, '视频取帧', () =>
+                item(<Camera />, t('视频取帧', 'Extract frame'), () =>
                   open({ type: 'frame', id: media.id, owner: n.data.owner }),
                 )}
-              {item(<Pencil />, '重命名', () => open({ type: 'rename', id: n.id }))}
+              {board.locked.has(n.id)
+                ? item(
+                    <LockKeyholeOpen />,
+                    t('解锁位置', 'Unlock position'),
+                    () => board.toggleLock([n.id]),
+                    'L',
+                  )
+                : item(<LockKeyhole />, t('锁定位置', 'Lock position'), () => board.toggleLock([n.id]), 'L')}
+              {item(<Pencil />, t('重命名', 'Rename'), () => open({ type: 'rename', id: n.id }))}
               {n.data.frame &&
-                item(<Group />, '管理分组', () =>
+                item(<Group />, t('管理分组', 'Manage group'), () =>
                   group(graph.nodes.filter((x) => x.data.frame?.id === n.data.frame!.id).map((x) => x.id)),
                 )}
-              {item(<BookmarkPlus />, '保存为模板', () =>
+              {item(<BookmarkPlus />, t('保存为模板', 'Save as template'), () =>
                 saveTemplate(n.selected ? selected(graph) : [n.id]),
               )}
-              {item(<Copy />, '创建副本', () => duplicate([n.id]), '⌘ D')}
+              {item(<Copy />, t('创建副本', 'Duplicate'), () => duplicate([n.id]), '⌘ D')}
               {n.data.assetId &&
                 n.data.kind !== 'result' &&
-                item(<ImagePlus />, '替换素材', () => open({ type: 'assets', id: n.id }))}
-              {media && item(<Maximize />, '预览素材', () => open({ type: 'media', id: media.id }))}
-              {media && item(<Download />, '下载素材', () => download(media.url, media.name))}
+                item(<ImagePlus />, t('替换素材', 'Replace media'), () => open({ type: 'assets', id: n.id }))}
+              {media &&
+                item(<Maximize />, t('预览素材', 'Preview media'), () =>
+                  open({ type: 'media', id: media.id }),
+                )}
+              {media &&
+                item(<Download />, t('下载素材', 'Download media'), () => download(media.url, media.name))}
               {n.data.kind !== 'generate'
-                ? item(<Clapperboard />, '接入新镜头', () => linkToNew(n.id))
-                : item(<Settings2 />, '生成参数', () => open({ type: 'params', id: n.id }))}
+                ? item(<Clapperboard />, t('接入新镜头', 'Connect new shot'), () => linkToNew(n.id))
+                : item(<Settings2 />, t('生成参数', 'Render settings'), () =>
+                    open({ type: 'params', id: n.id }),
+                  )}
               <hr />
               {item(
                 <Trash2 />,
-                ['result', 'generate'].includes(n.data.kind) ? '移除生成与结果' : '移除节点',
+                ['result', 'generate'].includes(n.data.kind)
+                  ? t('移除生成与结果', 'Remove shot & output')
+                  : t('移除节点', 'Remove node'),
                 () => remove([n.id], false),
                 '⌫',
                 true,
               )}
             </>
           )}
-          {wire && item(<Link2Off />, '断开连接', () => disconnect(wire.source, wire.target))}
+          {wire &&
+            item(<Link2Off />, t('断开连接', 'Disconnect'), () => disconnect(wire.source, wire.target))}
         </div>
       </div>
     )
@@ -1238,6 +1353,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     <Studio.Provider
       value={{
         ...activity,
+        catalog,
         takes,
         flush,
         model: health?.model || 'MiniMax-H3',
@@ -1245,7 +1361,12 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         attempt,
         offline,
         graph,
-        edit,
+        edit: (id, patch, typing) => {
+          const prev = live.current.nodes.find((n) => n.id === id)?.data
+          if (prev?.finalized && 'runId' in patch && prev.runId !== patch.runId && !('finalized' in patch))
+            return notify('此镜已定稿，请在镜头编辑器中更换或解除定稿')
+          edit(id, patch, typing)
+        },
         open,
         options,
         generate,
@@ -1287,82 +1408,86 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         <header className="topbar" inert={!!panel || !!action}>
           <div className="brand" title="FrameIslet · 帧屿">
             <img src="/mark.svg" alt="" />
-            帧屿
+            {t('帧屿', 'FrameIslet')}
           </div>
           <span className="divider" />
           <button
             className="project"
             onClick={(e) => popup('project', e)}
-            title={graph.name + ' · 切换或管理画布'}
+            title={graph.name + t(' · 切换或管理画布', ' · Switch or manage canvases')}
           >
             <strong>{graph.name}</strong>
             <ChevronDown size={16} />
           </button>
           <button
             className={'saved ' + (saved === '保存失败' ? 'warning' : '')}
-            title="保存到本机"
+            title={t('保存到本机', 'Save locally')}
             onClick={() => runAsync(flush)}
           >
             <CloudCheck size={16} />
-            {saved}
+            {statusLabel(saved)}
           </button>
           <div className="spacer" />
           <button
             className="search-toggle"
             aria-pressed={navigation}
-            title="搜索画布 ⌘ K / Ctrl K"
-            aria-label="搜索画布"
+            title={t('搜索画布 ⌘ K / Ctrl K', 'Search canvas ⌘ K / Ctrl K')}
+            aria-label={t('搜索画布', 'Search canvas')}
             onClick={() => navigate(!navigation)}
           >
             <Search />
             <kbd>{/Mac/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd>
           </button>
-          <button className="connection" onClick={() => open({ type: 'settings' })} title="模型连接">
+          <button
+            className="connection"
+            onClick={() => open({ type: 'settings' })}
+            title={t('模型连接', 'Model connection')}
+          >
             <i className={'dot ' + (health?.ok ? '' : 'off')} />
-            <span>{health && !health.ok ? '未连接' : health?.model || 'MiniMax-H3'}</span>
+            <span>{health && !health.ok ? t('未连接', 'Offline') : health?.model || 'MiniMax-H3'}</span>
             <ChevronDown size={14} />
           </button>
           <span className="divider" />
           <button
             className="review-toggle"
             onClick={() => open({ type: 'review' })}
-            title="镜头检查"
-            aria-label="镜头检查"
+            title={t('镜头检查', 'Review')}
+            aria-label={t('镜头检查', 'Review')}
           >
             <ListChecks />
-            <span>镜头检查</span>
+            <span>{t('镜头检查', 'Review')}</span>
           </button>
           <button
             className="queue-toggle"
-            title="批量生成"
-            aria-label="批量生成"
+            title={t('批量生成', 'Batch')}
+            aria-label={t('批量生成', 'Batch')}
             onClick={() => open({ type: 'queue' })}
           >
             <ListVideo />
-            <span>批量生成</span>
+            <span>{t('批量生成', 'Batch')}</span>
             {queueDot}
           </button>
           <button
             className="timeline-toggle"
-            title="整集时间线"
-            aria-label="整集时间线"
+            title={t('整集时间线', 'Episode timeline')}
+            aria-label={t('整集时间线', 'Episode timeline')}
             onClick={() => open({ type: 'timeline' })}
           >
             <GalleryHorizontalEnd />
-            <span>时间线</span>
+            <span>{t('时间线', 'Timeline')}</span>
           </button>
           <button
             className="compare-toggle"
-            title="双版本对比"
-            aria-label="双版本对比"
+            title={t('双版本对比', 'Compare takes')}
+            aria-label={t('双版本对比', 'Compare takes')}
             onClick={() => open({ type: 'compare' })}
           >
             <Columns2 />
           </button>
           <button
             className="more-tools"
-            title="制作工具"
-            aria-label="制作工具"
+            title={t('制作工具', 'More tools')}
+            aria-label={t('制作工具', 'More tools')}
             onClick={(e) => popup('tools', e)}
           >
             <Ellipsis />
@@ -1371,296 +1496,340 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           <button
             className="history"
             onClick={() => open({ type: 'history' })}
-            title="生成记录"
-            aria-label="生成记录"
+            title={t('生成记录', 'History')}
+            aria-label={t('生成记录', 'History')}
           >
             <History size={17} />
             <span>
               {noticeInfo && (noticeInfo.running || noticeInfo.tone === 'warn' || noticeInfo.tone === 'bad')
-                ? noticeInfo.label
-                : '生成记录'}
+                ? statusLabel(noticeInfo.label)
+                : t('生成记录', 'History')}
             </span>
             {(busy || noticeInfo) && <i className="dot" data-tone={noticeInfo?.tone || 'live'} />}
           </button>
-          <button className="export" onClick={(e) => popup('export', e)} title="导出">
+          <button className="export" onClick={(e) => popup('export', e)} title={t('导出', 'Export')}>
             <ArrowDownToLine size={16} />
-            <span>导出</span>
+            <span>{t('导出', 'Export')}</span>
             <ChevronDown size={14} />
           </button>
         </header>
-        <main inert={!!panel || !!action} className={hand ? 'hand-mode' : ''}>
-          <Chapters
-            scenes={scenes}
-            current={current}
-            visit={(id) => {
-              pick([])
-              visit(id)
-            }}
-            all={allWires}
-            toggle={() => setAllWires(!allWires)}
-          />
-          <ReactFlow<Card>
-            nodes={graph.nodes}
-            edges={edges}
-            nodeTypes={nodeTypes}
-            colorMode="dark"
-            proOptions={{ hideAttribution: true }}
-            defaultViewport={view}
-            onInit={(rf) => showZoom(Math.round(rf.getZoom() * 100))}
-            onMove={(_, v) => showZoom(Math.round(v.zoom * 100))}
-            onMoveEnd={(_, v) =>
-              localStorage.setItem(
-                viewKey(graph.id),
-                JSON.stringify({ width: innerWidth, height: innerHeight, view: v }),
-              )
-            }
-            minZoom={scenes.length ? 0.035 : 0.12}
-            maxZoom={2.5}
-            deleteKeyCode={null}
-            selectionKeyCode="Shift"
-            multiSelectionKeyCode={['Meta', 'Shift', 'Control']}
-            selectionOnDrag={!hand}
-            panOnDrag={hand ? true : [1, 2]}
-            selectionMode={SelectionMode.Partial}
-            panActivationKeyCode="Space"
-            nodesDraggable={!hand}
-            zoomOnDoubleClick={false}
-            elevateNodesOnSelect
-            onNodeDragStart={() => {
-              gesture.current = uid()
-            }}
-            onNodesChange={(changes) => {
-              const g = live.current
-              const moving = changes.some((c) => c.type === 'position' && c.position)
-              apply(
-                { ...g, nodes: applyNodeChanges(changes, g.nodes) },
-                moving ? 'edit' : 'ui',
-                gesture.current || 'movement',
-              )
-            }}
-            onEdgesChange={(changes) => {
-              const g = live.current
-              apply({ ...g, edges: applyEdgeChanges(changes, g.edges) }, 'ui')
-            }}
-            isValidConnection={(c) => canLink(live.current, c.source, c.target)}
-            onConnect={(c) => {
-              const g = live.current
-              if (canLink(g, c.source, c.target))
-                apply({ ...g, edges: [...g.edges, edge(c.source, c.target)] })
-            }}
-            onConnectEnd={(e, state) => {
-              if (
-                !state.isValid &&
-                state.fromHandle?.type === 'source' &&
-                !state.toNode &&
-                (e.target as Element)?.classList?.contains('react-flow__pane')
-              ) {
-                const p = 'changedTouches' in e ? e.changedTouches[0] : e
-                addGen(flow.screenToFlowPosition({ x: p.clientX, y: p.clientY }), [state.fromNode!.id])
+        <BoardContext.Provider value={board}>
+          <main inert={!!panel || !!action} className={hand ? 'hand-mode' : ''}>
+            {init.projects.length === 1 &&
+              init.graph.revision === 1 &&
+              init.graph.name === cases.find((c) => c.key === 'pair')?.title &&
+              !navigation &&
+              !panel &&
+              !notice &&
+              !menu && <Welcome />}
+            <Chapters
+              scenes={scenes}
+              current={current}
+              visit={(id) => {
+                pick([])
+                board.expandScene(id)
+                visit(id)
+              }}
+              all={allWires}
+              toggle={() => setAllWires(!allWires)}
+            />
+            <ReactFlow<Card>
+              nodes={board.nodes}
+              edges={board.visibleEdges(edges)}
+              nodeTypes={nodeTypes}
+              colorMode="dark"
+              proOptions={{ hideAttribution: true }}
+              defaultViewport={view}
+              onInit={(rf) => showZoom(Math.round(rf.getZoom() * 100))}
+              onMove={(_, v) => showZoom(Math.round(v.zoom * 100))}
+              onMoveEnd={(_, v) =>
+                localStorage.setItem(
+                  viewKey(graph.id),
+                  JSON.stringify({ width: innerWidth, height: innerHeight, view: v }),
+                )
               }
-            }}
-            onNodeContextMenu={(e, n) => options(e, n.id)}
-            onPaneContextMenu={(e) => {
-              e.preventDefault()
-              pop({
-                type: 'add',
-                x: e.clientX,
-                y: e.clientY,
-                point: flow.screenToFlowPosition(point(e.clientX, e.clientY)),
-              })
-            }}
-            onEdgeDoubleClick={(_, e) => disconnect(e.source, e.target)}
-            onEdgeContextMenu={(e, edge) => {
-              e.preventDefault()
-              if (edge.selectable !== false) pop({ type: 'edge', x: e.clientX, y: e.clientY, id: edge.id })
-            }}
-            onDoubleClick={(e) => {
-              if ((e.target as Element).classList.contains('react-flow__pane'))
+              minZoom={scenes.length ? 0.035 : 0.12}
+              maxZoom={2.5}
+              deleteKeyCode={null}
+              selectionKeyCode="Shift"
+              multiSelectionKeyCode={['Meta', 'Shift', 'Control']}
+              selectionOnDrag={!hand}
+              panOnDrag={hand ? true : [1, 2]}
+              selectionMode={SelectionMode.Partial}
+              panActivationKeyCode="Space"
+              nodesDraggable={!hand}
+              zoomOnDoubleClick={false}
+              elevateNodesOnSelect
+              onNodeDragStart={() => {
+                gesture.current = uid()
+              }}
+              onNodeDragStop={board.clearGuides}
+              onSelectionDragStart={() => {
+                gesture.current = uid()
+              }}
+              onSelectionDragStop={board.clearGuides}
+              onNodesChange={(raw) => {
+                const changes = board.mapChanges(raw)
+                if (!changes.length) return
+                const g = live.current
+                const moving = changes.some((c) => c.type === 'position' && c.position)
+                apply(
+                  { ...g, nodes: applyNodeChanges(changes, g.nodes) },
+                  moving ? 'edit' : 'ui',
+                  gesture.current || 'movement',
+                )
+              }}
+              onEdgesChange={(changes) => {
+                const g = live.current
+                apply({ ...g, edges: applyEdgeChanges(changes, g.edges) }, 'ui')
+              }}
+              isValidConnection={(c) => canLink(live.current, c.source, c.target)}
+              onConnect={(c) => {
+                const g = live.current
+                if (canLink(g, c.source, c.target))
+                  apply({ ...g, edges: [...g.edges, edge(c.source, c.target)] })
+              }}
+              onConnectEnd={(e, state) => {
+                if (
+                  !state.isValid &&
+                  state.fromHandle?.type === 'source' &&
+                  !state.toNode &&
+                  (e.target as Element)?.classList?.contains('react-flow__pane')
+                ) {
+                  const p = 'changedTouches' in e ? e.changedTouches[0] : e
+                  addGen(flow.screenToFlowPosition({ x: p.clientX, y: p.clientY }), [state.fromNode!.id])
+                }
+              }}
+              onNodeContextMenu={(e, n) => options(e, n.id)}
+              onPaneContextMenu={(e) => {
+                e.preventDefault()
                 pop({
                   type: 'add',
                   x: e.clientX,
                   y: e.clientY,
                   point: flow.screenToFlowPosition(point(e.clientX, e.clientY)),
                 })
-            }}
-            defaultEdgeOptions={{ type: 'default', interactionWidth: 22 }}
-            connectionLineStyle={{ stroke: '#b499ff', strokeWidth: 2 }}
-          >
-            {!!scenes.length && (
-              <SceneFrames scenes={scenes} select={selectScene} edit={(id) => open({ type: 'shot', id })} />
-            )}
-            <Frames
-              nodes={graph.nodes}
-              pick={pick}
-              manage={(ids, frame) => setAction({ type: 'group', ids, frame })}
-            />
-            <Background gap={24} size={1.05} color="#333339" />
-            {map && (
-              <MiniMap
-                nodeColor="#8d80c1"
-                maskColor="#0008"
-                pannable
-                zoomable
-                style={{ bottom: 55, background: '#232329', height: 112, width: 172 }}
+              }}
+              onEdgeDoubleClick={(_, e) => disconnect(e.source, e.target)}
+              onEdgeContextMenu={(e, edge) => {
+                e.preventDefault()
+                if (edge.selectable !== false) pop({ type: 'edge', x: e.clientX, y: e.clientY, id: edge.id })
+              }}
+              onDoubleClick={(e) => {
+                if ((e.target as Element).classList.contains('react-flow__pane'))
+                  pop({
+                    type: 'add',
+                    x: e.clientX,
+                    y: e.clientY,
+                    point: flow.screenToFlowPosition(point(e.clientX, e.clientY)),
+                  })
+              }}
+              defaultEdgeOptions={{ type: 'default', interactionWidth: 22 }}
+              connectionLineStyle={{ stroke: '#b499ff', strokeWidth: 2 }}
+            >
+              {!!scenes.length && (
+                <SceneFrames scenes={scenes} select={selectScene} edit={(id) => open({ type: 'shot', id })} />
+              )}
+              <Frames
+                nodes={graph.nodes}
+                pick={pick}
+                manage={(ids, frame) => setAction({ type: 'group', ids, frame })}
               />
+              <BoardGuides />
+              <Background gap={24} size={1.05} color="#333339" />
+              {map && (
+                <MiniMap
+                  nodeColor="#8d80c1"
+                  maskColor="#0008"
+                  pannable
+                  zoomable
+                  style={{ bottom: 55, background: '#232329', height: 112, width: 172 }}
+                />
+              )}
+            </ReactFlow>
+            {navigation ? (
+              <Navigator graph={graph} close={() => navigate(false)} focus={focusNode} />
+            ) : (
+              !panel &&
+              !action &&
+              !menu && (
+                <SelectionBar
+                  graph={graph}
+                  apply={apply}
+                  duplicate={duplicate}
+                  remove={remove}
+                  group={() => group()}
+                  save={() => saveTemplate()}
+                />
+              )
             )}
-          </ReactFlow>
-          {navigation ? (
-            <Navigator graph={graph} close={() => navigate(false)} focus={focusNode} />
-          ) : (
-            !panel &&
-            !action &&
-            !menu && (
-              <SelectionBar
-                graph={graph}
-                apply={apply}
-                duplicate={duplicate}
-                remove={remove}
-                group={() => group()}
-                save={() => saveTemplate()}
-              />
-            )
-          )}
-          {!navigation && !panel && !menu && !action && chosenShot && (
-            <div role="group" aria-label="逐镜编辑" className="shot-dock floating">
-              <Button
-                title="上一镜"
-                disabled={shotIndex === 0}
-                onClick={() => focusNode(shots[shotIndex - 1].id)}
-              >
-                <ChevronLeft />
-              </Button>
-              <button
-                className="edit-shot"
-                title={chosenShot.title + ' · 回车编辑'}
-                onClick={() => open({ type: 'shot', id: chosenShot.id })}
-              >
-                <PencilLine />
-                <b>编辑镜头</b>
-                <small>
-                  {shotIndex + 1}/{shots.length}
-                </small>
-                <span>{chosenShot.title}</span>
-              </button>
-              <Button
-                title="下一镜"
-                disabled={shotIndex === shots.length - 1}
-                onClick={() => focusNode(shots[shotIndex + 1].id)}
-              >
-                <ChevronRight />
-              </Button>
-            </div>
-          )}
-          {!graph.nodes.length && (
-            <div className="blank">
-              <img src="/mark.svg" alt="" />
-              <h2>从一个镜头开始</h2>
-              <p>可以先写提示词，或拖入图片、视频和音频。</p>
-              <div className="row">
-                <button className="primary" onClick={() => open({ type: 'shot', id: addGen() })}>
+            {!navigation && !panel && !menu && !action && chosenShot && (
+              <div role="group" aria-label={t('逐镜编辑', 'Shot navigation')} className="shot-dock floating">
+                <Button
+                  title={t('上一镜', 'Previous shot')}
+                  disabled={shotIndex === 0}
+                  onClick={() => focusNode(shots[shotIndex - 1].id)}
+                >
+                  <ChevronLeft />
+                </Button>
+                <button
+                  className="edit-shot"
+                  title={chosenShot.title + t(' · 回车编辑', ' · Press Enter to edit')}
+                  onClick={() => open({ type: 'shot', id: chosenShot.id })}
+                >
                   <PencilLine />
-                  新建镜头
+                  <b>{t('编辑镜头', 'Edit shot')}</b>
+                  <small>
+                    {shotIndex + 1}/{shots.length}
+                  </small>
+                  <span>{chosenShot.title}</span>
                 </button>
-                <button className="minor" onClick={() => chooseFiles()}>
-                  <Upload />
-                  上传素材
-                </button>
-                <button className="minor" onClick={() => open({ type: 'templates' })}>
-                  <LayoutGrid />
-                  浏览模板
-                </button>
+                <Button
+                  title={t('下一镜', 'Next shot')}
+                  disabled={shotIndex === shots.length - 1}
+                  onClick={() => focusNode(shots[shotIndex + 1].id)}
+                >
+                  <ChevronRight />
+                </Button>
               </div>
-            </div>
-          )}
-          <aside className="rail floating">
-            <Button title="添加节点" className="new" onClick={(e) => popup('add', e)}>
-              <Plus />
-            </Button>
-            <hr />
-            <Button title="选择 V" className={!hand ? 'active' : ''} onClick={() => setHand(false)}>
-              <MousePointer2 fill={!hand ? 'currentColor' : 'none'} />
-            </Button>
-            <Button title="平移 H" className={hand ? 'active' : ''} onClick={() => setHand(true)}>
-              <Hand />
-            </Button>
-            <hr />
-            <Button title="添加文本 T" onClick={() => addText()}>
-              <Type />
-            </Button>
-            <Button title="上传素材" onClick={() => chooseFiles()}>
-              <ImagePlus />
-            </Button>
-            <Button title="视频生成 G" onClick={() => addGen()}>
-              <Clapperboard />
-            </Button>
-            <hr />
-            <Button title="素材库" onClick={() => open({ type: 'assets' })}>
-              <Images />
-            </Button>
-            <Button title="模板库" onClick={() => open({ type: 'templates' })}>
-              <LayoutGrid />
-            </Button>
-          </aside>
-          <div className="view-tools">
-            <div className="floating">
-              <Button title="撤销" disabled={!canUndo} onClick={() => travel(true)}>
-                <Undo2 />
-              </Button>
-              <Button title="重做" disabled={!canRedo} onClick={() => travel(false)}>
-                <Redo2 />
-              </Button>
-            </div>
-            <div className="floating">
-              <Button title="缩小" onClick={() => void flow.zoomOut({ duration: 160 })}>
-                <Minus />
-              </Button>
-              <button
-                className="zoom"
-                title="重置为 100%"
-                onClick={() => void flow.zoomTo(1, { duration: 220 })}
-              >
-                {zoom}%
-              </button>
-              <Button title="放大" onClick={() => void flow.zoomIn({ duration: 160 })}>
+            )}
+            {!graph.nodes.length && (
+              <div className="blank">
+                <img src="/mark.svg" alt="" />
+                <h2>{t('从一个镜头开始', 'Start with a shot')}</h2>
+                <p>
+                  {t(
+                    '可以先写提示词，或拖入图片、视频和音频。',
+                    'Write a prompt or drop in images, video or audio.',
+                  )}
+                </p>
+                <div className="row">
+                  <button className="primary" onClick={() => open({ type: 'shot', id: addGen() })}>
+                    <PencilLine />
+                    {t('新建镜头', 'New shot')}
+                  </button>
+                  <button className="minor" onClick={() => chooseFiles()}>
+                    <Upload />
+                    {t('上传素材', 'Upload media')}
+                  </button>
+                  <button className="minor" onClick={() => open({ type: 'templates' })}>
+                    <LayoutGrid />
+                    {t('浏览模板', 'Browse templates')}
+                  </button>
+                </div>
+              </div>
+            )}
+            <aside className="rail floating">
+              <Button title={t('添加节点', 'Add node')} className="new" onClick={(e) => popup('add', e)}>
                 <Plus />
               </Button>
+              <hr />
+              <Button
+                title={t('选择 V', 'Select V')}
+                className={!hand ? 'active' : ''}
+                onClick={() => setHand(false)}
+              >
+                <MousePointer2 fill={!hand ? 'currentColor' : 'none'} />
+              </Button>
+              <Button
+                title={t('平移 H', 'Pan H')}
+                className={hand ? 'active' : ''}
+                onClick={() => setHand(true)}
+              >
+                <Hand />
+              </Button>
+              <hr />
+              <Button title={t('添加文本 T', 'Add text T')} onClick={() => addText()}>
+                <Type />
+              </Button>
+              <Button title={t('上传素材', 'Upload media')} onClick={() => chooseFiles()}>
+                <ImagePlus />
+              </Button>
+              <Button title={t('视频生成 G', 'Video generator G')} onClick={() => addGen()}>
+                <Clapperboard />
+              </Button>
+              <hr />
+              <Button title={t('素材库', 'Media library')} onClick={() => open({ type: 'assets' })}>
+                <Images />
+              </Button>
+              <Button title={t('模板库', 'Templates')} onClick={() => open({ type: 'templates' })}>
+                <LayoutGrid />
+              </Button>
+            </aside>
+            <div className="view-tools">
+              <div className="floating">
+                <Button title={t('撤销', 'Undo')} disabled={!canUndo} onClick={() => travel(true)}>
+                  <Undo2 />
+                </Button>
+                <Button title={t('重做', 'Redo')} disabled={!canRedo} onClick={() => travel(false)}>
+                  <Redo2 />
+                </Button>
+              </div>
+              <div className="floating">
+                <Button title={t('缩小', 'Zoom out')} onClick={() => void flow.zoomOut({ duration: 160 })}>
+                  <Minus />
+                </Button>
+                <button
+                  className="zoom"
+                  title={t('重置为 100%', 'Reset to 100%')}
+                  onClick={() => void flow.zoomTo(1, { duration: 220 })}
+                >
+                  {zoom}%
+                </button>
+                <Button title={t('放大', 'Zoom in')} onClick={() => void flow.zoomIn({ duration: 160 })}>
+                  <Plus />
+                </Button>
+                <span className="divider" />
+                <Button title={t('适应画布 F', 'Fit canvas F')} onClick={() => void fit()}>
+                  <Maximize />
+                </Button>
+              </div>
+            </div>
+            <div className="extra-tools floating">
+              <Button
+                title={
+                  scenes.length ? t('恢复场次排版', 'Restore scene layout') : t('整理布局', 'Auto layout')
+                }
+                onClick={arrangeAll}
+              >
+                <Workflow />
+              </Button>
+              <Button
+                title={t('缩略地图', 'Minimap')}
+                className={map ? 'active' : ''}
+                onClick={() => setMap(!map)}
+              >
+                <MapIcon />
+              </Button>
+              <BoardViews />
               <span className="divider" />
-              <Button title="适应画布 F" onClick={() => void fit()}>
-                <Maximize />
+              <Button
+                title={t('画布指南与快捷键', 'Guide and shortcuts')}
+                onClick={() => open({ type: 'help' })}
+              >
+                <CircleHelp />
               </Button>
             </div>
-          </div>
-          <div className="extra-tools floating">
-            <Button title={scenes.length ? '恢复场次排版' : '整理布局'} onClick={arrangeAll}>
-              <Workflow />
-            </Button>
-            <Button title="缩略地图" className={map ? 'active' : ''} onClick={() => setMap(!map)}>
-              <MapIcon />
-            </Button>
-            <span className="divider" />
-            <Button title="画布指南与快捷键" onClick={() => open({ type: 'help' })}>
-              <CircleHelp />
-            </Button>
-          </div>
-          {(notice || busy || batch) && (
-            <GenerationNotice
-              key={notice?.id || batch?.id || busy}
-              run={notice}
-              batch={batch}
-              other={!notice && !batch}
-              versions={notice && takes.get(notice.nodeId)?.versions}
-              finishedTrials={!batch && queue?.variants && notice?.queueId === queue.id ? queue : undefined}
-              {...{ graph, offline, open }}
-              focus={focusNode}
-              refresh={() => runAsync(jobs)}
-              dismiss={() => {
-                if (notice?.updated) localStorage.setItem(readKey, notice.id + '@' + notice.updated)
-                track(undefined)
-                setAttempt(undefined)
-              }}
-            />
-          )}
-        </main>
+            {(notice || busy || batch) && (
+              <GenerationNotice
+                key={notice?.id || batch?.id || busy}
+                run={notice}
+                batch={batch}
+                other={!notice && !batch}
+                versions={notice && takes.get(notice.nodeId)?.versions}
+                finishedTrials={!batch && queue?.variants && notice?.queueId === queue.id ? queue : undefined}
+                {...{ graph, offline, open }}
+                focus={focusNode}
+                refresh={() => runAsync(jobs)}
+                dismiss={() => {
+                  if (notice?.updated) localStorage.setItem(readKey, notice.id + '@' + notice.updated)
+                  track(undefined)
+                  setAttempt(undefined)
+                }}
+              />
+            )}
+          </main>
+        </BoardContext.Provider>
         {action && <WorkspaceDialog action={action} close={() => setAction(undefined)} done={finish} />}
         {menu && renderMenu(menu)}
         {panel && (
@@ -1668,11 +1837,17 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
             fallback={
               <div role="status" className="processing">
                 <LoaderCircle className="spin" />
-                正在加载工具…
+                {t('正在加载工具…', 'Loading tools…')}
               </div>
             }
           >
             {panels.map((item, i) => {
+              if (item.type === 'timeline')
+                return (
+                  <ToolView key="timeline" mode={panel === item ? 'visible' : 'hidden'}>
+                    <Timeline close={back} focus={locateAndClose} />
+                  </ToolView>
+                )
               if (item.type === 'review')
                 return (
                   <div key="review" hidden={panel !== item}>
@@ -1681,9 +1856,13 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                 )
               if (item.type === 'shot' && item.id)
                 return (
-                  <ToolView key={'shot-' + item.id} mode={panel === item ? 'visible' : 'hidden'}>
+                  <ToolView
+                    key={'shot-' + item.id + '-' + (item.previewId || '')}
+                    mode={panel === item ? 'visible' : 'hidden'}
+                  >
                     <ShotEditor
                       id={item.id}
+                      initialPreview={item.previewId}
                       shots={shots}
                       parent={panels[i - 1]}
                       saved={saved}
@@ -1695,7 +1874,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                 )
               return null
             })}
-            {panel.type === 'review' || panel.type === 'shot' ? null : [
+            {panel.type === 'review' || panel.type === 'shot' || panel.type === 'timeline' ? null : [
                 'frame',
                 'variants',
                 'snapshots',
@@ -1709,12 +1888,21 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                 add={addReference}
                 close={back}
               />
-            ) : panel.type === 'timeline' ? (
-              <Timeline close={back} focus={locateAndClose} />
+            ) : panel.type === 'catalog' ? (
+              <Catalog
+                panel={panel}
+                close={back}
+                refresh={jobs}
+                sync={setCatalog}
+                use={insertEntry}
+                replace={applyEdit}
+              />
             ) : panel.type === 'compare' ? (
               <Compare id={panel.id} close={back} />
             ) : panel.type === 'queue' ? (
               <Queue
+                ids={panel.ids}
+                apply={applyEdit}
                 close={back}
                 start={startQueue}
                 refresh={jobs}
@@ -1726,7 +1914,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
             )}
           </Suspense>
         )}
-        {hoverDrop && <div className="drop">松开以添加素材</div>}
+        {hoverDrop && <div className="drop">{t('松开以添加素材', 'Drop to add media')}</div>}
         {processing && (
           <div className="processing">
             <LoaderCircle className="spin" />
@@ -1741,11 +1929,11 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                 onClick={() => {
                   if (undoAt === changeNumber.current) {
                     travel(true)
-                    notify('已撤销上一步操作')
+                    notify(t('已撤销上一步操作', 'Undone'))
                   }
                 }}
               >
-                撤销
+                {t('撤销', 'Undo')}
               </button>
             )}
           </div>
@@ -1797,7 +1985,7 @@ function App() {
         {error ? (
           <>
             {error}
-            <button onClick={() => location.reload()}>重试</button>
+            <button onClick={() => location.reload()}>{t('重试', 'Retry')}</button>
           </>
         ) : (
           <LoaderCircle className="spin" />

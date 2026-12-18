@@ -1,3 +1,4 @@
+import { t, shotUnit, statusLabel, takeLabel, changeLabels } from './language'
 import { useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   Clapperboard,
@@ -21,12 +22,15 @@ import { clock } from './Scenes'
 import './review.css'
 
 const filters = {
-  all: '全部',
-  issue: '需修复',
-  changed: '输入已改',
-  ready: '可生成',
-  running: '运行中',
-  done: '有成片',
+  all: t('全部', 'All'),
+  issue: t('需修复', 'Issues'),
+  changed: t('输入已改', 'Changed'),
+  ready: t('可生成', 'Ready'),
+  running: t('运行中', 'Running'),
+  done: t('有成片', 'Rendered'),
+  final: t('已定稿', 'Final'),
+  pending: t('待定稿', 'In review'),
+  favorites: t('已收藏', 'Favorites'),
 }
 type Filter = keyof typeof filters
 
@@ -68,7 +72,7 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
         const refs = input.files.map((f) => getAsset(assets, f.id))
         const image = refs.find((a) => a?.kind === 'image')
         const cover = video || image || refs.find((a) => a?.kind === 'video')
-        const title = data.title || '未命名镜头'
+        const title = data.title || t('未命名镜头', 'Untitled shot')
         const code = data.shot?.code
         const name = code && !title.includes(code) ? code + ' · ' + title : title
         return {
@@ -81,6 +85,9 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
           video,
           error,
           changed: !!take?.changes.length,
+          final: !!take?.current?.finalized,
+          pending: !!video && !take?.current?.finalized,
+          favorites: !!take?.versions.some((v) => v.favorite),
           take,
           all: true,
           ...status,
@@ -135,9 +142,10 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
     return (
       <div className="review-empty">
         <Clapperboard />
-        <strong>画布上还没有镜头</strong>回到画布，按 G 新建视频生成节点。
+        <strong>{t('画布上还没有镜头', 'No shots on this canvas')}</strong>
+        {t('回到画布，按 G 新建视频生成节点。', 'Return to the canvas and press G to add a generator.')}
         <button className="minor" onClick={close}>
-          回到画布
+          {t('回到画布', 'Back to canvas')}
         </button>
       </div>
     )
@@ -146,20 +154,38 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
       <div className="review-summary">
         <div>
           <strong>
-            有成片 {completed} / {shots.length} 镜
+            {t('有成片', 'Rendered')} {completed} / {shots.length} {shotUnit(shots.length)}
           </strong>
-          <span>计划 {clock(duration)}</span>
+          <span>
+            {t('计划', 'Planned')} {clock(duration)}
+          </span>
         </div>
-        <progress aria-label="有成片的镜头" max={shots.length} value={completed} />
+        <progress aria-label={t('有成片的镜头', 'Rendered shots')} max={shots.length} value={completed} />
       </div>
       <div className="review-shortcuts">
-        <button className="minor" onClick={() => open({ type: 'queue' })}>
+        <button
+          className="minor"
+          disabled={!visible.length && !batchActive(queue)}
+          onClick={() =>
+            open({
+              type: 'queue',
+              ids:
+                !batchActive(queue) && (query.trim() || filter !== 'all')
+                  ? visible.map((s) => s.id)
+                  : undefined,
+            })
+          }
+        >
           <ListVideo />
-          批量生成
+          {batchActive(queue)
+            ? t('查看队列', 'View queue')
+            : query.trim() || filter !== 'all'
+              ? t('预检这 ', 'Check ') + visible.length + ' ' + shotUnit(visible.length)
+              : t('批量生成', 'Batch')}
         </button>
         <button className="minor" onClick={() => open({ type: 'timeline' })}>
           <GalleryHorizontalEnd />
-          整集时间线
+          {t('整集时间线', 'Episode timeline')}
         </button>
       </div>
       <div className="review-tools">
@@ -168,10 +194,10 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
           <input
             ref={inputRef}
             type="search"
-            aria-label="搜索镜头"
+            aria-label={t('搜索镜头', 'Find shots')}
             autoComplete="off"
             spellCheck={false}
-            placeholder="镜号、场次、对白或提示词"
+            placeholder={t('镜号、场次、对白或提示词', 'Shot, scene, dialogue or prompt')}
             value={query}
             onChange={(e) => update(e.target.value)}
             onKeyDown={keys}
@@ -179,8 +205,8 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
           />
           {query && (
             <button
-              aria-label="清空搜索"
-              title="清空搜索"
+              aria-label={t('清空搜索', 'Clear search')}
+              title={t('清空搜索', 'Clear search')}
               onClick={() => {
                 update('')
                 inputRef.current?.focus()
@@ -190,7 +216,7 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
             </button>
           )}
         </div>
-        <div className="review-filters" role="group" aria-label="筛选镜头">
+        <div className="review-filters" role="group" aria-label={t('筛选镜头', 'Filter shots')}>
           {(Object.keys(filters) as Filter[]).map((key) => (
             <button
               key={key}
@@ -208,10 +234,19 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
         {(query.trim() || active) && (
           <div className="review-match-count">
             <span role="status">
-              {active ? index + 1 + ' / ' + visible.length + ' 镜' : '匹配 ' + visible.length + ' 镜'}
-              {active && <span className="review-sr">，{active.name}</span>}
+              {active
+                ? index + 1 + ' / ' + visible.length + ' ' + shotUnit(visible.length)
+                : t('匹配 ', 'Matched ') + visible.length + ' ' + shotUnit(visible.length)}
+              {active && (
+                <span className="review-sr">
+                  {t('，', ', ')}
+                  {active.name}
+                </span>
+              )}
             </span>
-            {!!visible.length && <kbd>↑ ↓ 选择　↵ 定位　⇧ ↵ 编辑</kbd>}
+            {!!visible.length && (
+              <kbd>{t('↑ ↓ 选择　↵ 定位　⇧ ↵ 编辑', '↑ ↓ Select　↵ Locate　⇧ ↵ Edit')}</kbd>
+            )}
           </div>
         )}
       </div>
@@ -219,7 +254,11 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
         {!visible.length && (
           <div className="review-empty">
             <SearchX />
-            <strong>{!matched.length ? '未找到匹配的镜头' : '暂无「' + filters[filter] + '」镜头'}</strong>
+            <strong>
+              {!matched.length
+                ? t('未找到匹配的镜头', 'No matching shots')
+                : t('暂无「', 'No shots under “') + filters[filter] + t('」镜头', '”')}
+            </strong>
             <button
               className="minor"
               onClick={() => {
@@ -227,7 +266,9 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
                 inputRef.current?.focus()
               }}
             >
-              {!matched.length ? '查看全部镜头' : '清除状态筛选'}
+              {!matched.length
+                ? t('查看全部镜头', 'Show all shots')
+                : t('清除状态筛选', 'Clear status filter')}
             </button>
           </div>
         )}
@@ -261,20 +302,24 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
             const problemTarget =
               action === 'queue' || action === 'settings' || action === 'context' ? action : 'history'
             const version = current
-              ? current.label + (count > 1 ? ' · 共' + count + '版' : '')
+              ? (current.finalized ? t('定稿 ', 'Final ') : '') +
+                takeLabel(current.label) +
+                (count > 1 ? t(` · 共${count}版`, ` · ${count} takes`) : '')
               : count
-                ? count + ' 个历史版本'
+                ? count + t(' 个历史版本', count === 1 ? ' previous take' : ' previous takes')
                 : ''
             return (
               <section className="review-shot" key={id} data-node-id={id} data-active={active?.id === id}>
                 {(!i || visible[i - 1].data.scene?.id !== scene?.id) && hasScenes && (
-                  <h4>{scene?.name || '未分场镜头'}</h4>
+                  <h4>{scene?.name || t('未分场镜头', 'Unassigned')}</h4>
                 )}
                 <div className="review-line">
                   <button
                     className="review-cover"
-                    title={video ? '预览成片' : '定位镜头'}
-                    aria-label={(video ? '预览成片' : '定位镜头') + ' · ' + name}
+                    title={video ? t('预览成片', 'Preview take') : t('定位镜头', 'Locate shot')}
+                    aria-label={
+                      (video ? t('预览成片', 'Preview take') : t('定位镜头', 'Locate shot')) + ' · ' + name
+                    }
                     onClick={video ? () => open({ type: 'media', id: video.id }) : () => locate(id)}
                   >
                     {video ? (
@@ -299,7 +344,7 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
                       ref={active?.id === id ? activeRef : null}
                       className="review-locate"
                       onClick={() => locate(id)}
-                      title={'定位镜头 · ' + name}
+                      title={t('定位镜头 · ', 'Locate shot · ') + name}
                     >
                       <strong>{name}</strong>
                       <Crosshair />
@@ -308,30 +353,32 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
                       {version && (
                         <button
                           className={'review-history' + (current ? ' done' : '')}
-                          title="查看版本记录"
+                          title={t('查看版本记录', 'View take history')}
                           onClick={() => open({ type: 'history', id })}
                         >
                           {version}
                         </button>
                       )}
-                      {ready && <b>可生成</b>}
-                      {!version && issue && <b className="issue">需修复</b>}
-                      {!version && running && <b className="running">{task}</b>}
-                      <span>{input.duration} 秒</span>
+                      {ready && <b>{t('可生成', 'Ready')}</b>}
+                      {!version && issue && <b className="issue">{t('需修复', 'Issues')}</b>}
+                      {!version && running && <b className="running">{statusLabel(task)}</b>}
+                      <span>
+                        {input.duration} {t('秒', 's')}
+                      </span>
                     </small>
                   </div>
                   <button
                     className="review-edit"
                     onClick={() => open({ type: 'shot', id })}
-                    title={'编辑镜头 · ' + name}
+                    title={t('编辑镜头 · ', 'Edit shot · ') + name}
                   >
                     <PencilLine />
-                    编辑
+                    {t('编辑', 'Edit')}
                   </button>
                   <button
                     className="review-context"
-                    title="查看生成上下文"
-                    aria-label={'查看生成上下文 · ' + name}
+                    title={t('查看生成上下文', 'Inspect inputs')}
+                    aria-label={t('查看生成上下文 · ', 'Inspect inputs · ') + name}
                     onClick={() => open({ type: 'context', id })}
                   >
                     <Layers3 />
@@ -350,33 +397,34 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
                     className="review-task"
                     onClick={() => open(queued ? { type: 'queue' } : { type: 'history', id })}
                   >
-                    {version ? task + ' · ' : ''}
-                    {queued ? '查看队列' : '查看生成进度'}
+                    {version ? statusLabel(task) + ' · ' : ''}
+                    {queued ? t('查看队列', 'View queue') : t('查看生成进度', 'Check progress')}
                     <ChevronRight />
                   </button>
                 )}
                 {error && (
                   <button className="review-problem" onClick={() => open({ type: 'context', id })}>
                     <CircleAlert />
-                    {error}
+                    {statusLabel(error)}
                     <ChevronRight />
                   </button>
                 )}
                 {problem && problem !== error && (
                   <button
                     className="review-problem"
-                    title="查看处理方式"
+                    title={t('查看处理方式', 'How to resolve')}
                     onClick={() => open({ type: problemTarget, id })}
                   >
                     <CircleAlert />
-                    {task && !running ? task + ' · ' : ''}
-                    {problem}
+                    {task && !running ? statusLabel(task) + ' · ' : ''}
+                    {statusLabel(problem)}
                     <ChevronRight />
                   </button>
                 )}
                 {changed && (
                   <button className="review-change" onClick={() => open({ type: 'context', id })}>
-                    {take?.changes.join('、')}已变化 · 核对输入
+                    {changeLabels(take?.changes)}
+                    {t('已变化 · 核对输入', ' changed · Review inputs')}
                     <ChevronRight />
                   </button>
                 )}

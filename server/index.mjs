@@ -1,4 +1,5 @@
 import express from 'express'
+import { createCatalog } from './catalog.mjs'
 import { createQueue } from './queue.mjs'
 import { storageReport, extractFrame } from './media.mjs'
 import { registerTimeline } from './timeline.mjs'
@@ -52,8 +53,16 @@ function changeSettings(update) {
 }
 app.post('/api/settings', changeSettings(settings.save))
 app.post('/api/settings/reset', changeSettings(settings.reset))
+app.get('/api/settings/profiles', (req, res) => res.json(settings.profiles()))
+app.post('/api/settings/profiles/save', changeSettings(settings.saveProfile))
+app.post('/api/settings/profiles/activate', changeSettings(settings.activate))
+app.post('/api/settings/profiles/remove', changeSettings(settings.remove))
+const catalog = createCatalog(root, store.allAssets)
+app.get('/api/catalog', (_req, res) => res.json(catalog.list()))
+app.post('/api/catalog', (req, res) => res.json(catalog.save(req.body)))
+app.post('/api/catalog/remove', (req, res) => res.json(catalog.remove(req.body)))
 const templates = library(root, store.allAssets)
-app.get('/api/storage', (req, res) => res.json(storageReport(store, templates)))
+app.get('/api/storage', (req, res) => res.json(storageReport(store, templates, catalog.list())))
 app.post('/api/frame', async (req, res) => {
   const frame = await extractFrame(store, req.body)
   res.set({
@@ -64,6 +73,9 @@ app.post('/api/frame', async (req, res) => {
   res.type('png').send(frame.png)
 })
 app.get('/api/snapshots', (req, res) => res.json(store.snapshots.list(req.query.project)))
+app.get('/api/snapshots/compare', (req, res) =>
+  res.json(store.snapshots.compare(req.query, store.allAssets())),
+)
 app.post('/api/snapshots', (req, res) => res.json(store.snapshots.capture(req.body)))
 app.post('/api/snapshots/restore', (req, res) => {
   if (queue.busy()) fail('请先等生成任务结束，再恢复快照', 409)
@@ -82,6 +94,7 @@ app.get('/api/state', (req, res) => {
   if (!graph) fail('找不到画布', 404)
   res.json({
     projects,
+    catalog: catalog.list(),
     graph: store.publicGraph(graph),
     assets: store.allAssets(),
     runs: store.projectRuns(graph.id),
@@ -154,6 +167,6 @@ if (process.argv.includes('--dev')) {
   })
   app.use(vite.middlewares)
 } else app.use(express.static(resolve('dist')))
-const listener = app.listen(port, '127.0.0.1', () =>
+const listener = app.listen(port, process.env.FRAMEISLET_CONTAINER === '1' ? '0.0.0.0' : '127.0.0.1', () =>
   console.log('帧屿已启动 http://127.0.0.1:' + listener.address().port),
 )

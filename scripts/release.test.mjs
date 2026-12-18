@@ -59,7 +59,10 @@ function fixture(t) {
   const pkg = { name: 'frameislet', version: '0.0.0' }
   for (const name of paths) write(name, 'export {}')
   write('package.json', JSON.stringify(pkg))
-  write('package-lock.json', JSON.stringify({ lockfileVersion: 3, packages: { '': pkg } }))
+  write(
+    'package-lock.json',
+    JSON.stringify({ version: pkg.version, lockfileVersion: 3, packages: { '': pkg } }),
+  )
   write('docs/preview.png', readFileSync(new URL('../docs/preview.png', import.meta.url)))
   write('shared/cases.json', readFileSync(new URL('../shared/cases.json', import.meta.url)))
   write('.env.example', readFileSync(new URL('../.env.example', import.meta.url)))
@@ -122,7 +125,11 @@ test('阻止未经审核的演示文本与非标准依赖来源', (t) => {
   const pkg = JSON.parse(readFileSync(join(root, 'package.json')))
   write(
     'package-lock.json',
-    JSON.stringify({ lockfileVersion: 3, packages: { '': pkg, 'node_modules/a': { resolved: 'file:a' } } }),
+    JSON.stringify({
+      version: pkg.version,
+      lockfileVersion: 3,
+      packages: { '': pkg, 'node_modules/a': { resolved: 'file:a' } },
+    }),
   )
   assert.throws(() => release(root, '--check'), /锁文件/)
 })
@@ -133,4 +140,15 @@ test('禁止通过符号链接引入其他目录中的文件', { skip: process.p
   rmSync(path)
   symlinkSync('LICENSE', path)
   assert.throws(() => release(root, '--check'), /符号链接/)
+})
+
+test('锁文件顶层与根包必须和发布版本一致', (t) => {
+  const { root, write } = fixture(t)
+  const lock = JSON.parse(readFileSync(join(root, 'package-lock.json')))
+  for (const entry of [lock, lock.packages['']]) {
+    entry.version = '0.0.1'
+    write('package-lock.json', JSON.stringify(lock))
+    assert.throws(() => release(root, '--check'), /同步 package-lock/)
+    entry.version = '0.0.0'
+  }
 })

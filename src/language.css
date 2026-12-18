@@ -1,0 +1,22 @@
+/* English action labels need more room in the shot editor at narrow widths. */
+@media (max-width: 390px) {
+  html:lang(en) .shot-compose .section-line {
+    gap: 5px;
+    font-size: 12px;
+  }
+  html:lang(en) .shot-compose .section-line button svg {
+    display: none;
+  }
+  html:lang(en) .shot-compose .section-line .quick-add-ref {
+    padding-inline: 5px;
+  }
+  html:lang(en) .shot-compose .editor-status span {
+    min-width: 125px;
+  }
+}
+@media (max-width: 700px) {
+  /* Leave room for the data-sharing notice above the sticky action. */
+  html:lang(en) .queue-dialog .q-summary:has(.q-submit) {
+    max-height: 57%;
+  }
+}

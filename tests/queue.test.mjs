@@ -318,3 +318,41 @@ test('HTTP 队列状态跨项目可见，暂停时依然禁止单任务和更换
   await api('settings/reset', {})
   assert.equal(fake.state.posts, 1)
 })
+
+test('已定稿上游在同批重做时仅产生候选，下游仍使用定稿文件', async (t) => {
+  const { queue, store, graph, base, requests } = await fixture(t)
+  const g = structuredClone(graph)
+  Object.assign(g.nodes.find((n) => n.id === 'a-out').data, {
+    assetId: 'motion',
+    runId: '@original',
+    finalized: true,
+  })
+  const saved = store.saveProject(g, graph.revision)
+  const body = request(saved, ['a', 'b', 'c'], base, store.allAssets(), store.projectRuns(g.id))
+  const batch = queue.start(body)
+  assert.deepEqual(
+    batch.items.map((item) => item.dependsOn),
+    [[], [], ['b']],
+  )
+  await until(() => queue.current().status === 'completed')
+  assert.equal(requests[1].get('input_references').name, 'motion.mp4')
+  const jobs = store.jobs.rows.filter((j) => j.queueId === batch.id)
+  assert.equal(jobs[1].input.files[0].id, 'motion')
+  assert.notEqual(jobs[1].input.files[0].id, jobs[0].assetId)
+  assert.equal(jobs[2].input.files[0].id, jobs[1].assetId)
+})
+test('运行中将上游设为定稿，依赖变化时暂停，防止下游误用候选', async (t) => {
+  const { queue, store, graph, state, base } = await fixture(t, 'waiting')
+  const g = structuredClone(graph)
+  Object.assign(g.nodes.find((n) => n.id === 'a-out').data, { assetId: 'motion', runId: '@original' })
+  const saved = store.saveProject(g, graph.revision)
+  queue.start(request(saved, ['a', 'b'], base, store.allAssets(), []))
+  await until(() => queue.current().items[0].progress === 33)
+  const updated = structuredClone(saved)
+  updated.nodes.find((n) => n.id === 'a-out').data.finalized = true
+  store.saveProject(updated, saved.revision)
+  state.mode = 'normal'
+  await until(() => queue.current().status === 'paused')
+  assert.match(queue.current().error, /上游依赖已变化/)
+  assert.equal(state.posts, 1)
+})

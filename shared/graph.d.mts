@@ -21,6 +21,16 @@ export const EMPTY: '@empty'
 export const ORIGINAL: '@original'
 export function pinned(data: Card['data'], runs: Run[]): string | undefined
 export function selectVersion(runId?: string): Pick<Card['data'], 'runId' | 'keepUntilNext'>
+export const TAKE_NOTE_LIMIT: number
+export function finalizeVersion(
+  runId: string,
+  finalized?: boolean,
+): Pick<Card['data'], 'runId' | 'keepUntilNext' | 'finalized'>
+export function reviewTake(
+  data: Card['data'],
+  id: string,
+  patch: { note?: string; favorite?: boolean },
+): Pick<Card['data'], 'takeNotes'>
 export type ShotVersion = {
   id: string
   label: string
@@ -28,6 +38,9 @@ export type ShotVersion = {
   run?: Run
   current: boolean
   pinned: boolean
+  finalized?: boolean
+  favorite?: boolean
+  note?: string
 }
 export function shotVersions(data: Card['data'], runs: Run[], assets: Asset[]): ShotVersion[]
 export function inputs(

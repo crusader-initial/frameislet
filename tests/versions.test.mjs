@@ -6,6 +6,10 @@ import { join } from 'node:path'
 import { zipSync } from 'fflate'
 import {
   ORIGINAL,
+  EMPTY,
+  finalizeVersion,
+  reviewTake,
+  TAKE_NOTE_LIMIT,
   output,
   inputs,
   pinned,
@@ -196,4 +200,145 @@ test('导入历史和远程任务隔离，保存与服务重启后仍能选回�
   assert.equal(reopened.projects.rows.find((p) => p.id === imported.id).nodes[2].data.runId, ORIGINAL)
   doc.versions[0].nodeId = 'follow'
   assert.throws(() => store.importProject(doc), /不匹配/)
+})
+
+test('原片与已生成版本都可定稿，重试成功后时间线、引用、预览仍使用定稿版', () => {
+  const { graph, gen, result, runs, assets, version } = setup()
+  for (const [id, assetId, nextId] of [
+    [ORIGINAL, 'motion', 'new'],
+    [runs[2].id, 'new', 'motion'],
+  ]) {
+    Object.assign(result.data, finalizeVersion(id))
+    validateGraph(graph)
+    const pending = prepareResults(graph, [gen.id], runs)
+    const next = version(3, nextId)
+    const updated = [next, ...runs]
+    const selected = pending.nodes.find((n) => n.id === result.id).data
+    assert.equal(pinned(selected, updated), id)
+    const choices = shotVersions(selected, updated, assets)
+    assert.deepEqual(
+      choices.filter((v) => v.finalized).map((v) => v.id),
+      [id],
+    )
+    assert.equal(choices.find((v) => v.current).id, id)
+    assert.equal(choices.at(-1).id, next.id)
+    assert.equal(choices.at(-1).current, false)
+    assert.equal(timeline(pending, assets, updated).clips[0].assetId, assetId)
+    assert.equal(inputs(pending, 'follow', assets, updated)[0].asset.id, assetId)
+    Object.assign(result.data, finalizeVersion(next.id))
+    assert.equal(inputs(graph, 'follow', assets, updated)[0].asset.id, nextId)
+    Object.assign(result.data, finalizeVersion(next.id, false))
+    assert.equal(result.data.finalized, undefined)
+    const unlocked = prepareResults(graph, [gen.id], updated)
+    assert.equal(timeline(unlocked, assets, updated).clips[0].assetId, nextId)
+    assert.equal(timeline(unlocked, assets, [version(4, assetId), ...updated]).clips[0].assetId, assetId)
+  }
+})
+test('收藏和备注精确绑定版本，即使同文件也不串版，清空后移除无用数据', () => {
+  const { result, runs, assets } = setup()
+  const id = runs[2].id
+  const data = { ...result.data, ...reviewTake(result.data, id, { note: '运镜稳定' }) }
+  assert.equal(result.data.takeNotes, undefined)
+  Object.assign(data, reviewTake(data, id, { favorite: true }))
+  const versions = shotVersions(data, runs, assets)
+  assert.ok(versions[1].favorite)
+  assert.equal(versions[1].note, '运镜稳定')
+  assert.equal(versions[1].asset.id, versions[2].asset.id)
+  assert.equal(versions[2].favorite, false)
+  assert.equal(versions[2].note, undefined)
+  Object.assign(data, reviewTake(data, id, { favorite: false }))
+  assert.deepEqual(data.takeNotes[id], { note: '运镜稳定' })
+  assert.equal(reviewTake(data, id, { note: '' }).takeNotes, undefined)
+})
+test('工程包重映射定稿和备注 ID，跨镜头注入拒绝导入，复用模板去除审片记录', async () => {
+  const { graph, gen, result, runs, assets } = setup()
+  const id = runs[2].id
+  Object.assign(
+    result.data,
+    finalizeVersion(id),
+    reviewTake(result.data, id, { favorite: true, note: '选此版' }),
+  )
+  Object.assign(result.data, reviewTake(result.data, ORIGINAL, { note: '备选' }))
+  const project = portableProject(graph, assets, runs)
+  assert.doesNotMatch(JSON.stringify(project), /private-run/)
+  const blob = await writePackage(project, ({ id }) => new Blob([id]))
+  const doc = await readPackage(blob, (m) => m.id)
+  const { graph: copy, restored } = restoreProject(doc, assets)
+  const submitted = copy.nodes.find((n) => n.id === result.id).data
+  assert.notEqual(submitted.runId, id)
+  assert.equal(submitted.finalized, true)
+  assert.equal(submitted.runId, restored[1].id)
+  assert.deepEqual(submitted.takeNotes, {
+    [ORIGINAL]: { note: '备选' },
+    [submitted.runId]: { favorite: true, note: '选此版' },
+  })
+  const cloned = snapshot(copy, [gen.id], restored, '镜头模板')
+  const extracted = cloned.nodes.find((n) => n.id === result.id).data
+  assert.equal(extracted.assetId, 'new')
+  assert.equal(extracted.takeNotes, undefined)
+  assert.equal(extracted.finalized, undefined)
+  const second = doc.graph.nodes.find((n) => n.id === 'out')
+  second.data.takeNotes = { [doc.versions[0].id]: { note: '错误的引用' } }
+  assert.throws(() => restoreProject(doc, assets), /不匹配/)
+  const wrong = await writePackage({ ...project, graph: doc.graph }, ({ id }) => new Blob([id]))
+  let saves = 0
+  await assert.rejects(
+    readPackage(wrong, () => saves++),
+    /不匹配/,
+  )
+  assert.equal(saves, 0)
+})
+test('导入后保存、快照恢复和重启保留定稿，拒绝其他镜头或不存在的版本', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'approved-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const { graph, result, runs, assets } = setup()
+  Object.assign(
+    result.data,
+    finalizeVersion(runs[0].id),
+    reviewTake(result.data, runs[0].id, { favorite: true }),
+  )
+  const project = portableProject(graph, assets, runs)
+  project.versions.forEach((v) => (v.assetId = 'motion'))
+  const store = createStore(dir)
+  const imported = store.importProject(project)
+  const selected = imported.nodes[2].data.runId
+  const saved = store.saveProject(imported, 1)
+  const snap = store.snapshots.capture({ projectId: saved.id, revision: 2, name: '定稿' })
+  const changed = structuredClone(saved)
+  Object.assign(changed.nodes[2].data, finalizeVersion(ORIGINAL, false), { takeNotes: undefined })
+  store.saveProject(changed, 2)
+  const restarted = createStore(dir)
+  restarted.snapshots.restore({ projectId: saved.id, revision: 3, id: snap.id })
+  const current = restarted.projects.rows.find((g) => g.id === saved.id)
+  assert.equal(current.nodes[2].data.runId, selected)
+  assert.equal(current.nodes[2].data.finalized, true)
+  assert.equal(current.nodes[2].data.takeNotes[selected].favorite, true)
+  const broken = structuredClone(current)
+  broken.nodes.at(-1).data.takeNotes = { [selected]: { favorite: true } }
+  assert.throws(() => restarted.saveProject(broken, 4), { status: 409 })
+  delete broken.nodes.at(-1).data.takeNotes
+  broken.nodes[2].data.runId = 'unknown'
+  assert.throws(() => restarted.saveProject(broken, 4), { status: 409 })
+})
+test('定稿需要已有成片，版本备注只接收长度受限的文字和收藏状态', () => {
+  const { graph, result, gen } = setup()
+  const original = { ...result.data }
+  assert.throws(() => finalizeVersion(EMPTY))
+  for (const invalid of [
+    { finalized: true },
+    { finalized: 'yes', runId: ORIGINAL },
+    { finalized: true, runId: ORIGINAL, keepUntilNext: { selected: ORIGINAL, latest: 'x' } },
+    { takeNotes: { x: { favorite: 'true' } } },
+    { takeNotes: { x: { note: '字'.repeat(TAKE_NOTE_LIMIT + 1) } } },
+    { takeNotes: { x: { unknown: 42 } } },
+    { takeNotes: { x: null } },
+    { takeNotes: [] },
+    { takeNotes: { [ORIGINAL]: { favorite: true } }, assetId: undefined },
+  ]) {
+    result.data = { ...original, ...invalid }
+    assert.throws(() => validateGraph(graph), /定稿|备注/)
+  }
+  result.data = original
+  gen.data.takeNotes = { x: { favorite: true } }
+  assert.throws(() => validateGraph(graph), /备注/)
 })

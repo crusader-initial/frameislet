@@ -282,3 +282,147 @@ test('开发服务拒绝直接读取私有文件和自定义数据目录', async
     assert.equal((await response.text()).includes(marker), false)
   }
 })
+
+test('旧版配置无需迁移即可使用，命名连接独立保存，恢复启动配置保留列表', (t) => {
+  const root = temporary()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const file = join(root, '.h3-settings.json')
+  const key = randomUUID(),
+    env = { H3_BASE: defaultBase, H3_API_KEY: randomUUID() }
+  const legacy = { base: defaultBase + '/old', model: 'legacy', pollSeconds: 11, key }
+  writeFileSync(file, JSON.stringify(legacy))
+  const settings = createSettings(root, env)
+  assert.equal(settings.config().key, key)
+  const other = settings.saveProfile({
+    id: 'new',
+    name: '  测试服务  ',
+    base: defaultBase + '/test',
+    model: 'tester',
+    pollSeconds: 2,
+    key: randomUUID(),
+  })
+  assert.equal(other.items.length, 2)
+  assert.equal(other.items[1].name, '测试服务')
+  assert.equal(other.items[1].hasKey, true)
+  assert.ok(other.items.every((p) => !Object.hasOwn(p, 'key')))
+  const fileText = readFileSync(file, 'utf8')
+  assert.ok(!fileText.includes(env.H3_API_KEY))
+  if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)
+  const restart = createSettings(root, env)
+  assert.equal(restart.get().model, 'tester')
+  assert.equal(restart.config().interval, 2000)
+  restart.activate({ id: 'default' })
+  assert.equal(restart.config().key, key)
+  assert.equal(restart.get().model, 'legacy')
+  restart.activate({ id: other.activeId })
+  restart.reset()
+  assert.equal(restart.config().key, env.H3_API_KEY)
+  assert.equal(restart.profiles().items.length, 2)
+  assert.equal(restart.profiles().activeId, 'default')
+  assert.ok(!readFileSync(file, 'utf8').includes(key))
+  assert.equal(restart.remove({ id: other.activeId }).items.length, 1)
+  assert.equal(createSettings(root, env).profiles().items.length, 1)
+})
+test('服务根地址和配置共同决定凭据，使用相同网关的连接也独立，环境密钥不落盘', (t) => {
+  const root = temporary()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const env = { H3_BASE: defaultBase, H3_API_KEY: randomUUID() }
+  const settings = createSettings(root, env)
+  const file = join(root, '.h3-settings.json')
+  const source = settings.saveProfile({ id: 'default', name: '环境连接', base: defaultBase })
+  assert.equal(settings.config().key, env.H3_API_KEY)
+  const noKey = settings.saveProfile({ name: '其他账号', base: defaultBase })
+  assert.equal(settings.config().key, '')
+  assert.equal(settings.config({ profileId: source.activeId }).key, env.H3_API_KEY)
+  assert.equal(settings.config({ profileId: source.activeId, clearKey: true }).key, '')
+  const own = randomUUID()
+  const saved = settings.saveProfile({ id: noKey.activeId, base: defaultBase, key: own, name: '网关服务' })
+  assert.equal(saved.activeId, noKey.activeId)
+  assert.equal(settings.config().key, own)
+  assert.equal(settings.config({ profileId: 'new', base: defaultBase }).key, '')
+  assert.equal(settings.config({ profileId: saved.activeId, base: defaultBase + '/v2' }).key, '')
+  assert.equal(settings.config({ profileId: saved.activeId, base: defaultBase + '/' }).key, own)
+  settings.save({ base: defaultBase, model: 'legacy' })
+  assert.equal(settings.profiles().activeId, saved.activeId)
+  assert.equal(settings.config().key, own)
+  settings.saveProfile({ id: saved.activeId, name: '新地址', base: defaultBase + '/v2' })
+  assert.equal(settings.config().key, '')
+  settings.saveProfile({ id: saved.activeId, name: '新地址', base: defaultBase })
+  assert.equal(settings.config().key, '')
+  assert.ok(!readFileSync(file, 'utf8').includes(env.H3_API_KEY))
+  settings.activate({ id: source.activeId })
+  assert.equal(createSettings(root, { ...env, H3_BASE: defaultBase + '/v3' }).config().key, '')
+  assert.equal(createSettings(root, env).config().key, env.H3_API_KEY)
+})
+test('连接名称唯一，拒绝旧窗口更新和误删默认配置', (t) => {
+  const root = temporary()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const settings = createSettings(root, {})
+  const revision = settings.profiles().revision
+  const input = { name: 'GPU A', base: defaultBase }
+  const current = settings.saveProfile({ ...input, revision })
+  const id = current.activeId
+  for (const name of [' ', 'GPU a', '本机配置', '启动默认', 'a\nb', 'x'.repeat(41)])
+    assert.throws(() => settings.saveProfile({ ...input, name }), { status: 400 })
+  for (const action of [settings.saveProfile, settings.activate, settings.remove, settings.reset])
+    assert.throws(() => action({ id, ...input, revision }), { status: 409 })
+  assert.throws(() => settings.remove({ id: 'default' }), { status: 400 })
+  assert.throws(() => settings.remove({ id: 'nonexistent' }), { status: 404 })
+  assert.throws(() => settings.activate({ id: 'new' }), { status: 404 })
+  assert.deepEqual(settings.profiles(), current)
+  const removed = settings.remove({ id, revision: current.revision })
+  assert.equal(removed.activeId, 'default')
+  assert.equal(removed.items.length, 1)
+  assert.throws(() => settings.config({ profileId: id }), { status: 404 })
+})
+test('HTTP 命名连接测试不切换，切换与移除更新实际客户端，密钥不出现在响应中', async (t) => {
+  const { api, base, key: envKey, calls } = await fixture(t)
+  const key = randomUUID()
+  const checked = async (...args) => {
+    const body = await api(...args)
+    assert.ok(!JSON.stringify(body).includes(key))
+    return body
+  }
+  const start = await checked('settings/profiles')
+  const named = await checked('settings/profiles/save', {
+    id: 'new',
+    revision: start.revision,
+    name: '测试连接',
+    base: base + '/other',
+    key,
+    model: 'second',
+  })
+  const id = named.activeId
+  assert.equal((await checked('health')).endpoint, base + '/other')
+  assert.equal(calls.at(-1).authorization, 'Bearer ' + key)
+  await checked('settings/profiles/activate', { id: 'default' })
+  assert.equal((await checked('health')).endpoint, base)
+  assert.equal(calls.at(-1).authorization, 'Bearer ' + envKey)
+  assert.equal((await checked('settings/test', { profileId: id })).model, 'second')
+  assert.equal(calls.at(-1).authorization, 'Bearer ' + key)
+  assert.equal((await checked('settings')).base, base)
+  await checked('settings/test', { profileId: id, base: base + '/third' })
+  assert.equal(calls.at(-1).authorization, undefined)
+  assert.equal((await checked('settings/test', { profileId: id, base: base + '/echo', key })).ok, false)
+  assert.ok(calls.every((c) => !c.url.includes('/videos')))
+  await checked('settings/profiles/activate', { id })
+  await checked('settings/profiles/remove', { id })
+  assert.equal((await checked('health')).endpoint, base)
+  assert.equal(calls.at(-1).authorization, 'Bearer ' + envKey)
+  await checked('settings/profiles/activate', { id }, 404)
+})
+test('任务提交后禁止增删切换命名连接，仍允许只读检查', async (t) => {
+  const { api, base } = await fixture(t)
+  const saved = await api('settings/profiles/save', { name: '当前配置', base })
+  const { graph } = await api('state')
+  await api('jobs', {
+    id: 'test_busy',
+    projectId: graph.id,
+    revision: graph.revision,
+    nodeId: graph.nodes.find((n) => n.data.kind === 'generate').id,
+  })
+  await api('settings/profiles/save', { name: '新配置', base }, 409)
+  await api('settings/profiles/activate', { id: 'default' }, 409)
+  await api('settings/profiles/remove', { id: saved.activeId }, 409)
+  assert.deepEqual(await api('settings/profiles'), saved)
+})

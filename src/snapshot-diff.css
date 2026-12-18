@@ -1,0 +1,183 @@
+.dialog.studio-snapshots:has(.snap-diff) {
+  width: min(880px, 95vw);
+}
+.snap-diff-head,
+.snap-diff-info,
+.snap-diff-filters,
+.snap-diff-row > button,
+.snap-list-tools {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+}
+.snap-diff-head,
+.snap-diff-info {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.snap-diff-head span,
+.snap-diff-info span,
+.snap-diff-note {
+  font-size: 12px;
+  color: #aaa7b9;
+}
+.snap-pickers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: end;
+  background: #ffffff04;
+  padding: 14px;
+  border-radius: 11px;
+  margin: 16px 0;
+}
+.snap-pickers label {
+  font-size: 12px;
+  color: #bfadf8;
+  min-width: 0;
+}
+.snap-pickers select {
+  width: 100%;
+  margin-top: 6px;
+  text-overflow: ellipsis;
+}
+.snap-pickers .icon {
+  height: 38px;
+}
+.snap-diff-filters {
+  flex-wrap: wrap;
+  margin: 14px 0;
+  gap: 5px;
+}
+.snap-diff-filters button {
+  color: #bcbacc;
+  background: #ffffff08;
+  height: 29px;
+  padding: 0 9px;
+}
+.snap-diff-filters [aria-pressed='true'] {
+  background: #ab8bff2b;
+  color: #d9c6ff;
+}
+.snap-diff-row {
+  margin-top: 8px;
+  border: 1px solid #3e3d46;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.snap-diff-row > button {
+  width: 100%;
+  justify-content: start;
+  padding: 12px;
+  background: #ffffff04;
+  border-radius: 0;
+}
+.snap-diff-row > button svg {
+  color: #c9b9fc;
+  flex: none;
+}
+.snap-diff-row > button[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+.snap-diff-row strong {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+.snap-diff-position {
+  font-size: 12px;
+  color: #aaa7bc;
+  font-variant-numeric: tabular-nums;
+}
+.snap-diff-row > button small {
+  margin-left: auto;
+  font-size: 12px;
+  color: #cfbdff;
+  max-width: 55%;
+  white-space: normal;
+  text-align: right;
+}
+.snap-diff-row > button small[data-kind='新增'] {
+  color: #83ddb8;
+}
+.snap-diff-row > button small[data-kind='移除'] {
+  color: #ffad98;
+}
+.snap-diff-field {
+  display: grid;
+  grid-template-columns: 65px repeat(2, minmax(0, 1fr));
+  border-top: 1px solid #393842;
+  background: #17171c4d;
+  padding: 11px 12px;
+  gap: 10px;
+}
+.snap-diff-field b {
+  font-size: 12px;
+  color: #b9b6ca;
+  font-weight: 500;
+}
+.snap-diff-value {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  user-select: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.snap-diff-value:last-child {
+  border-left: 1px solid #43424a;
+  padding-left: 10px;
+}
+.snap-diff-value small {
+  color: #a8a5b8;
+  font-variant-numeric: tabular-nums;
+}
+.snap-diff-value mark {
+  color: #ffc8ac;
+  background: #784b3a78;
+  border-radius: 3px;
+}
+.snap-diff-value:last-child mark {
+  color: #a9f3ce;
+  background: #29715169;
+}
+@media (max-width: 620px) {
+  .snap-pickers {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    padding: 9px;
+    gap: 8px;
+  }
+  .snap-pickers .icon {
+    grid-area: 1/2/3/3;
+  }
+  .snap-diff-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .snap-diff-value:last-child {
+    border-left: none;
+    padding-left: 0;
+  }
+  .snap-diff-row > button {
+    padding: 10px 6px;
+    gap: 6px;
+  }
+  .snap-diff-row > button small {
+    max-width: 43%;
+  }
+  .snap-diff-filters button {
+    padding: 0 7px;
+  }
+}
+
+.snap-diff-row > button small > span {
+  display: inline-block;
+  white-space: nowrap;
+}

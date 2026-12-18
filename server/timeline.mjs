@@ -8,6 +8,8 @@ import { promisify } from 'node:util'
 import { timeline, exportProblem } from '../shared/timeline.mjs'
 import { validId } from '../shared/graph.mjs'
 import { fail } from './store.mjs'
+import { exportRequest, resolveMix, mixArguments } from './finishing.mjs'
+import { frameCount, sourceFrame } from '../shared/finishing.mjs'
 
 const exec = promisify(execFile)
 
@@ -22,16 +24,25 @@ export function resolveClips(store, request) {
   const limit = exportProblem(clips.length, 0)
   if (limit) fail(limit)
   const { shots } = timeline(graph, store.allAssets(), store.projectRuns(projectId))
-  const available = new Map(shots.map((s) => [s.id, s.video]))
+  const available = new Map(shots.map((s) => [s.id, s]))
   let total = 0
   const files = clips.map((clip) => {
-    const video = available.get(clip?.nodeId)
+    const shot = available.get(clip?.nodeId)
+    const video = shot?.video
     if (!video || video.id !== clip.assetId) fail('镜头已更新或不可用，请重新确认时间线', 409)
+    if (shot.cut?.start !== clip.start || shot.cut?.end !== clip.end)
+      fail('裁切范围已更新，请重新确认时间线', 409)
     available.delete(clip.nodeId)
-    total += video.duration
+    total += frameCount(shot.duration) / 24
     if (!video.width || !video.height || video.width * video.height > 4096 * 4096)
       fail('镜头尺寸超出本机粗剪范围')
-    return { path: store.pathFor(video), width: video.width, height: video.height, duration: video.duration }
+    return {
+      path: store.pathFor(video),
+      width: video.width,
+      height: video.height,
+      duration: shot.duration,
+      start: shot.cut?.start || 0,
+    }
   })
   const problem = exportProblem(files.length, total)
   if (problem) fail(problem)
@@ -56,7 +67,7 @@ async function command(binary, args, signal) {
 
 // Normalize one file at a time to bound decoder memory. PCM intermediates
 // avoid per-clip AAC priming offsets, and only the final mux encodes AAC.
-export async function renderClips(files, folder, signal) {
+export async function renderClips(files, folder, signal, mix) {
   const ffmpeg = process.env.FFMPEG || 'ffmpeg'
   const ffprobe = process.env.FFPROBE || 'ffprobe'
   const first = files[0]
@@ -89,7 +100,12 @@ export async function renderClips(files, folder, signal) {
         )
       ).trim() !== ''
     const name = i + '.mkv'
-    const duration = (Math.max(1, Math.round(24 * clip.duration)) / 24).toFixed(6)
+    // A video can end before its soundtrack, or vice versa. Normalize and pad
+    // both streams before cutting. The output duration still bounds the mux.
+    const start = clip.start || 0
+    const trim = start ? 'trim=start_frame=' + sourceFrame(start) + ',setpts=PTS-STARTPTS,' : ''
+    const audioTrim = start ? ',atrim=start=' + start.toFixed(6) + ',asetpts=PTS-STARTPTS' : ''
+    const duration = (frameCount(clip.duration) / 24).toFixed(6)
     await command(
       ffmpeg,
       [
@@ -109,7 +125,9 @@ export async function renderClips(files, folder, signal) {
         '-map_chapters',
         '-1',
         '-vf',
-        'setpts=PTS-STARTPTS,fps=24,scale=' +
+        'setpts=PTS-STARTPTS,fps=24,tpad=stop_mode=clone:stop=-1,' +
+          trim +
+          'scale=' +
           w +
           ':' +
           h +
@@ -117,10 +135,9 @@ export async function renderClips(files, folder, signal) {
           w +
           ':' +
           h +
-          ':(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop_duration=' +
-          duration,
+          ':(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p',
         '-af',
-        'asetpts=PTS-STARTPTS,aresample=48000,apad',
+        'asetpts=PTS-STARTPTS,aresample=48000,apad' + audioTrim,
         '-t',
         duration,
         '-c:v',
@@ -162,10 +179,11 @@ export async function renderClips(files, folder, signal) {
       '1',
       '-i',
       manifest,
-      '-map',
-      '0:v:0',
-      '-map',
-      '0:a:0',
+      ...mixArguments(mix),
+      '-map_metadata',
+      '-1',
+      '-map_chapters',
+      '-1',
       '-c:v',
       'copy',
       '-c:a',
@@ -183,17 +201,20 @@ export async function renderClips(files, folder, signal) {
 
 export function registerTimeline(app, store) {
   let busy = false
-  app.post('/api/timeline/export', async (req, res) => {
+  // Older services must reject a trimmed export instead of silently rendering full files.
+  app.post(['/api/timeline/export', '/api/timeline/export-cut'], async (req, res) => {
     if (busy) fail('本机正在导出另一条时间线，请稍后再试', 409)
-    const files = resolveClips(store, req.body)
     busy = true
     const controller = new AbortController()
     const abort = () => controller.abort()
     res.once('close', abort)
     let dir
     try {
+      const { body, uploads } = await exportRequest(req, controller.signal)
+      const files = resolveClips(store, body)
       dir = await mkdtemp(join(tmpdir(), 'canvas-export-'))
-      const file = await renderClips(files, dir, controller.signal)
+      const mix = await resolveMix(store, body.mix, uploads, dir, controller.signal, command)
+      const file = await renderClips(files, dir, controller.signal, mix)
       const { size } = await stat(file)
       res.set({
         'Content-Type': 'video/mp4',

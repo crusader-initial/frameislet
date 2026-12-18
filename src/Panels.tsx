@@ -51,31 +51,51 @@ import { RunHelp } from './Generation'
 
 import { Settings } from './Settings'
 import { Review } from './Review'
+import { Guide, EnglishGuide } from './Guide'
+import { changeLabels, language, statusLabel, t, takeLabel } from './language'
 import { Library } from './Workspace'
 const titles = {
-  frame: '视频取帧',
-  variants: '多种子试片',
-  snapshots: '整集快照',
-  storage: '素材空间',
-  repeat: '这组输入已经生成过',
-  clips: '下载单镜成片',
-  queue: '批量生成',
-  timeline: '整集时间线',
-  compare: '双版本对比',
-  shot: '镜头编辑',
-  script: '场次剧本',
-  history: '生成记录',
-  review: '镜头检查',
-  assets: '素材库',
-  params: '生成参数',
-  context: '生成上下文',
-  settings: '模型连接',
-  rename: '重命名',
-  media: '素材预览',
-  templates: '模板库',
-  help: '画布指南',
-  prompt: '编辑提示词',
-  new: '新建画布',
+  catalog: t('项目资产', 'Project assets'),
+  frame: t('视频取帧', 'Extract frame'),
+  variants: t('多种子试片', 'Seed trials'),
+  snapshots: t('整集快照', 'Snapshots'),
+  storage: t('素材空间', 'Media storage'),
+  repeat: t('这组输入已经生成过', 'These inputs have been rendered before'),
+  clips: t('下载单镜成片', 'Download a shot'),
+  queue: t('批量生成', 'Batch'),
+  timeline: t('整集时间线', 'Episode timeline'),
+  compare: t('双版本对比', 'Compare takes'),
+  shot: t('镜头编辑', 'Shot editor'),
+  script: t('场次剧本', 'Scene script'),
+  history: t('生成记录', 'History'),
+  review: t('镜头检查', 'Review'),
+  assets: t('素材库', 'Media library'),
+  params: t('生成参数', 'Render settings'),
+  context: t('生成上下文', 'Render inputs'),
+  settings: t('模型连接', 'Model connection'),
+  rename: t('重命名', 'Rename'),
+  media: t('素材预览', 'Media preview'),
+  templates: t('模板库', 'Templates'),
+  help: t('画布指南', 'Guide & language'),
+  prompt: t('编辑提示词', 'Edit prompt'),
+  new: t('新建画布', 'New canvas'),
+}
+const mediaTabs = {
+  '': t('全部', 'All'),
+  image: t(kindName.image, 'Images'),
+  video: t(kindName.video, 'Videos'),
+  audio: t(kindName.audio, 'Audio'),
+}
+const mediaName = (a: Asset) => (a.generated ? t(shortName(a), 'Video · ' + a.id.slice(0, 5)) : shortName(a))
+const exampleTitles: Record<string, string> = {
+  boat: 'Single image · Drifting paper boat',
+  pair: 'Two images · Subject and setting',
+  video: 'Video · Reimagine a clip',
+  scene: 'Image and video · Change the scene, keep the motion',
+  sound: 'Image and audio · Ambient sound',
+  dub: 'Video and audio · Audiovisual references',
+  mix: 'Image, video and audio · All references',
+  portrait: 'Single image · Portrait video',
 }
 type Props = {
   parent?: Overlay
@@ -109,14 +129,27 @@ function RepeatPanel({
   const match = take?.matches.at(-1)
   const run = match?.run
   const [seed, roll] = useState(() => freshSeed(runs, id, shot?.data.seed ?? 0))
-  if (!take || !match || !run || !shot) return <p>镜头已变化，请关闭后重新查看。</p>
+  if (!take || !match || !run || !shot)
+    return <p>{t('镜头已变化，请关闭后重新查看。', 'This shot has changed. Close and reopen this panel.')}</p>
   const same = take.matches.filter((v) => v.asset.id === match.asset.id)
   const amount = take.matches.length
   function useExisting() {
     if (!take || !match) return
+    if (take.current?.finalized && !match.current)
+      return notify(
+        t(
+          '本镜已定稿，在镜头编辑器里可预览或更换定稿',
+          'This shot has a final take. Preview or replace it in the shot editor.',
+        ),
+      )
     if (!match.current) edit(take.resultId, selectVersion(match.id))
     close()
-    notify('已使用 ' + match.label + '，没有提交新任务')
+    notify(
+      t(
+        '已使用 ' + match.label + '，没有提交新任务',
+        'Using ' + takeLabel(match.label) + '. No new job submitted.',
+      ),
+    )
   }
   return (
     <>
@@ -128,40 +161,66 @@ function RepeatPanel({
           preload="metadata"
           key={match.id}
           src={match.asset.url + '#t=0.1'}
-          aria-label={'预览 ' + match.label}
+          aria-label={t('预览 ', 'Preview ') + takeLabel(match.label)}
         />
         <div>
           <h4>{shot.data.title}</h4>
-          <p>提示词、参考素材和参数与 {match.label} 相同。直接使用已有版本无需再次生成。</p>
+          <p>
+            {t(
+              '提示词、参考素材和参数与 ' + match.label + ' 相同。直接使用已有版本无需再次生成。',
+              'The prompt, media and settings match ' +
+                takeLabel(match.label) +
+                '. Reuse this take to skip rendering.',
+            )}
+          </p>
           <div className="repeat-facts">
             <span>{run.input.ratio}</span>
-            <span>{run.input.duration} 秒</span>
-            <span>{run.input.steps} 步</span>
-            <span>种子 {run.input.seed}</span>
+            <span>
+              {run.input.duration}
+              {t(' 秒', ' s')}
+            </span>
+            <span>
+              {run.input.steps}
+              {t(' 步', ' steps')}
+            </span>
+            <span>
+              {t('种子', 'Seed')} {run.input.seed}
+            </span>
           </div>
           {run.updated && (
             <small>
-              {match.label} 生成用时 {elapsedTime(run.updated - run.created)}
+              {takeLabel(match.label)} {t('生成用时', 'render time')} {elapsedTime(run.updated - run.created)}
             </small>
           )}
         </div>
       </div>
       {same.length > 1 ? (
         <div className="repeat-note">
-          {same.length > 4 ? same.length + ' 个版本' : same.map((v) => v.label).join('、')}{' '}
-          的视频文件完全相同。
+          {same.length > 4
+            ? same.length + t(' 个版本', ' takes')
+            : same.map((v) => takeLabel(v.label)).join(t('、', ', '))}{' '}
+          {t('的视频文件完全相同。', 'share the same video file.')}
         </div>
       ) : (
-        amount > 1 && <div className="repeat-note">已有 {amount} 个版本使用了这组输入。</div>
+        amount > 1 && (
+          <div className="repeat-note">
+            {t('已有 ' + amount + ' 个版本使用了这组输入。', amount + ' takes already use these inputs.')}
+          </div>
+        )
       )}
       <div className="seed-variant">
         <div>
-          <strong>想试试不同的画面？</strong>
-          <p>换种子会保留提示词和素材。重新生成会占用算力。</p>
+          <strong>{t('想试试不同的画面？', 'Try another look?')}</strong>
+          <p>
+            {t(
+              '换种子会保留提示词和素材。重新生成会占用算力。',
+              'A new seed keeps the prompt and media. Rendering again uses computing resources.',
+            )}
+          </p>
         </div>
         <button
           className="minor"
-          title="随机换一个种子，不提交生成"
+          title={t('随机换一个种子，不提交生成', 'Pick a random seed without rendering')}
           disabled={!!busy}
           onClick={() => roll(freshSeed(runs, id, seed))}
         >
@@ -171,14 +230,14 @@ function RepeatPanel({
       </div>
       <div className="repeat-actions">
         <button className="minor repeat-use" autoFocus onClick={useExisting}>
-          {match.current ? '保留' : '使用'} {match.label}
+          {match.current ? t('保留', 'Keep') : t('使用', 'Use')} {takeLabel(match.label)}
         </button>
         <button
           className="minor repeat-original"
           disabled={!!busy}
           onClick={() => generate(id, reviewed, { version: match.id })}
         >
-          按原参数生成
+          {t('按原参数生成', 'Render again')}
         </button>
         <button
           className="primary repeat-new"
@@ -186,7 +245,7 @@ function RepeatPanel({
           onClick={() => generate(id, reviewed, { version: match.id, seed })}
         >
           <Dices />
-          换种子生成
+          {t('换种子生成', 'Render with new seed')}
         </button>
       </div>
     </>
@@ -199,10 +258,21 @@ function ClipPicker({ id, close }: { id: string; close: () => void }) {
     const take = takes.get(n.id)?.current
     return take ? [{ n, take }] : []
   })
-  if (!clips.length) return <p>还没有可下载的成片。生成完成后再来这里选择镜头。</p>
+  if (!clips.length)
+    return (
+      <p>
+        {t(
+          '还没有可下载的成片。生成完成后再来这里选择镜头。',
+          'No videos to download yet. Choose a shot here once rendering finishes.',
+        )}
+      </p>
+    )
   return (
     <>
-      <p>{id ? '所选镜头还没有成片。' : ''}请选择要下载的镜头，文件使用卡片当前选中的版本。</p>
+      <p>
+        {id ? t('所选镜头还没有成片。', 'This shot has no video yet. ') : ''}
+        {t('请选择要下载的镜头，文件使用卡片当前选中的版本。', 'Choose a shot to download its active take.')}
+      </p>
       {clips.map(({ n, take }) => (
         <button
           key={n.id}
@@ -214,7 +284,7 @@ function ClipPicker({ id, close }: { id: string; close: () => void }) {
         >
           <Thumb asset={take.asset} />
           <strong>{n.data.title}</strong>
-          <span>{take.label}</span>
+          <span>{takeLabel(take.label)}</span>
           <ArrowDownToLine />
         </button>
       ))}
@@ -230,47 +300,64 @@ function ContextPanel({ id, notify }: { id: string; notify: Props['notify'] }) {
   const body = fields(input)
   const key = fileKey(refs.filter((r) => r.kind !== 'text'))
   const preview = input.files
-    .map((f) => key + ' = ' + (getAsset(assets, f.id)?.name || '缺失'))
+    .map((f) => key + ' = ' + (getAsset(assets, f.id)?.name || t('缺失', 'Missing')))
     .concat(Object.entries(body).map(([k, v]) => k + ' = ' + v))
     .join('\n')
   return (
     <>
       {error && (
         <div role="alert" className="task-help" data-tone="bad">
-          <strong>暂时无法生成</strong>
-          <div>{error}</div>
+          <strong>{t('暂时无法生成', 'Cannot render yet')}</strong>
+          <div>{statusLabel(error)}</div>
         </div>
       )}
       {!!take?.changes.length && (
         <div className="repeat-note">
-          与当前成片 {take.current?.label} 相比，{take.changes.join('、')}已变化。原成片仍可使用。
+          {t(
+            '与当前成片 ' +
+              (take.current?.label || '') +
+              ' 相比，' +
+              changeLabels(take.changes) +
+              '已变化。原成片仍可使用。',
+            changeLabels(take.changes) +
+              ' changed since the current take ' +
+              (takeLabel(take.current?.label) || '') +
+              '. You can still use it.',
+          )}
         </div>
       )}
       <p>
-        调整素材顺序时，镜头提示词里的编号会跟随素材更新。上游文本按列表顺序拼接在前，里面的编号需手动核对。
+        {t(
+          '调整素材顺序时，镜头提示词里的编号会跟随素材更新。上游文本按列表顺序拼接在前，里面的编号需手动核对。',
+          'Reordering media updates the numbers in the shot prompt. Text nodes are prepended in list order. Check the numbers in those nodes manually.',
+        )}
       </p>
       {refs.map((r, i) => (
         <div key={r.source} className="ref-row">
           <div className="mini">{r.kind === 'text' ? 'T' : <Thumb asset={r.asset} />}</div>
           <span>{r.label}</span>
           <strong>{r.title}</strong>
-          <Button title="上移" disabled={!i} onClick={() => order(id, i, i - 1)}>
+          <Button title={t('上移', 'Move up')} disabled={!i} onClick={() => order(id, i, i - 1)}>
             <ArrowUp />
           </Button>
-          <Button title="下移" disabled={i === refs.length - 1} onClick={() => order(id, i, i + 1)}>
+          <Button
+            title={t('下移', 'Move down')}
+            disabled={i === refs.length - 1}
+            onClick={() => order(id, i, i + 1)}
+          >
             <ArrowDown />
           </Button>
-          <Button title="移除引用" onClick={() => disconnect(r.source, id)}>
+          <Button title={t('移除引用', 'Remove reference')} onClick={() => disconnect(r.source, id)}>
             <X />
           </Button>
         </div>
       ))}
       <button className="minor" onClick={() => open({ type: 'assets', id })}>
         <Plus />
-        添加素材
+        {t('添加素材', 'Add media')}
       </button>
-      <h4>最终提示词</h4>
-      <p className="full-prompt">{input.prompt || '尚未填写'}</p>
+      <h4>{t('最终提示词', 'Final prompt')}</h4>
+      <p className="full-prompt">{input.prompt || t('尚未填写', 'No prompt yet')}</p>
       <details>
         <summary>POST /v1/videos · multipart/form-data</summary>
         <pre>{preview}</pre>
@@ -279,12 +366,12 @@ function ContextPanel({ id, notify }: { id: string; notify: Props['notify'] }) {
           onClick={() =>
             navigator.clipboard
               .writeText(preview)
-              .then(() => notify('已复制请求字段'))
-              .catch(() => notify('无法访问剪贴板'))
+              .then(() => notify(t('已复制请求字段', 'Request fields copied')))
+              .catch(() => notify(t('无法访问剪贴板', 'Clipboard unavailable')))
           }
         >
           <Copy />
-          复制字段
+          {t('复制字段', 'Copy fields')}
         </button>
       </details>
     </>
@@ -309,25 +396,28 @@ function Version({
   return (
     <section className="version">
       <div className="row">
-        {take && <span className="version-number">{take.label}</span>}
+        {take && <span className="version-number">{takeLabel(take.label)}</span>}
         <b title={shot?.data.title} className="task-name">
-          {shot?.data.title || '已移除的镜头'}
+          {shot?.data.title || t('已移除的镜头', 'Removed shot')}
         </b>
-        {take?.current && <small className="in-use">使用中</small>}
+        {take?.current && <small className="in-use">{t('使用中', 'Active')}</small>}
         <span className="spacer" />
-        <small>{new Date(run.created).toLocaleString('zh-CN', { hour12: false })}</small>
+        <small>{new Date(run.created).toLocaleString(t('zh-CN', 'en-GB'), { hour12: false })}</small>
       </div>
       {!take && <RunHelp run={run} offline={offline} />}
       {run.videoId && (
         <div className="job-id">
-          <span>任务 ID　{run.videoId}</span>
+          <span>
+            {t('任务 ID　', 'Job ID ')}
+            {run.videoId}
+          </span>
           <Button
-            title="复制任务 ID"
+            title={t('复制任务 ID', 'Copy job ID')}
             onClick={() =>
               navigator.clipboard
                 .writeText(run.videoId!)
-                .then(() => notify('已复制任务 ID'))
-                .catch(() => notify('请选中任务 ID 手动复制'))
+                .then(() => notify(t('已复制任务 ID', 'Job ID copied')))
+                .catch(() => notify(t('请选中任务 ID 手动复制', 'Select the job ID and copy it manually.')))
             }
           >
             <Copy />
@@ -338,8 +428,8 @@ function Version({
         <div className="task-recovery">
           {!run.videoId && (
             <input
-              aria-label="远端任务 ID"
-              placeholder="核对后填写远端任务 ID"
+              aria-label={t('远端任务 ID', 'Remote job ID')}
+              placeholder={t('核对后填写远端任务 ID', 'Enter the verified remote job ID')}
               value={videoId}
               onChange={(e) => set(e.target.value)}
             />
@@ -349,14 +439,19 @@ function Version({
             disabled={!run.videoId && !videoId.trim()}
             onClick={() => resume(run, videoId.trim())}
           >
-            恢复查询
+            {t('恢复查询', 'Resume tracking')}
           </button>
           {latest && shot && !busy && (
             <details>
-              <summary>需要重新生成？</summary>
-              <p>请先确认原任务没有在运行。重新生成会使用当前镜头参数，再次占用算力。</p>
+              <summary>{t('需要重新生成？', 'Render again?')}</summary>
+              <p>
+                {t(
+                  '请先确认原任务没有在运行。重新生成会使用当前镜头参数，再次占用算力。',
+                  'First confirm the original job has stopped. A new render will use the current shot settings and more computing resources.',
+                )}
+              </p>
               <button className="minor" onClick={() => generate(run.nodeId, true)}>
-                已核对，重新生成
+                {t('已核对，重新生成', 'Confirmed, render again')}
               </button>
             </details>
           )}
@@ -366,17 +461,17 @@ function Version({
         <div className="row task-options">
           {info.action === 'settings' && (
             <button className="minor" onClick={() => open({ type: 'settings' })}>
-              检查连接
+              {t('检查连接', 'Check connection')}
             </button>
           )}
           {shot && (
             <button className="minor" onClick={() => open({ type: 'context', id: run.nodeId })}>
-              检查输入
+              {t('检查输入', 'Check inputs')}
             </button>
           )}
           {shot && latest && (
             <button className="minor" disabled={!!busy} onClick={() => generate(run.nodeId)}>
-              按当前设置重新生成
+              {t('按当前设置重新生成', 'Render with current settings')}
             </button>
           )}
         </div>
@@ -396,12 +491,14 @@ function Version({
         ))}
       </div>
       <small>
-        {p.ratio}　{p.duration}s　{p.steps} 步　种子 {p.seed}
+        {p.ratio}　{p.duration}s　{p.steps}
+        {t(' 步　种子 ', ' steps · Seed ')}
+        {p.seed}
       </small>
       <div className="row wrap">
         {node && (
           <Button
-            title="定位节点"
+            title={t('定位节点', 'Locate node')}
             onClick={() => {
               close()
               locate(run.nodeId)
@@ -414,12 +511,13 @@ function Version({
           <button
             className="minor"
             onClick={() => {
+              if (node.data.finalized) return open({ type: 'shot', id: run.nodeId, previewId: run.id })
               edit(node.id, selectVersion(run.id))
               close()
               locate(node.id)
             }}
           >
-            使用该版本
+            {node.data.finalized ? t('查看候选', 'Preview take') : t('使用该版本', 'Use take')}
           </button>
         )}
         {node && (
@@ -433,21 +531,24 @@ function Version({
                 steps: settings.steps,
                 duration: settings.duration,
               })
-              notify('已套用画幅、时长、步数和种子')
+              notify(t('已套用画幅、时长、步数和种子', 'Applied aspect ratio, duration, steps and seed.'))
             }}
           >
-            复用参数
+            {t('复用参数', 'Reuse settings')}
           </button>
         )}
         <button
           className="minor"
-          title="从本次的完整提示词、参考素材和参数创建新的镜头，不自动生成"
+          title={t(
+            '从本次的完整提示词、参考素材和参数创建新的镜头，不自动生成',
+            'Create a shot with the full prompt, references and settings from this job. Rendering stays manual.',
+          )}
           onClick={() => restoreShot(run)}
         >
-          还原为新镜头
+          {t('还原为新镜头', 'Restore as new shot')}
         </button>
         {asset && (
-          <Button title="下载本版本" onClick={() => download(asset.url, asset.name)}>
+          <Button title={t('下载本版本', 'Download take')} onClick={() => download(asset.url, asset.name)}>
             <ArrowDownToLine />
           </Button>
         )}
@@ -486,7 +587,7 @@ export function Panel({
     (a) =>
       (!replacing || replacing === a.kind) &&
       (!tab || a.kind === tab) &&
-      [a.name, shortName(a)].join(' ').toLowerCase().includes(text.toLowerCase()),
+      [a.name, mediaName(a)].join(' ').toLowerCase().includes(text.toLowerCase()),
   )
   const history =
     type === 'history'
@@ -516,13 +617,13 @@ export function Panel({
       content = (
         <>
           <textarea
-            aria-label="场次剧本"
+            aria-label={t('场次剧本', 'Scene script')}
             value={data?.text || ''}
             onChange={(e) => edit(id, { text: e.target.value }, true)}
           />
           <div className="modal-actions">
             <button className="primary" onClick={close}>
-              完成
+              {t('完成', 'Done')}
             </button>
           </div>
         </>
@@ -553,16 +654,16 @@ export function Panel({
                 }
               >
                 <Camera />
-                取帧
+                {t('取帧', 'Extract frame')}
               </button>
             )}
-            <Button title="下载素材" onClick={() => download(asset.url, asset.name)}>
+            <Button title={t('下载素材', 'Download media')} onClick={() => download(asset.url, asset.name)}>
               <ArrowDownToLine />
             </Button>
           </div>
         </div>
       ) : (
-        <p>找不到这份素材</p>
+        <p>{t('找不到这份素材', 'Media not found')}</p>
       )
       break
     case 'assets':
@@ -575,26 +676,48 @@ export function Panel({
               onClick={() => open({ type: 'storage' })}
             >
               <HardDrive />
-              素材空间
+              {t('素材空间', 'Media storage')}
+            </button>
+          )}
+          {!replacing && (
+            <button
+              className="minor block"
+              style={{ marginBottom: 10 }}
+              onClick={() => open({ type: 'catalog', id: id || undefined })}
+            >
+              {t('项目资产 · 角色 / 场景', 'Project assets · Characters and scenes')}
             </button>
           )}
           <button className="primary block" onClick={addFiles}>
             <Upload />
-            上传素材
+            {t('上传素材', 'Upload media')}
           </button>
           <p>
             {replacing
-              ? '选择同类型素材替换「' + data!.title + '」，保留连线和编号'
+              ? t(
+                  '选择同类型素材替换「' + data!.title + '」，保留连线和编号',
+                  'Choose a file of the same type to replace “' +
+                    data!.title +
+                    '”. Links and numbering stay intact.',
+                )
               : id
-                ? '选择一份素材连接到当前生成节点'
-                : '选择素材添加到画布，或直接拖入本地文件'}
+                ? t('选择一份素材连接到当前生成节点', 'Choose a file to connect to the current generator.')
+                : t(
+                    '选择素材添加到画布，或直接拖入本地文件',
+                    'Choose media to add to the canvas or drop local files here.',
+                  )}
           </p>
-          <input type="search" placeholder="搜索素材" value={text} onChange={(e) => set(e.target.value)} />
+          <input
+            type="search"
+            placeholder={t('搜索素材', 'Search media')}
+            value={text}
+            onChange={(e) => set(e.target.value)}
+          />
           {!replacing && (
             <div className="tabs">
-              {['', 'image', 'video', 'audio'].map((k) => (
+              {Object.entries(mediaTabs).map(([k, label]) => (
                 <button key={k} className={k === tab ? 'active' : ''} onClick={() => choose(k)}>
-                  {kindName[k as Asset['kind']] || '全部'}
+                  {label}
                 </button>
               ))}
             </div>
@@ -606,11 +729,11 @@ export function Panel({
                   <Thumb asset={a} />
                   {a.duration && <small>{timeText(a.duration)}</small>}
                 </div>
-                <span>{shortName(a)}</span>
+                <span>{mediaName(a)}</span>
               </button>
             ))}
           </div>
-          {!filtered.length && <p>没有匹配的素材</p>}
+          {!filtered.length && <p>{t('没有匹配的素材', 'No matching media')}</p>}
         </>
       )
       break
@@ -621,15 +744,20 @@ export function Panel({
           {!!takes.length && (
             <button className="minor block" onClick={() => open({ type: 'compare', id })}>
               <Columns2 />
-              双版本对比
+              {t('双版本对比', 'Compare takes')}
             </button>
           )}
           {id && (
             <div className="row">
               <button className="minor" onClick={() => open({ type })}>
-                查看整个画布
+                {t('查看整个画布', 'All shots')}
               </button>
-              {results[0] && pinned(results[0].data, runs) && (
+              {results[0]?.data.finalized && (
+                <button className="minor" onClick={() => open({ type: 'shot', id })}>
+                  {t('管理定稿', 'Manage final take')}
+                </button>
+              )}
+              {results[0] && !results[0].data.finalized && pinned(results[0].data, runs) && (
                 <button
                   className="minor"
                   onClick={() => {
@@ -637,13 +765,18 @@ export function Panel({
                     close()
                   }}
                 >
-                  跟随最新成片
+                  {t('跟随最新成片', 'Follow latest take')}
                 </button>
               )}
             </div>
           )}
           {!local && !history.length && !originals.length && (
-            <p>还没有生成记录。每次生成都会保留提示词、输入、参数和成片。</p>
+            <p>
+              {t(
+                '还没有生成记录。每次生成都会保留提示词、输入、参数和成片。',
+                'No history yet. Each render saves the prompt, inputs, settings and video.',
+              )}
+            </p>
           )}
           {history.map((run) => (
             <Version key={run.id} take={numbered.get(run.id)} {...{ run, resume, locate, close, notify }} />
@@ -651,10 +784,10 @@ export function Panel({
           {originals.map(({ node: result, asset: clip, current }) => (
             <section className="version" key={result.id}>
               <div className="row">
-                <b className="version-number">V0 原版</b>
-                {current && <small className="in-use">使用中</small>}
+                <b className="version-number">{takeLabel('V0 原版')}</b>
+                {current && <small className="in-use">{t('使用中', 'Active')}</small>}
                 <span className="spacer" />
-                <small>导入成片</small>
+                <small>{t('导入成片', 'Imported video')}</small>
               </div>
               <button className="poster" onClick={() => open({ type: 'media', id: clip.id })}>
                 <Thumb asset={clip} />
@@ -665,7 +798,7 @@ export function Panel({
               </p>
               <div className="row wrap">
                 <Button
-                  title="定位节点"
+                  title={t('定位节点', 'Locate node')}
                   onClick={() => {
                     close()
                     locate(result.id)
@@ -676,14 +809,19 @@ export function Panel({
                 <button
                   className="minor"
                   onClick={() => {
+                    if (result.data.finalized)
+                      return open({ type: 'shot', id: result.data.owner, previewId: ORIGINAL })
                     edit(result.id, selectVersion(ORIGINAL))
                     close()
                     locate(result.id)
                   }}
                 >
-                  使用原版
+                  {result.data.finalized ? t('预览原版', 'Preview original') : t('使用原版', 'Use original')}
                 </button>
-                <Button title="下载原版" onClick={() => download(clip.url, clip.name)}>
+                <Button
+                  title={t('下载原版', 'Download original')}
+                  onClick={() => download(clip.url, clip.name)}
+                >
                   <ArrowDownToLine />
                 </Button>
               </div>
@@ -701,10 +839,10 @@ export function Panel({
           <Prompt id={id} large />
           <div className="modal-actions">
             <button className="minor" onClick={() => open({ type: 'context', id })}>
-              查看上下文
+              {t('查看上下文', 'Inspect inputs')}
             </button>
             <button className="primary" onClick={close}>
-              完成
+              {t('完成', 'Done')}
             </button>
           </div>
         </>
@@ -724,15 +862,15 @@ export function Panel({
             value={text}
             autoFocus
             onFocus={(e) => e.target.select()}
-            placeholder="输入画布名称"
+            placeholder={t('输入画布名称', 'Enter canvas name')}
             onChange={(e) => set(e.target.value)}
           />
           <div className="modal-actions">
             <button type="button" className="minor" onClick={close}>
-              取消
+              {t('取消', 'Cancel')}
             </button>
             <button className="primary" disabled={!text.trim()}>
-              {type === 'new' ? '创建' : '保存'}
+              {type === 'new' ? t('创建', 'Create') : t('保存', 'Save')}
             </button>
           </div>
         </form>
@@ -745,13 +883,13 @@ export function Panel({
           onSubmit={(e) => {
             e.preventDefault()
             if (!Number.isSafeInteger(+seed) || !Number.isSafeInteger(+steps))
-              return notify('种子与步数必须为安全整数')
+              return notify(t('种子与步数必须为安全整数', 'Seed and steps must be safe integers.'))
             edit(id, { seed: +seed, steps: +steps, ratio, duration })
             close()
           }}
         >
           <label>
-            画幅比例
+            {t('画幅比例', 'Aspect ratio')}
             <select value={ratio} onChange={(e) => setRatio(e.target.value)}>
               {ratios.map((r) => (
                 <option key={r}>{r}</option>
@@ -759,7 +897,11 @@ export function Panel({
             </select>
           </label>
           <label>
-            视频时长<span>{duration} 秒</span>
+            {t('视频时长', 'Duration')}
+            <span>
+              {duration}
+              {t(' 秒', ' s')}
+            </span>
             <input
               type="range"
               value={duration}
@@ -769,7 +911,7 @@ export function Panel({
             />
           </label>
           <label>
-            推理步数
+            {t('推理步数', 'Steps')}
             <input
               type="number"
               min="2"
@@ -780,7 +922,7 @@ export function Panel({
             />
           </label>
           <label>
-            随机种子
+            {t('随机种子', 'Random seed')}
             <div className="row">
               <input
                 type="number"
@@ -791,7 +933,7 @@ export function Panel({
                 onChange={(e) => setSeed(e.target.value)}
               />
               <Button
-                title="随机种子"
+                title={t('随机种子', 'Random seed')}
                 onClick={() => setSeed(String(Math.floor(Math.random() * 2147483647)))}
               >
                 <Dices />
@@ -799,15 +941,18 @@ export function Panel({
             </div>
           </label>
           <p>
-            Ref2VA · 短边 768 像素 · 24 fps
+            {t('Ref2VA · 短边 768 像素 · 24 fps', 'Ref2VA · 768 px on the short side · 24 fps')}
             <br />
-            默认 12 步。增加步数会延长生成时间。
+            {t(
+              '默认 12 步。增加步数会延长生成时间。',
+              'The default is 12 steps. Higher values take longer to render.',
+            )}
           </p>
           <div className="modal-actions">
             <button type="button" className="minor" onClick={close}>
-              取消
+              {t('取消', 'Cancel')}
             </button>
-            <button className="primary">应用参数</button>
+            <button className="primary">{t('应用参数', 'Apply settings')}</button>
           </div>
         </form>
       )
@@ -816,8 +961,13 @@ export function Panel({
       content = (
         <>
           <Library place={placeTemplate} />
-          <h4>从示例新建画布</h4>
-          <p>新建独立画布，点击生成后才会提交任务。</p>
+          <h4>{t('从示例新建画布', 'Create a canvas from an example')}</h4>
+          <p>
+            {t(
+              '新建独立画布，点击生成后才会提交任务。',
+              'Opens a new canvas. Rendering starts only when you click Render.',
+            )}
+          </p>
           <div className="templates">
             {cases.map((c) => (
               <button key={c.key} onClick={() => newProject(c.key)}>
@@ -826,7 +976,7 @@ export function Panel({
                     <Thumb key={f} asset={samples.find((a) => a.name === f) as Asset} />
                   ))}
                 </div>
-                <strong>{c.title}</strong>
+                <strong>{t(c.title, exampleTitles[c.key] || c.title)}</strong>
               </button>
             ))}
           </div>
@@ -839,61 +989,85 @@ export function Panel({
     case 'help':
       content = (
         <>
-          <h4>创建你的第一个镜头</h4>
-          <p>
-            把图片、视频、音频拖入画布。把卡片右侧的圆点拖到生成节点左侧，拖到空白处会新建生成分支。文本会加在提示词前，多个参考按连线顺序编号。
-          </p>
-          <p>
-            点击「查看上下文」核对输入。点击「生成视频」后，请等到出现「模型已接收」。此时可以继续编辑或关闭网页，保持本机画布服务运行即可。点击「生成记录」可核对任务
-            ID 和错误详情。
-          </p>
-          <p>
-            没有百分比时请看已用时间和最近更新时间。遇到「查询暂停」或「请核对」，先在生成记录里恢复查询，避免重复生成。
-          </p>
-          <h4>保留原片与切换版本</h4>
-          <p>
-            导入的成片保存在「V0 原版」。点击「重新生成」，成功后会增加 V1、V2
-            等版本。悬停可静音预览，点击切换下载、下游引用和时间线使用的版本。导出工程包会带上历史版本和参考素材。
-          </p>
-          <h4>整集快照和素材空间</h4>
-          <p>
-            点击左上角画布名称，为当前进度保存快照，或查看全部画布占用的素材空间。批量生成、试片和恢复前会自动留一份快照。
-          </p>
-          <h4>取帧和多种子试片</h4>
-          <p>
-            在成片卡点相机图标，截取首帧、尾帧或指定画面，接到下一镜。在生成卡点骰子图标，或打开「批量生成 →
-            多种子试片」为同一镜头生成多条候选。
-          </p>
-          <h4>分镜批量制作</h4>
-          <p>
-            输入和历史版本相同时，可以直接用已有成片，或换个种子再生成。看到「输入已改」，说明当前成片还没反映最新改动。到「镜头检查」查看差异，或在「批量生成」里点击「选已改动」。
-          </p>
-          <p>
-            打开「批量生成」，勾选镜头后先预检，再确认提交。队列逐镜运行，暂停或停止只影响后续镜头。使用「双版本对比」检查两个成片，再从「整集时间线」按顺序预览与导出。
-          </p>
-          {[
-            ['搜索画布', '⌘ / Ctrl K'],
-            ['编辑当前镜头', 'Enter'],
-            ['编辑器中切镜（输入框外）', 'Alt + ← / →'],
-            ['从镜头检查搜索框进入编辑', 'Shift + Enter'],
-            ['返回上一层', 'Esc'],
-            ['创建或管理分组', '⌘ / Ctrl G'],
-            ['平移画布', '空格 + 拖动 / H'],
-            ['缩放', '滚轮 / 双指捏合'],
-            ['框选 / 加选', 'V + 拖动 / Shift 点击'],
-            ['新建文本 / 视频生成', 'T / G'],
-            ['适应画布 / 100%', 'F / 1'],
-            ['生成当前节点', '⌘ Enter'],
-            ['撤销 / 重做', '⌘ Z / ⌘ ⇧ Z'],
-            ['复制 / 粘贴 / 创建副本', '⌘ C / ⌘ V / ⌘ D'],
-            ['删除所选节点或连线', 'Delete / ⌫'],
-            ['快捷键帮助', '?'],
-          ].map(([k, v]) => (
-            <div className="shortcut" key={k}>
-              <span>{k}</span>
-              <kbd>{v}</kbd>
-            </div>
-          ))}
+          <Guide
+            demo={() => newProject('walkthrough', t('纸船 · 双镜练习', 'Paper boat · Two-shot practice'))}
+          />
+          {language === 'en' ? (
+            <EnglishGuide />
+          ) : (
+            <>
+              <h4>创建你的第一个镜头</h4>
+              <p>
+                把图片、视频、音频拖入画布。把卡片右侧的圆点拖到生成节点左侧，拖到空白处会新建生成分支。文本会加在提示词前，多个参考按连线顺序编号。
+              </p>
+              <p>
+                点击「查看上下文」核对输入。点击「生成视频」后，请等到出现「模型已接收」。此时可以继续编辑或关闭网页，保持本机画布服务运行即可。点击「生成记录」可核对任务
+                ID 和错误详情。
+              </p>
+              <p>
+                没有百分比时请看已用时间和最近更新时间。遇到「查询暂停」或「请核对」，先在生成记录里恢复查询，避免重复生成。
+              </p>
+              <h4>保留原片与切换版本</h4>
+              <p>
+                导入的成片保存在「V0 原版」。点击「重新生成」，成功后会增加 V1、V2
+                等版本。悬停可静音预览，点击切换下载、下游引用和时间线使用的版本。导出工程包会带上历史版本和参考素材。
+              </p>
+              <p>
+                选定版本后，在镜头编辑器里点击「设为定稿」。再生成只增加候选，切换下拉框即可预览。确认更换定稿才会更新下游和时间线。星标和备注可逐版保存。
+              </p>
+              <h4>复用角色和场景</h4>
+              <p>
+                点击画布名称，打开「项目资产」。为角色、场景或道具保存多份参考。在提示词中输入 @
+                加名称，选择要连接的文件。更换参考时可以逐镜核对影响范围。
+              </p>
+              <h4>连续审片</h4>
+              <p>
+                时间线中按 E 编辑当前镜头，按 Esc
+                返回。用双镜循环检查衔接，裁切只调整入点和出点，原文件保持不变。
+              </p>
+              <h4>整集快照和素材空间</h4>
+              <p>
+                点击左上角画布名称，为当前进度保存快照，或查看全部画布占用的素材空间。批量生成、试片和恢复前会自动留一份快照。
+              </p>
+              <h4>取帧和多种子试片</h4>
+              <p>
+                在成片卡点相机图标，截取首帧、尾帧或指定画面，接到下一镜。在生成卡点骰子图标，或打开「批量生成
+                → 多种子试片」为同一镜头生成多条候选。
+              </p>
+              <h4>分镜批量制作</h4>
+              <p>
+                输入和历史版本相同时，可以直接用已有成片，或换个种子再生成。看到「输入已改」，说明当前成片还没反映最新改动。到「镜头检查」查看差异，或在「批量生成」里点击「选已改动」。
+              </p>
+              <p>
+                打开「批量生成」，勾选镜头后先预检，再确认提交。队列逐镜运行，暂停或停止只影响后续镜头。使用「双版本对比」检查两个成片，再从「整集时间线」按顺序预览与导出。
+              </p>
+              {[
+                ['搜索画布', '⌘ / Ctrl K'],
+                ['编辑当前镜头', 'Enter'],
+                ['编辑器中切镜（输入框外）', 'Alt + ← / →'],
+                ['从镜头检查搜索框进入编辑', 'Shift + Enter'],
+                ['返回上一层', 'Esc'],
+                ['锁定或解锁所选位置', 'L'],
+                ['拖动时暂停吸附', 'Alt'],
+                ['创建或管理分组', '⌘ / Ctrl G'],
+                ['平移画布', '空格 + 拖动 / H'],
+                ['缩放', '滚轮 / 双指捏合'],
+                ['框选 / 加选', 'V + 拖动 / Shift 点击'],
+                ['新建文本 / 视频生成', 'T / G'],
+                ['适应画布 / 100%', 'F / 1'],
+                ['生成当前节点', '⌘ Enter'],
+                ['撤销 / 重做', '⌘ Z / ⌘ ⇧ Z'],
+                ['复制 / 粘贴 / 创建副本', '⌘ C / ⌘ V / ⌘ D'],
+                ['删除所选节点或连线', 'Delete / ⌫'],
+                ['快捷键帮助', '?'],
+              ].map(([k, v]) => (
+                <div className="shortcut" key={k}>
+                  <span>{k}</span>
+                  <kbd>{v}</kbd>
+                </div>
+              ))}
+            </>
+          )}
         </>
       )
   }
@@ -909,18 +1083,19 @@ export function Panel({
           <strong>{type === 'shot' || type === 'script' ? data?.title : titles[type]}</strong>
           {parent ? (
             <button className="back-shot" onClick={close}>
-              返回{titles[parent.type]}
+              {t('返回', 'Back to ')}
+              {titles[parent.type]}
             </button>
           ) : (
             data?.shot &&
             type !== 'shot' &&
             type !== 'rename' && (
               <button className="back-shot" onClick={() => open({ type: 'shot', id })}>
-                返回分镜
+                {t('返回分镜', 'Back to shot')}
               </button>
             )
           )}
-          <Button title="关闭" onClick={close}>
+          <Button title={t('关闭', 'Close')} onClick={close}>
             <X />
           </Button>
         </header>

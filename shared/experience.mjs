@@ -3,7 +3,7 @@
 
 // Preserve a short path back to the user's work. Switching shots replaces
 // the current editor. Switching tools never builds a loop in the path.
-const parents = new Set(['review', 'shot', 'context', 'history', 'prompt', 'compare', 'assets'])
+const parents = new Set(['timeline', 'review', 'shot', 'context', 'history', 'prompt', 'compare', 'assets'])
 /** @param {Overlay[]} stack @param {Overlay|undefined} next @returns {Overlay[]} */
 export function openTool(stack, next) {
   if (!next) return []

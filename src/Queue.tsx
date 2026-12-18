@@ -1,3 +1,4 @@
+import { t, shotUnit, statusLabel } from './language'
 import { useContext, useEffect, useMemo, useState, useRef } from 'react'
 import {
   ArrowLeft,
@@ -32,8 +33,13 @@ import {
 import { Button, Studio, Thumb } from './Nodes'
 import { clock } from './Scenes'
 import './queue.css'
+import { BatchEdit } from './BatchEdit'
+import { batchEstimate } from '../shared/batch-edit.mjs'
+import type { Graph } from './model'
 
 type Props = {
+  ids?: string[]
+  apply: (next: Graph, msg: string) => void
   close: () => void
   start: (body: BatchRequest) => Promise<void>
   refresh: () => Promise<void>
@@ -52,27 +58,34 @@ type Plan = {
 type Settings = { base: string; model: string }
 type Control = 'pause' | 'resume' | 'skip' | 'stop' | 'retry'
 const queueState = {
-  running: '正在生成',
-  paused: '已暂停',
-  stopping: '等待当前镜头完成',
-  stopped: '已停止',
-  completed: '队列结束',
+  running: t('正在生成', 'Rendering'),
+  paused: t('已暂停', 'Paused'),
+  stopping: t('等待当前镜头完成', 'Finishing current shot'),
+  stopped: t('已停止', 'Stopped'),
+  completed: t('队列结束', 'Queue complete'),
 }
 const stepState = {
-  waiting: '待执行',
-  running: '生成中',
-  completed: '已完成',
-  failed: '需处理',
-  skipped: '已跳过',
+  waiting: t('待执行', 'Waiting'),
+  running: t('生成中', 'Rendering'),
+  completed: t('已完成', 'Done'),
+  failed: t('需处理', 'Check'),
+  skipped: t('已跳过', 'Skipped'),
 }
-const errorText = (e: unknown) => (e instanceof Error ? e.message : '操作失败，请检查画布服务')
+const errorText = (e: unknown) =>
+  e instanceof Error ? e.message : t('操作失败，请检查画布服务', 'Action failed. Check the canvas service.')
 const confirmation = {
-  stop: '将清空后续待执行镜头。当前已提交任务会继续查询，已生成的视频会保留。',
-  skip: '跳过此镜头和队列中依赖它的后续镜头？',
-  retry: '将重新提交这个镜头并继续剩余队列，可能再次消耗模型算力。',
+  stop: t(
+    '将清空后续待执行镜头。当前已提交任务会继续查询，已生成的视频会保留。',
+    'Clear all waiting shots? The submitted job will still be tracked. Completed videos will be kept.',
+  ),
+  skip: t('跳过此镜头和队列中依赖它的后续镜头？', 'Skip this shot and all queued shots that depend on it?'),
+  retry: t(
+    '将重新提交这个镜头并继续剩余队列，可能再次消耗模型算力。',
+    'Resubmit this shot and resume the queue? This may use additional compute.',
+  ),
 }
 
-export function Queue({ close, start, refresh, health, changeProject }: Props) {
+export function Queue({ ids, apply, close, start, refresh, health, changeProject }: Props) {
   const { graph, runs, assets, busy, queue, open, offline, takes } = useContext(Studio)
   const [config, setConfig] = useState<Settings>()
   const [err, setError] = useState('')
@@ -82,7 +95,8 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
   const [confirm, ask] = useState<{ action: 'skip' | 'retry' | 'stop'; item?: BatchItem }>()
   const [preview, setPreview] = useState<{ plan: Plan[]; config: Settings; id: string }>()
   const [picked, pick] = useState(
-    () => new Set(graph.nodes.filter((n) => n.data.kind === 'generate' && n.selected).map((n) => n.id)),
+    () =>
+      new Set(ids ?? graph.nodes.filter((n) => n.data.kind === 'generate' && n.selected).map((n) => n.id)),
   )
   const [scope, filter] = useState('')
   const running = batchActive(queue)
@@ -104,7 +118,7 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
           .filter((e) => e.target === n.id)
           .map((e) => graph.nodes.find((k) => k.id === e.source)?.data)
         const cover = media.find((r) => r?.kind === 'image')
-        const title = n.data.title || '未命名镜头'
+        const title = n.data.title || t('未命名镜头', 'Untitled shot')
         return {
           id: n.id,
           number: i + 1,
@@ -112,7 +126,9 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
           title,
           cover: getAsset(assets, cover?.assetId) || done,
           done: !!done,
+          fixed: !!result?.finalized,
           changed: !!takes.get(n.id)?.changes.length,
+          steps: n.data.steps,
           duration: n.data.duration || 0,
           ratio: n.data.ratio,
         }
@@ -135,6 +151,23 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
     void refresh().catch((e) => setError(errorText(e)))
   }
   useEffect(init, [])
+  const firstPreview = useRef(!!ids?.length)
+  useEffect(() => {
+    if (!firstPreview.current || !config || tracking) return
+    firstPreview.current = false
+    preflight()
+  }, [config, tracking])
+  const estimate = batchEstimate(runs, config, chosen)
+  const remaining =
+    same && queue && !queue.variants && queue.status === 'running'
+      ? batchEstimate(
+          runs,
+          { base: queue.endpoint, model: queue.model },
+          queue.items
+            .filter((i) => i.status === 'waiting')
+            .map((i) => shots.find((s) => s.id === i.nodeId) || {}),
+        )
+      : undefined
   function preflight() {
     if (!config || !chosen.length) return
     try {
@@ -224,12 +257,23 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
         if (e.target === e.currentTarget) leave()
       }}
     >
-      <section role="dialog" aria-modal="true" aria-label="批量生成" className="dialog queue-dialog">
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('批量生成', 'Batch')}
+        className="dialog queue-dialog"
+      >
         <header>
           <div className="row">
             <ListVideo />
-            <strong>批量生成</strong>
-            <small>{tracking ? '队列进度' : preview ? '02　确认输入' : '01　选择镜头'}</small>
+            <strong>{t('批量生成', 'Batch')}</strong>
+            <small>
+              {tracking
+                ? t('队列进度', 'Queue progress')
+                : preview
+                  ? t('02　确认输入', '02　Confirm inputs')
+                  : t('01　选择镜头', '01　Choose shots')}
+            </small>
           </div>
           <div className="row">
             {!tracking && !preview && (
@@ -238,7 +282,7 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                 onClick={() => open({ type: 'variants', id: chosen.length === 1 ? chosen[0].id : undefined })}
               >
                 <Dices />
-                多种子试片
+                {t('多种子试片', 'Seed trials')}
               </button>
             )}
             {tracking && same && queue?.variants && (
@@ -246,16 +290,16 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                 className="q-link"
                 onClick={() => open({ type: 'variants', id: queue.items[0].nodeId })}
               >
-                查看候选 <ChevronRight />
+                {t('查看候选', 'Candidates')} <ChevronRight />
               </button>
             )}
             {!tracking && queue && !preview && (
               <button className="q-link" onClick={() => showLast(true)}>
-                上次队列
+                {t('上次队列', 'Last queue')}
                 <ChevronRight />
               </button>
             )}
-            <Button title="关闭" onClick={leave}>
+            <Button title={t('关闭', 'Close')} onClick={leave}>
               <X />
             </Button>
           </div>
@@ -267,19 +311,29 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                 <b>{queueState[queue.status]}</b>
                 <span>{queue.projectName}</span>
                 <strong>
-                  {completed} / {queue.items.length} 完成
+                  {completed} / {queue.items.length} {t('完成', 'Done')}
                 </strong>
               </div>
               <progress max={queue.items.length} value={completed + skipped} />
               <div className="row">
                 <small>
-                  {queue.model || '服务默认模型'} · {queue.endpoint}
+                  {queue.model || t('服务默认模型', 'Default model')} · {queue.endpoint}
                 </small>
-                {skipped > 0 && <small>跳过 {skipped} 镜</small>}
+                {skipped > 0 && (
+                  <small>
+                    {t('跳过', 'Skipped')} {skipped} {shotUnit(skipped)}
+                  </small>
+                )}
               </div>
+              {remaining && (
+                <small>
+                  {t('排队中镜头预计还需', 'Estimated wait')} {clock(remaining.seconds)}
+                  {t('，不含正在执行的镜头', ' excluding the current shot')}
+                </small>
+              )}
               {!same && (
                 <button className="q-link" onClick={() => changeProject(queue.projectId)}>
-                  切换到该项目
+                  {t('切换到该项目', 'Switch to this project')}
                   <ChevronRight />
                 </button>
               )}
@@ -303,35 +357,40 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                     <div className="q-description">
                       <strong>{item.title}</strong>
                       <small>
-                        {item.seed !== undefined ? '种子 ' + item.seed + ' · ' : ''}
-                        {item.duration} 秒{' '}
-                        {item.dependsOn.length > 0 ? '· 依赖 ' + item.dependsOn.length + ' 镜' : ''}
+                        {item.seed !== undefined ? t('种子 ', 'Seed ') + item.seed + ' · ' : ''}
+                        {item.duration} {t('秒', 's')}{' '}
+                        {item.dependsOn.length > 0
+                          ? t('· 依赖 ', '· Depends on ') +
+                            item.dependsOn.length +
+                            ' ' +
+                            shotUnit(item.dependsOn.length)
+                          : ''}
                       </small>
                       {info && (
                         <small>
-                          {info.title} · {info.hint}
+                          {statusLabel(info.title)} · {statusLabel(info.hint)}
                         </small>
                       )}
                       {item.error &&
                         (info ? (
                           <details className="q-warning">
-                            <summary>查看原因</summary>
-                            {item.error}
+                            <summary>{t('查看原因', 'Details')}</summary>
+                            {statusLabel(item.error)}
                           </details>
                         ) : (
-                          <p className="q-warning">{item.error}</p>
+                          <p className="q-warning">{statusLabel(item.error)}</p>
                         ))}
                     </div>
                     <span className="q-state">
                       {item.status === 'running' && <LoaderCircle className="spin" />}
                       {item.status === 'completed' && <CheckCircle2 />}
                       {item.status === 'failed' && <CircleAlert />}
-                      {info?.label || stepState[item.status]}
+                      {statusLabel(info?.label) || stepState[item.status]}
                       {info?.progress !== undefined && ' ' + info.progress + '%'}
                     </span>
                     {same && item.jobId && (
                       <button className="q-link" onClick={() => open({ type: 'history', id: item.nodeId })}>
-                        记录
+                        {t('记录', 'History')}
                       </button>
                     )}
                   </div>
@@ -340,11 +399,14 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
             </div>
             <footer>
               {queue.error && queue.error !== failure?.error && (
-                <div className="q-warning">{queue.error}</div>
+                <div className="q-warning">{statusLabel(queue.error)}</div>
               )}
               {needsQuery && (
                 <div className="q-warning">
-                  请在对应镜头的生成记录中核对任务 ID 并恢复查询，避免重复提交。
+                  {t(
+                    '请在对应镜头的生成记录中核对任务 ID 并恢复查询，避免重复提交。',
+                    'Check the job ID in the shot history and resume tracking before submitting again.',
+                  )}
                 </div>
               )}
               {err && (
@@ -356,14 +418,19 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                 <div className="q-actions">
                   <small>{confirmation[confirm.action]}</small>
                   <button className="minor" onClick={() => ask(undefined)}>
-                    返回
+                    {t('返回', 'Back')}
                   </button>
                   <button
                     disabled={working}
                     className="primary"
                     onClick={() => control(confirm.action, confirm.item)}
                   >
-                    确认{confirm.action === 'stop' ? '停止' : confirm.action === 'skip' ? '跳过' : '重试'}
+                    {t('确认', 'Confirm ')}
+                    {confirm.action === 'stop'
+                      ? t('停止', 'Stop')
+                      : confirm.action === 'skip'
+                        ? t('跳过', 'Skip')
+                        : t('重试', 'Retry')}
                   </button>
                 </div>
               ) : (
@@ -372,23 +439,28 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                     <small>
                       {queue.status === 'paused'
                         ? runningItem
-                          ? '当前镜头会继续完成，后续暂停。'
-                          : '检查完毕后可继续执行。'
-                        : '关闭面板不影响后台执行。'}
+                          ? t('当前镜头会继续完成，后续暂停。', 'The queue will pause after this shot.')
+                          : t('检查完毕后可继续执行。', 'Resume when ready.')
+                        : t('关闭面板不影响后台执行。', 'The queue keeps running when you close this panel.')}
                     </small>
                   ) : (
-                    <small>成片与参数保留在对应镜头的生成记录中。</small>
+                    <small>
+                      {t(
+                        '成片与参数保留在对应镜头的生成记录中。',
+                        'Videos and settings are saved in each shot’s history.',
+                      )}
+                    </small>
                   )}
                   {running && queue.status !== 'stopping' && (
                     <button disabled={working} className="minor" onClick={() => ask({ action: 'stop' })}>
                       <Square />
-                      停止队列
+                      {t('停止队列', 'Stop queue')}
                     </button>
                   )}
                   {queue.status === 'running' && (
                     <button className="primary" disabled={working} onClick={() => control('pause')}>
                       <Pause />
-                      暂停队列
+                      {t('暂停队列', 'Pause')}
                     </button>
                   )}
                   {queue.status === 'paused' && failure && (
@@ -397,7 +469,7 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                       className="minor"
                       onClick={() => ask({ action: 'skip', item: failure })}
                     >
-                      跳过
+                      {t('跳过', 'Skip')}
                     </button>
                   )}
                   {queue.status === 'paused' && failure && failure.retryable && !needsQuery && (
@@ -406,13 +478,13 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                       disabled={working}
                       onClick={() => ask({ action: 'retry', item: failure })}
                     >
-                      重试此镜
+                      {t('重试此镜', 'Retry shot')}
                     </button>
                   )}
                   {queue.status === 'paused' && !failure && (
                     <button className="primary" disabled={working} onClick={() => control('resume')}>
                       <Play />
-                      继续队列
+                      {t('继续队列', 'Resume')}
                     </button>
                   )}
                   {!running && (
@@ -425,7 +497,7 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                         init()
                       }}
                     >
-                      新建队列
+                      {t('新建队列', 'New queue')}
                     </button>
                   )}
                 </div>
@@ -438,34 +510,40 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
               {!preview ? (
                 <div className="q-tools">
                   {scenes.length > 0 ? (
-                    <select aria-label="筛选场次" value={scope} onChange={(e) => filter(e.target.value)}>
-                      <option value="">全部场次</option>
+                    <select
+                      aria-label={t('筛选场次', 'Filter scenes')}
+                      value={scope}
+                      onChange={(e) => filter(e.target.value)}
+                    >
+                      <option value="">{t('全部场次', 'All scenes')}</option>
                       {scenes.map(([id, name]) => (
                         <option value={id} key={id}>
                           {name}
                         </option>
                       ))}
-                      {shots.some((s) => !s.scene) && <option value="-">未分场</option>}
+                      {shots.some((s) => !s.scene) && <option value="-">{t('未分场', 'Unassigned')}</option>}
                     </select>
                   ) : (
-                    <b>{shots.length} 个镜头</b>
+                    <b>
+                      {shots.length} {shotUnit(shots.length, '个镜头')}
+                    </b>
                   )}
                   <div className="spacer" />
                   {visible.some((s) => s.changed) && (
-                    <button onClick={() => choose('changed')}>选已改动</button>
+                    <button onClick={() => choose('changed')}>{t('选已改动', 'Changed')}</button>
                   )}
-                  <button onClick={() => choose('pending')}>选未完成</button>
-                  <button onClick={() => choose('all')}>全选</button>
-                  <button onClick={() => choose('clear')}>清空</button>
+                  <button onClick={() => choose('pending')}>{t('选未完成', 'Unfinished')}</button>
+                  <button onClick={() => choose('all')}>{t('全选', 'Select all')}</button>
+                  <button onClick={() => choose('clear')}>{t('清空', 'Clear')}</button>
                 </div>
               ) : (
                 <div className="q-tools">
                   <button onClick={() => setPreview(undefined)} disabled={working}>
                     <ArrowLeft />
-                    调整选择
+                    {t('调整选择', 'Edit selection')}
                   </button>
                   <div className="spacer" />
-                  <small>按依赖顺序执行</small>
+                  <small>{t('按依赖顺序执行', 'In dependency order')}</small>
                 </div>
               )}
               <div className="q-list" key={preview ? 'preview' : 'choose'}>
@@ -477,19 +555,22 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                           <div className="q-description">
                             <strong>{item.title}</strong>
                             <small>
-                              {item.expected.ratio} · {item.duration} 秒 · {item.expected.steps} 步 ·{' '}
-                              {item.expected.files.length} 份参考
+                              {item.expected.ratio} · {item.duration} {t('秒 ·', 's ·')} {item.expected.steps}{' '}
+                              {t('步 ·', 'steps ·')} {item.expected.files.length}{' '}
+                              {t('份参考', item.expected.files.length === 1 ? 'ref' : 'refs')}
                             </small>
                             {!!item.dependsOn.length && (
                               <small className="q-dep">
                                 <Link2 />
-                                等待 {item.dependsOn.map((id) => labels.get(id)).join('、')}
+                                {t('等待', 'Waiting for')}{' '}
+                                {item.dependsOn.map((id) => labels.get(id)).join(t('、', ', '))}
                               </small>
                             )}
-                            {item.error && <p className="q-warning">{item.error}</p>}
+                            {item.error && <p className="q-warning">{statusLabel(item.error)}</p>}
                             {item.match && (
                               <p className="q-warning">
-                                与 {item.match} 输入相同 · 种子 {item.expected.seed}
+                                {t(`与 ${item.match} 输入相同 · 种子`, `Same inputs as ${item.match} · Seed`)}{' '}
+                                {item.expected.seed}
                               </p>
                             )}
                           </div>
@@ -501,14 +582,16 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                           <ChevronRight />
                         </summary>
                         <div className="q-full">
-                          <b>种子 {item.expected.seed}</b>
+                          <b>
+                            {t('种子', 'Seed')} {item.expected.seed}
+                          </b>
                           {item.expected.files.map((f) => (
                             <p key={f.label}>
                               {f.label} · {f.title}
-                              {!f.id ? '（本批成片）' : ''}
+                              {!f.id ? t('（本批成片）', ' (new take)') : ''}
                             </p>
                           ))}
-                          <p>{item.expected.prompt || '没有提示词'}</p>
+                          <p>{item.expected.prompt || t('没有提示词', 'No prompt')}</p>
                         </div>
                       </details>
                     ))
@@ -518,7 +601,7 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                         <label className={'q-row ' + (picked.has(s.id) ? 'picked' : '')}>
                           <input
                             type="checkbox"
-                            aria-label={'选择 ' + s.title}
+                            aria-label={t('选择 ', 'Select ') + s.title}
                             checked={picked.has(s.id)}
                             onChange={(e) => {
                               const next = new Set(picked)
@@ -531,52 +614,104 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                           <span className="q-description">
                             <strong>{s.title}</strong>
                             <small>
-                              {s.ratio} · {s.duration} 秒
+                              {s.ratio} · {s.duration} {t('秒 ·', 's ·')} {s.steps} {t('步', 'steps')}
                             </small>
                           </span>
                           <small className={s.changed ? 'q-warning' : s.done ? 'q-done' : ''}>
-                            {s.changed ? '输入已改' : s.done ? '有成片' : '未完成'}
+                            {s.fixed
+                              ? t('已定稿', 'Final')
+                              : s.changed
+                                ? t('输入已改', 'Changed')
+                                : s.done
+                                  ? t('有成片', 'Rendered')
+                                  : t('未完成', 'Pending')}
                           </small>
                         </label>
                       </div>
                     ))}
-                {shots.length === 0 && <div className="review-empty">请先在画布添加生成节点</div>}
+                {shots.length === 0 && (
+                  <div className="review-empty">
+                    {t('请先在画布添加生成节点', 'Add a generator to the canvas first')}
+                  </div>
+                )}
               </div>
             </div>
             <aside className="q-summary">
               <strong>
                 <Timer />
-                本批计划
+                {t('本批计划', 'Batch summary')}
               </strong>
               <div className="q-numbers">
                 <div>
                   <b>{chosen.length}</b>
-                  <small>个镜头</small>
+                  <small>{shotUnit(chosen.length, '个镜头')}</small>
                 </div>
                 <div>
                   <b>{clock(currentDuration)}</b>
-                  <small>目标片长</small>
+                  <small>{t('目标片长', 'Duration')}</small>
                 </div>
               </div>
+              {estimate && (
+                <small className="q-estimate">
+                  {t('预计生成耗时', 'Est.')} {clock(estimate.seconds)} {t('· 参考同服务最近', '· Based on')}{' '}
+                  {estimate.samples}{' '}
+                  {t(
+                    '次成功记录，实际耗时受负载影响',
+                    (estimate.samples === 1 ? 'recent render.' : 'recent renders.') +
+                      ' Time varies with load.',
+                  )}
+                </small>
+              )}
+              {!preview && <BatchEdit ids={chosen.map((n) => n.id)} graph={graph} apply={apply} />}
               <div className="q-provider">
                 <strong>
                   <i className={'dot ' + (ready ? '' : 'off')} />
-                  {config?.model || health?.model || '服务默认模型'}
+                  {config?.model || health?.model || t('服务默认模型', 'Default model')}
                 </strong>
-                <small>{config?.base || '读取配置中…'}</small>
+                <small>{config?.base || t('读取配置中…', 'Loading settings…')}</small>
               </div>
-              {!!reruns && <p className="q-warning">{reruns} 镜已有成片。重跑后跟随新版本，历史版本保留。</p>}
+              {!!reruns && (
+                <p className="q-warning">
+                  {reruns} {t('镜已有成片。', 'already rendered. ')}
+                  {chosen.some((s) => s.fixed)
+                    ? chosen.filter((s) => s.fixed).length +
+                      t(
+                        ' 镜已定稿，只生成候选。其余镜头将采用新版本。',
+                        ' finalized. Those get candidates only. Other shots use new takes.',
+                      )
+                    : t(
+                        '重跑后跟随新版本，历史版本保留。',
+                        'New takes become active. Earlier versions are kept.',
+                      )}
+                </p>
+              )}
               {!!repeated && (
-                <p className="q-warning">{repeated} 镜与历史版本输入相同，可能重复生成。可返回调整选择。</p>
+                <p className="q-warning">
+                  {t(
+                    `${repeated} 镜与历史版本输入相同，可能重复生成。可返回调整选择。`,
+                    `Repeated inputs for ${repeated} ${shotUnit(repeated)}. Review to avoid duplicate renders.`,
+                  )}
+                </p>
               )}
               {preview ? (
                 <p>
                   {selectedErrors
-                    ? '请返回画布修复 ' + selectedErrors + ' 个镜头的输入后再预检。'
-                    : '确认后将向上方服务发送所选素材和提示词，并占用推理资源。选中的上游镜头使用本批新成片。'}
+                    ? t(
+                        `请返回画布修复 ${selectedErrors} 个镜头的输入后再预检。`,
+                        `Fix inputs on ${selectedErrors} ${shotUnit(selectedErrors)} before checking again.`,
+                      )
+                    : t(
+                        '确认后将向上方服务发送所选素材和提示词，并占用推理资源。已定稿的上游仍用定稿，其他选中的上游使用本批新成片。',
+                        'Rendering sends media and prompts to this service and uses compute. Linked shots use final takes where set and new takes otherwise.',
+                      )}
                 </p>
               ) : (
-                <p>按场次与依赖顺序逐镜生成。失败时暂停，关闭网页后本机服务仍会继续。</p>
+                <p>
+                  {t(
+                    '按场次与依赖顺序逐镜生成。失败时暂停，关闭网页后本机服务仍会继续。',
+                    'Renders follow scene and dependency order. The queue pauses on errors and keeps running if you close this page.',
+                  )}
+                </p>
               )}
               <div className="spacer" />
               {err && (
@@ -590,24 +725,27 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                     }}
                   >
                     <RefreshCw />
-                    刷新
+                    {t('刷新', 'Refresh')}
                   </button>
                 </div>
               )}
               {!ready && config && (
                 <button className="q-link" onClick={() => open({ type: 'settings' })}>
-                  检查模型连接
+                  {t('检查模型连接', 'Check connection')}
                   <ChevronRight />
                 </button>
               )}
-              {busy && !working && <small>请等待当前任务完成。</small>}
+              {busy && !working && (
+                <small>{t('请等待当前任务完成。', 'Wait for the current job to finish.')}</small>
+              )}
               {preview ? (
                 <button
                   className="primary q-submit"
                   disabled={!!busy || working || !!selectedErrors || !ready}
                   onClick={submit}
                 >
-                  {working ? <LoaderCircle className="spin" /> : <Play />}确认生成 {chosen.length} 镜
+                  {working ? <LoaderCircle className="spin" /> : <Play />}
+                  {t('确认生成', 'Render')} {chosen.length} {shotUnit(chosen.length)}
                 </button>
               ) : (
                 <button
@@ -615,7 +753,7 @@ export function Queue({ close, start, refresh, health, changeProject }: Props) {
                   disabled={!chosen.length || !config || working}
                   onClick={preflight}
                 >
-                  预检所选镜头
+                  {t('预检所选镜头', 'Check selected shots')}
                   <ChevronRight />
                 </button>
               )}

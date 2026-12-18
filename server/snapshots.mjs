@@ -1,6 +1,7 @@
 import { EMPTY, ORIGINAL, output, uid } from '../shared/graph.mjs'
 import { timelineOrder } from '../shared/timeline.mjs'
 import { fail } from './store.mjs'
+import { snapshotDiff } from '../shared/snapshotDiff.mjs'
 
 // Snapshots keep graph data and durable version references only, never media bytes.
 export function createSnapshots(collection, projects, projectRuns, publicGraph, saveProject) {
@@ -47,6 +48,18 @@ export function createSnapshots(collection, projects, projectRuns, publicGraph, 
       }),
     )
   }
+  function compare({ project, before, after }, assets) {
+    if (
+      ![project, before, after].every((value) => typeof value === 'string' && value.trim()) ||
+      before === after
+    )
+      fail('请选择同一画布下两份不同的快照')
+    const get = (id) => collection.rows.find((row) => row.projectId === project && row.id === id)
+    const a = get(before),
+      b = get(after)
+    if (!a || !b || !projects.rows.some((p) => p.id === project)) fail('找不到该画布的快照，请刷新重试', 404)
+    return snapshotDiff(a, b, assets, projectRuns(project))
+  }
   function restore(body) {
     const g = current(body)
     const item = collection.rows.find((s) => s.id === body.id && s.projectId === g.id)
@@ -63,6 +76,7 @@ export function createSnapshots(collection, projects, projectRuns, publicGraph, 
   return {
     rows: collection.rows,
     capture,
+    compare,
     restore,
     list: (id) =>
       collection.rows

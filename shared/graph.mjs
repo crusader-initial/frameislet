@@ -92,6 +92,24 @@ export function output(data, runs) {
 export function selectVersion(runId) {
   return { runId, keepUntilNext: undefined }
 }
+// A final cut is an explicit pin that survives future generations. Notes
+// belong to the take ID, never the file hash (identical files can be separate takes).
+export function reviewTake(data, id, patch) {
+  const notes = { ...data.takeNotes }
+  const current = Object.hasOwn(notes, id) ? notes[id] : {}
+  const { favorite, note } = { ...current, ...patch }
+  if (favorite || note) {
+    return { takeNotes: { ...notes, [id]: { ...(favorite && { favorite: true }), ...(note && { note }) } } }
+  }
+  delete notes[id]
+  return { takeNotes: Object.keys(notes).length ? notes : undefined }
+}
+export function finalizeVersion(runId, finalized = true) {
+  if (!runId || runId === EMPTY) throw Error('请先选择可用成片')
+  // Unlocking keeps the same take selected until the next successful render.
+  return { ...selectVersion(runId), finalized: finalized || undefined }
+}
+
 export function shotVersions(data, runs, assets) {
   const versions = []
   const active = output(data, runs)?.id || (data.assetId ? ORIGINAL : EMPTY)
@@ -101,7 +119,18 @@ export function shotVersions(data, runs, assets) {
     const asset = assets.find((a) => a.id === assetId && a.kind === 'video')
     if (!asset) return
     const label = run ? 'V' + ++number : 'V0 原版'
-    versions.push({ id, label, asset, run, current: active === id, pinned: fixed === id })
+    const info = data.takeNotes && Object.hasOwn(data.takeNotes, id) ? data.takeNotes[id] : undefined
+    versions.push({
+      id,
+      label,
+      asset,
+      run,
+      current: active === id,
+      pinned: fixed === id,
+      finalized: !!data.finalized && fixed === id,
+      favorite: !!info?.favorite,
+      note: info?.note,
+    })
   }
   if (data.assetId) add(ORIGINAL, data.assetId)
   for (let i = runs.length - 1; i >= 0; i--) {
@@ -194,6 +223,33 @@ export function canLink(graph, source, target) {
   return !visited.has(source)
 }
 export const validId = (s) => typeof s === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(s)
+export const TAKE_NOTE_LIMIT = 500
+function validReview(d) {
+  if (d.finalized === undefined && d.takeNotes === undefined) return true
+  if (d.kind !== 'result') return false
+  if (
+    d.finalized !== undefined &&
+    (typeof d.finalized !== 'boolean' || (d.finalized && (!d.runId || d.runId === EMPTY || d.keepUntilNext)))
+  )
+    return false
+  const notes = d.takeNotes
+  return (
+    notes === undefined ||
+    (notes !== null &&
+      typeof notes === 'object' &&
+      !Array.isArray(notes) &&
+      Object.entries(notes).every(
+        ([id, info]) =>
+          (id === ORIGINAL ? !!d.assetId : validId(id)) &&
+          info !== null &&
+          typeof info === 'object' &&
+          !Array.isArray(info) &&
+          Object.keys(info).every((k) => k === 'favorite' || k === 'note') &&
+          (info.favorite === undefined || typeof info.favorite === 'boolean') &&
+          (info.note === undefined || (typeof info.note === 'string' && info.note.length <= TAKE_NOTE_LIMIT)),
+      ))
+  )
+}
 export function validateGraph(g) {
   if (
     !validId(g.id) ||
@@ -206,6 +262,27 @@ export function validateGraph(g) {
   const ids = new Set()
   for (const n of g.nodes) {
     const d = n.data
+    if (
+      d.caption !== undefined &&
+      (d.kind !== 'generate' || typeof d.caption !== 'string' || d.caption.length > 1000)
+    )
+      throw Error('字幕必须是 1000 字以内的文本')
+    if (!validReview(d)) throw Error('定稿、收藏或版本备注无效')
+    if (
+      d.cuts !== undefined &&
+      (d.kind !== 'generate' ||
+        !Array.isArray(d.cuts) ||
+        d.cuts.length > 500 ||
+        d.cuts.some(
+          (cut) =>
+            !validId(cut?.assetId) ||
+            !Number.isFinite(cut.start) ||
+            !Number.isFinite(cut.end) ||
+            cut.start < 0 ||
+            cut.start >= cut.end,
+        ))
+    )
+      throw Error('镜头裁切范围无效')
     if (
       (d.runId !== undefined &&
         (d.kind !== 'result' ||

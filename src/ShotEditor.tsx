@@ -1,3 +1,4 @@
+import { t, statusLabel, takeLabel, changeLabels } from './language'
 import { useContext, useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
@@ -23,6 +24,7 @@ import { downloadTake, type Overlay } from './model'
 import { Studio, Button, Generate } from './Nodes'
 import { clock } from './Scenes'
 import './shot-editor.css'
+import { TakeReview } from './TakeReview'
 
 type Props = {
   shots: ReturnType<typeof timeline>['shots']
@@ -32,18 +34,26 @@ type Props = {
   saved: string
   move: (id: string) => void
   parent?: Overlay
+  initialPreview?: string
 }
-export default function ShotEditor({ shots, id, close, saved, locate, parent, move }: Props) {
+export default function ShotEditor({ shots, id, close, saved, locate, parent, move, initialPreview }: Props) {
   const { graph, assets, runs, open, takes, edit, generate, flush } = useContext(Studio)
   const player = useRef<HTMLVideoElement>(null)
   const index = shots.findIndex((s) => s.id === id)
   const data = graph.nodes.find((n) => n.id === id)?.data
   const take = takes.get(id)
-  const version = take?.current
+  const [previewId, setPreviewId] = useState<string | undefined>(initialPreview)
+  const fixed = take?.current?.finalized
+  const version =
+    fixed && previewId ? take?.versions.find((v) => v.id === previewId) || take?.current : take?.current
+  const candidate = fixed && version && !version.current
+  useEffect(() => {
+    if (!fixed) setPreviewId(undefined)
+  }, [fixed])
   const clip = version?.asset
   const shot = shots[index]
   const [broken, setBroken] = useState('')
-  const [tab, pick] = useState('input')
+  const [tab, pick] = useState(initialPreview ? 'output' : 'input')
   useEffect(() => {
     const video = player.current
     if (!video) return
@@ -65,7 +75,13 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
   }
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.isComposing || e.defaultPrevented || e.repeat) return
+      if (
+        e.isComposing ||
+        e.defaultPrevented ||
+        e.repeat ||
+        (e.target instanceof Element && e.target.closest('.take-review'))
+      )
+        return
       const key = e.key
       if ((e.metaKey || e.ctrlKey) && key === 'Enter') {
         e.preventDefault()
@@ -94,10 +110,10 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
   })
   if (!shot || !data) return null
   const input = assemble(graph, id, assets, runs)
-  const problem = check(input, assets)
+  const problem = statusLabel(check(input, assets))
   const changed = take?.changes || []
-  const label = version?.label
-  const showPrevious = parent?.type === 'review'
+  const label = takeLabel(version?.label)
+  const showPrevious = parent?.type === 'review' || parent?.type === 'timeline'
   return (
     <div
       className="shade"
@@ -108,27 +124,35 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
       <section
         role="dialog"
         aria-modal="true"
-        aria-label="镜头编辑器"
+        aria-label={t('镜头编辑器', 'Shot editor')}
         className="dialog panel-shot shot-editor"
       >
         <header>
           {showPrevious && (
             <button className="shot-back" onClick={close}>
               <ArrowLeft />
-              镜头检查
+              {parent?.type === 'timeline' ? t('返回时间线', 'Back to timeline') : t('镜头检查', 'Review')}
             </button>
           )}
           <div className="shot-pager">
-            <Button title="上一镜" disabled={index < 1} onClick={() => go(shots[index - 1].id)}>
+            <Button
+              title={t('上一镜', 'Previous shot')}
+              disabled={index < 1}
+              onClick={() => go(shots[index - 1].id)}
+            >
               <ChevronLeft />
             </Button>
-            <label title="按时间线顺序切换镜头">
+            <label title={t('按时间线顺序切换镜头', 'Navigate in timeline order')}>
               <small>
                 {index + 1} / {shots.length}
               </small>
               <strong>{data.title}</strong>
               <ChevronsUpDown />
-              <select aria-label="切换镜头" value={id} onChange={(e) => go(e.target.value)}>
+              <select
+                aria-label={t('切换镜头', 'Switch shots')}
+                value={id}
+                onChange={(e) => go(e.target.value)}
+              >
                 {shots.map((s, i) => (
                   <option key={s.id} value={s.id}>
                     {i + 1} · {s.title}
@@ -137,7 +161,7 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
               </select>
             </label>
             <Button
-              title="下一镜"
+              title={t('下一镜', 'Next shot')}
               disabled={index === shots.length - 1}
               onClick={() => go(shots[index + 1].id)}
             >
@@ -147,20 +171,20 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
           <span className="spacer" />
           <button
             className={'editor-save' + (saved === '保存失败' ? ' warning' : '')}
-            title="保存到本机"
+            title={t('保存到本机', 'Save locally')}
             onClick={() => void flush().catch(() => {})}
           >
             <CloudCheck />
-            {saved}
+            {statusLabel(saved)}
           </button>
-          <Button title="在画布中定位此镜" onClick={() => locate(id)}>
+          <Button title={t('在画布中定位此镜', 'Locate on canvas')} onClick={() => locate(id)}>
             <MapPin />
           </Button>
-          <Button title="关闭" onClick={close}>
+          <Button title={t('关闭', 'Close')} onClick={close}>
             <X />
           </Button>
         </header>
-        <nav className="editor-tabs" aria-label="切换编辑区域">
+        <nav className="editor-tabs" aria-label={t('切换编辑区域', 'Switch editor tab')}>
           <button
             aria-pressed={tab === 'input'}
             onClick={() => {
@@ -168,31 +192,47 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
               pick('input')
             }}
           >
-            编辑镜头
+            {t('编辑镜头', 'Edit shot')}
           </button>
           <button aria-pressed={tab === 'output'} onClick={() => pick('output')}>
-            {clip ? '成片 · ' + label : '画面预览'}
+            {clip ? t('成片 · ', 'Take · ') + label : t('画面预览', 'Preview')}
           </button>
         </nav>
         <div className="editor-grid" data-tab={tab}>
-          <section className="shot-watch" aria-label="画面预览">
+          <section className="shot-watch" aria-label={t('画面预览', 'Preview')}>
             <div className="shot-caption">
-              <strong>{clip ? '当前成片' : shot.image ? '参考画面' : '等待成片'}</strong>
+              <strong>
+                {candidate
+                  ? t('预览候选', 'Candidate')
+                  : fixed
+                    ? t('已定稿', 'Final')
+                    : clip
+                      ? t('当前成片', 'Current take')
+                      : shot.image
+                        ? t('参考画面', 'Reference')
+                        : t('等待成片', 'No take yet')}
+              </strong>
               {take && take.versions.length > 0 && (
                 <select
-                  aria-label="切换成片版本"
+                  aria-label={t('切换成片版本', 'Switch takes')}
                   value={version?.id || ''}
-                  onChange={(e) => edit(take.resultId, selectVersion(e.target.value))}
+                  onChange={(e) =>
+                    fixed
+                      ? setPreviewId(e.target.value === take.current?.id ? undefined : e.target.value)
+                      : edit(take.resultId, selectVersion(e.target.value))
+                  }
                 >
                   {!version && (
                     <option value="" disabled>
-                      选择版本
+                      {t('选择版本', 'Choose take')}
                     </option>
                   )}
                   {take.versions.map((v) => (
                     <option key={v.id} value={v.id}>
-                      {v.label}
-                      {v.run ? ' · 种子 ' + v.run.input.seed : ''}
+                      {v.favorite ? '★ ' : ''}
+                      {takeLabel(v.label)}
+                      {v.finalized ? t(' · 定稿', ' · Final') : ''}
+                      {v.run ? t(' · 种子 ', ' · Seed ') + v.run.input.seed : ''}
                     </option>
                   ))}
                 </select>
@@ -211,13 +251,15 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
                   onError={() => setBroken(clip.id)}
                 />
               ) : clip ? (
-                <p>暂时无法播放，试试下载原文件。</p>
+                <p>
+                  {t('暂时无法播放，试试下载原文件。', 'Playback unavailable. Try downloading the original.')}
+                </p>
               ) : shot.image ? (
                 <img src={shot.image.url} alt={shot.image.title} />
               ) : (
                 <div>
                   <Film />
-                  <p>添加图片或视频后，在这里预览画面</p>
+                  <p>{t('添加图片或视频后，在这里预览画面', 'Add an image or video to preview it here')}</p>
                 </div>
               )}
             </div>
@@ -227,44 +269,56 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
                   <span>
                     {[
                       clip.width && clip.height && clip.width + ' × ' + clip.height,
-                      clip.duration && clip.duration.toFixed(1) + ' 秒',
+                      clip.duration && clip.duration.toFixed(1) + t(' 秒', ' s'),
                     ]
                       .filter(Boolean)
                       .join(' · ')}
                   </span>
                   <Button
-                    title="从当前版本取帧"
+                    title={t('从当前版本取帧', 'Extract a frame from this take')}
                     onClick={() => open({ type: 'frame', id: clip.id, owner: id })}
                   >
                     <Camera />
                   </Button>
-                  <Button title="下载当前版本" onClick={() => version && downloadTake(data.title, version)}>
+                  <Button
+                    title={t('下载当前版本', 'Download this take')}
+                    onClick={() => version && downloadTake(data.title, version)}
+                  >
                     <ArrowDownToLine />
                   </Button>
                 </>
               ) : (
-                <span>生成成功后，成片会显示在这里。</span>
+                <span>{t('生成成功后，成片会显示在这里。', 'Rendered takes will appear here.')}</span>
               )}
             </div>
             <div className="editor-actions">
               <button onClick={() => open({ type: 'history', id })}>
                 <History />
-                版本记录
+                {t('版本记录', 'Take history')}
               </button>
               <button onClick={() => open({ type: 'compare', id })} disabled={!clip}>
                 <Columns2 />
-                对比
+                {t('对比', 'Compare')}
               </button>
               <button onClick={() => open({ type: 'variants', id })}>
                 <Dices />
-                试片
+                {t('试片', 'Trials')}
               </button>
             </div>
+            {take && take.versions.length > 0 && (
+              <TakeReview id={id} previewId={previewId} preview={setPreviewId} />
+            )}
           </section>
           <section className="shot-compose">
             <div className="editor-details">
-              <span title={data.shot ? '原稿 ' + data.shot.sourceModel + ' / ' + data.shot.mode : undefined}>
-                {shot.scene || '镜头设置'}
+              <span
+                title={
+                  data.shot
+                    ? t('原稿 ', 'Script ') + data.shot.sourceModel + ' / ' + data.shot.mode
+                    : undefined
+                }
+              >
+                {shot.scene || t('镜头设置', 'Shot settings')}
               </span>
               {data.shot && (
                 <small>
@@ -277,14 +331,24 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
               {problem ? <TriangleAlert /> : changed.length ? <Info /> : <Check />}
               <span>
                 {problem ||
-                  (changed.length
-                    ? changed.join('、') + '已改，' + label + ' 仍保留'
-                    : clip
-                      ? '生成会新增版本，当前成片会保留'
-                      : '已具备生成条件')}
+                  (fixed
+                    ? t('已定稿 ', 'Final ') +
+                      takeLabel(take?.current?.label) +
+                      t('，新生成的版本只作候选', '. New takes will be candidates.')
+                    : changed.length
+                      ? t(
+                          `${changeLabels(changed)}已改，${label} 仍保留`,
+                          `${changeLabels(changed)} changed. Keeping ${label}.`,
+                        )
+                      : clip
+                        ? t(
+                            '生成会新增版本，当前成片会保留',
+                            'Rendering adds a new take and keeps this version.',
+                          )
+                        : t('已具备生成条件', 'Ready to render'))}
               </span>
               <button onClick={() => open({ type: 'params', id })}>
-                {data.steps} 步 · 种子 {data.seed}
+                {data.steps} {t('步 · 种子', 'steps · Seed')} {data.seed}
               </button>
             </div>
           </section>

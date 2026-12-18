@@ -69,3 +69,12 @@ test('fit new cards locally and zoom to the generator when many references were 
   )
   assert.deepEqual(focusGroup([first, ...group], ['ref1', 'missing']), [refs[1]])
 })
+
+test('editing a shot from the timeline keeps both the player and its review origin', () => {
+  const timeline = { type: 'timeline' }
+  const stack = openTool([review], timeline)
+  const editing = openTool(stack, shot)
+  assert.deepEqual(editing, [review, timeline, shot])
+  assert.equal(editing[1], timeline)
+  assert.deepEqual(openTool(editing, timeline), stack)
+})

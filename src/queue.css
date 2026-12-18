@@ -402,3 +402,65 @@ label.q-row:hover,
     padding: 10px;
   }
 }
+.q-summary > * {
+  flex-shrink: 0;
+}
+.batch-edit {
+  padding: 9px 11px;
+  border: 1px solid #464350;
+  border-radius: 9px;
+  background: #25242c;
+  font-size: 13px;
+}
+.batch-edit summary {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  cursor: pointer;
+  color: #d6c6ff;
+}
+.batch-edit summary span {
+  margin-left: auto;
+  color: #b4b2bd;
+  font-size: 12px;
+}
+.batch-edit form,
+.batch-edit label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.batch-edit form {
+  margin-top: 10px;
+  flex-direction: column;
+  align-items: stretch;
+}
+.batch-edit label {
+  justify-content: space-between;
+}
+.batch-edit input[type='number'],
+.batch-edit select {
+  width: 70%;
+  padding: 6px 8px;
+  min-width: 0;
+}
+.q-estimate {
+  font-variant-numeric: tabular-nums;
+  color: #d6c6ff;
+}
+.queue-dialog .q-summary:has(.batch-edit[open]) {
+  gap: 11px;
+}
+@media (max-width: 700px) {
+  .q-summary:has(.batch-edit[open]) {
+    max-height: 68%;
+  }
+  .q-summary .q-submit,
+  .q-summary .q-preflight {
+    position: sticky;
+    bottom: 0;
+  }
+  .q-tools {
+    overflow-x: auto;
+  }
+}

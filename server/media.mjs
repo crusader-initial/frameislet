@@ -6,7 +6,7 @@ import { samples } from '../shared/graph.mjs'
 import { fail } from './store.mjs'
 
 const run = promisify(execFile)
-export function storageReport(store, templates) {
+export function storageReport(store, templates, catalog = []) {
   const refs = new Map()
   function add(id, ref) {
     if (!id) return
@@ -23,6 +23,7 @@ export function storageReport(store, templates) {
     add(job.assetId, ref)
     for (const file of job.input?.files || []) add(file.id, ref)
   }
+  for (const entry of catalog) for (const item of entry.items) add(item.id, '项目资产 · ' + entry.name)
   for (const p of store.projects.rows) {
     graph(p, '画布 · ' + p.name)
     for (const run of store.projectRuns(p.id)) record(run, '生成记录 · ' + p.name)

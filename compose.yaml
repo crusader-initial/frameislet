@@ -1,0 +1,22 @@
+services:
+  frameislet:
+    build: .
+    init: true
+    ports:
+      - "127.0.0.1:4318:4318"
+    environment:
+      H3_BASE: ${FRAMEISLET_MODEL_URL:-http://model-host:18802}
+      H3_MODEL: ${H3_MODEL:-}
+      H3_API_KEY: ${H3_API_KEY:-}
+      H3_POLL_SECONDS: ${H3_POLL_SECONDS:-5}
+    extra_hosts:
+      - "model-host:host-gateway"
+    volumes:
+      - studio:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4318/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 4s
+      retries: 3
+volumes:
+  studio:

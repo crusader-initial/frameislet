@@ -11,7 +11,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { join, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
-import { template, samples, validId, uid, validateGraph } from '../shared/graph.mjs'
+import { template, samples, validId, uid, validateGraph, ORIGINAL } from '../shared/graph.mjs'
 import { createSnapshots } from './snapshots.mjs'
 import { restoreProject } from '../shared/archive.mjs'
 
@@ -67,10 +67,22 @@ export function createStore(root) {
   function saveProject(g, revision, importedRuns) {
     validateGraph(g)
     const available = new Map(allAssets().map((a) => [a.id, a.kind]))
+    let reviewedRuns
     for (const { data } of g.nodes) {
       if (data.extracted && available.get(data.extracted.assetId) !== 'video') fail('找不到取帧来源视频')
       if (data.assetId && available.get(data.assetId) !== (data.kind === 'result' ? 'video' : data.kind))
         fail('请检查素材类型或重新导入素材')
+      if (data.finalized || data.takeNotes) {
+        reviewedRuns ??= new Map(
+          [...projectRuns(g.id), ...(importedRuns || [])]
+            .filter((r) => r.status === 'completed' && available.get(r.assetId) === 'video')
+            .map((r) => [r.id, r.nodeId]),
+        )
+        const reviewed = Object.keys(data.takeNotes || {})
+        if (data.finalized) reviewed.push(data.runId)
+        if (reviewed.some((id) => id !== ORIGINAL && reviewedRuns.get(id) !== data.owner))
+          fail('定稿或备注找不到对应的镜头版本，请刷新后再试', 409)
+      }
     }
     const current = projects.rows.find((p) => p.id === g.id)
     if ((current?.revision ?? 0) !== revision) fail('另一窗口已更新这个画布。请先导出备份，再刷新页面。', 409)

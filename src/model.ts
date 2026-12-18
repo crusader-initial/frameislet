@@ -45,6 +45,10 @@ export type Info = {
   }
   owner?: string
   runId?: string
+  finalized?: boolean
+  takeNotes?: Record<string, { favorite?: boolean; note?: string }>
+  caption?: string
+  cuts?: Array<{ assetId: string; start: number; end: number }>
   keepUntilNext?: { selected: string; latest: string }
 }
 export type Card = Node<Info, 'studio'>
@@ -65,6 +69,7 @@ export type Run = {
   updated?: number
   queueId?: string
   variant?: boolean
+  endpoint?: string
   videoId?: string
   assetId?: string
   error?: string
@@ -109,9 +114,22 @@ export type BatchRequest = {
 }
 export const batchActive = (q?: Batch | null) => !!q && ['running', 'paused', 'stopping'].includes(q.status)
 export type Activity = { queue?: Batch | null; assets: Asset[]; runs: Run[]; busy?: string }
-export type Initial = Activity & { projects: Project[]; graph: Graph; notice?: string }
+export type CatalogEntry = {
+  id: string
+  name: string
+  category: string
+  revision: number
+  items: Array<{ id: string; label: string }>
+}
+export type Initial = Activity & {
+  catalog?: CatalogEntry[]
+  projects: Project[]
+  graph: Graph
+  notice?: string
+}
 export type Health = { ok: boolean; error?: string; model?: string; endpoint?: string }
 export type Panel =
+  | 'catalog'
   | 'snapshots'
   | 'frame'
   | 'variants'
@@ -136,6 +154,11 @@ export type Panel =
   | 'prompt'
   | 'new'
 export type Overlay = {
+  ids?: string[]
+  previewId?: string
+  mention?: { start: number; end: number; text: string }
+  entryId?: string
+  query?: string
   type: Panel
   owner?: string
   time?: number
@@ -236,8 +259,11 @@ export function cloneSet(g: Graph, ids: string[], dx: number, dy: number) {
       if (data.owner) {
         data.owner = next.get(data.owner)
         delete data.runId
+        delete data.finalized
+        delete data.takeNotes
         delete data.keepUntilNext
       }
+      if (data.cuts) delete data.cuts
       if (data.frame) {
         if (!frames.has(data.frame.id)) frames.set(data.frame.id, uid())
         data.frame = { ...data.frame, id: frames.get(data.frame.id)! }

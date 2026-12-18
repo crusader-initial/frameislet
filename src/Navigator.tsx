@@ -1,4 +1,6 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { t } from './language'
+import { BoardContext } from './BoardTools'
+import { useContext, Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   AlignCenterHorizontal,
   AlignCenterVertical,
@@ -12,6 +14,8 @@ import {
   CopyPlus,
   CornerDownLeft,
   Group,
+  LockKeyhole,
+  LockKeyholeOpen,
   History,
   RotateCcw,
   Search,
@@ -128,11 +132,13 @@ export function Navigator({
   }
 
   return (
-    <aside className="node-navigator floating" aria-label="搜索画布" onKeyDown={keys}>
+    <aside className="node-navigator floating" aria-label={t('搜索画布', 'Search canvas')} onKeyDown={keys}>
       <div className="nav-heading">
-        <strong>搜索画布</strong>
-        <span role="status">{results.length} 个节点</span>
-        <Button title="关闭搜索 Esc" onClick={close}>
+        <strong>{t('搜索画布', 'Search canvas')}</strong>
+        <span role="status">
+          {results.length} {t('个节点', results.length === 1 ? 'node' : 'nodes')}
+        </span>
+        <Button title={t('关闭搜索 Esc', 'Close search Esc')} onClick={close}>
           <X />
         </Button>
       </div>
@@ -142,20 +148,20 @@ export function Navigator({
           ref={input}
           autoFocus
           role="combobox"
-          aria-label="搜索节点"
+          aria-label={t('搜索节点', 'Search nodes')}
           aria-expanded="true"
           aria-autocomplete="list"
           aria-controls={listId}
           aria-activedescendant={index >= 0 ? listId + '-' + index : undefined}
           autoComplete="off"
           spellCheck={false}
-          placeholder="节点名称、分镜号、剧本或提示词"
+          placeholder={t('节点名称、分镜号、剧本或提示词', 'Name, shot number, script or prompt')}
           value={query}
           onChange={(e) => search(e.target.value)}
         />
         {query && (
           <Button
-            title="清空搜索"
+            title={t('清空搜索', 'Clear search')}
             onClick={() => {
               search('')
               input.current?.focus()
@@ -168,7 +174,7 @@ export function Navigator({
       <div className="nav-scopes">
         <div className="nav-filters">
           <select
-            aria-label="筛选节点类型"
+            aria-label={t('筛选节点类型', 'Filter by type')}
             value={kind}
             onChange={(e) => {
               setCursor(0)
@@ -176,7 +182,7 @@ export function Navigator({
               input.current?.focus()
             }}
           >
-            <option value="">全部类型</option>
+            <option value="">{t('全部类型', 'All types')}</option>
             {Object.entries(kindName).map(([key, label]) => (
               <option key={key} value={key}>
                 {label}
@@ -186,7 +192,7 @@ export function Navigator({
         </div>
         {scenes.length > 0 && (
           <select
-            aria-label="筛选场次"
+            aria-label={t('筛选场次', 'Filter by scene')}
             value={scene}
             onChange={(e) => {
               setCursor(0)
@@ -194,7 +200,7 @@ export function Navigator({
               input.current?.focus()
             }}
           >
-            <option value="">全部场次</option>
+            <option value="">{t('全部场次', 'All scenes')}</option>
             {scenes.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name}
@@ -203,12 +209,12 @@ export function Navigator({
           </select>
         )}
         {filtered && (
-          <Button title="清除筛选" onClick={resetFilters}>
+          <Button title={t('清除筛选', 'Clear filters')} onClick={resetFilters}>
             <RotateCcw />
           </Button>
         )}
       </div>
-      <div className="nav-results" role="listbox" id={listId} aria-label="匹配的节点">
+      <div className="nav-results" role="listbox" id={listId} aria-label={t('匹配的节点', 'Matching nodes')}>
         {results.map(({ node, preview, source, scene: sceneLabel, title, terms }, i) => {
           const Icon = icons[node.data.kind]
           return (
@@ -216,7 +222,7 @@ export function Navigator({
               {recentCount > 0 && (i === 0 || i === recentCount) && (
                 <div className="nav-group" role="presentation">
                   {!i && <History />}
-                  {i === 0 ? '最近定位' : '其他节点'}
+                  {i === 0 ? t('最近定位', 'Recent') : t('其他节点', 'Other nodes')}
                 </div>
               )}
               <button
@@ -260,7 +266,9 @@ export function Navigator({
       {!results.length && (
         <div className="nav-empty">
           <SearchX size={23} />
-          {graph.nodes.length ? '没有匹配的节点，换个关键词或类型试试' : '当前画布还没有节点'}
+          {graph.nodes.length
+            ? t('没有匹配的节点，换个关键词或类型试试', 'No matches. Try another keyword or type.')
+            : t('当前画布还没有节点', 'This canvas is empty')}
           {graph.nodes.length > 0 && (
             <button
               onClick={() => {
@@ -268,23 +276,23 @@ export function Navigator({
                 resetFilters()
               }}
             >
-              查看全部节点
+              {t('查看全部节点', 'Show all nodes')}
             </button>
           )}
         </div>
       )}
       <div className="nav-hints">
-        <span>↑ ↓ 选择　↵ 定位　Esc 关闭</span>
+        <span>{t('↑ ↓ 选择　↵ 定位　Esc 关闭', '↑ ↓ Select · ↵ Go to · Esc Close')}</span>
         {recentCount > 0 && (
           <button
-            title="清除本画布的最近定位记录"
+            title={t('清除本画布的最近定位记录', 'Clear recent nodes on this canvas')}
             onClick={() => {
               remember()
               setCursor(0)
               input.current?.focus()
             }}
           >
-            清除记录
+            {t('清除记录', 'Clear')}
           </button>
         )}
       </div>
@@ -293,14 +301,14 @@ export function Navigator({
 }
 
 const tools = [
-  ['x', 'start', '左对齐', AlignStartVertical],
-  ['x', 'center', '水平居中', AlignCenterVertical],
-  ['x', 'end', '右对齐', AlignEndVertical],
-  ['y', 'start', '顶部对齐', AlignStartHorizontal],
-  ['y', 'center', '垂直居中', AlignCenterHorizontal],
-  ['y', 'end', '底部对齐', AlignEndHorizontal],
-  ['x', 'space', '水平等间距分布', AlignHorizontalSpaceBetween],
-  ['y', 'space', '垂直等间距分布', AlignVerticalSpaceBetween],
+  ['x', 'start', t('左对齐', 'Align left'), AlignStartVertical],
+  ['x', 'center', t('水平居中', 'Center horizontally'), AlignCenterVertical],
+  ['x', 'end', t('右对齐', 'Align right'), AlignEndVertical],
+  ['y', 'start', t('顶部对齐', 'Align top'), AlignStartHorizontal],
+  ['y', 'center', t('垂直居中', 'Center vertically'), AlignCenterHorizontal],
+  ['y', 'end', t('底部对齐', 'Align bottom'), AlignEndHorizontal],
+  ['x', 'space', t('水平等间距分布', 'Distribute horizontally'), AlignHorizontalSpaceBetween],
+  ['y', 'space', t('垂直等间距分布', 'Distribute vertically'), AlignVerticalSpaceBetween],
 ] as const
 
 export function SelectionBar({
@@ -318,23 +326,35 @@ export function SelectionBar({
   group: () => void
   save: () => void
 }) {
+  const { locked, toggleLock } = useContext(BoardContext)
   const selected = graph.nodes.filter((node) => node.selected)
+  const release = selected.every((n) => locked.has(n.id))
+  const pinned = selected.some((n) => locked.has(n.id))
   const count = selected.length
   if (count < 2) return null
   const pending = selected.some(
     (node) => !(node.measured?.width ?? node.width) || !(node.measured?.height ?? node.height),
   )
   return (
-    <div className="selection-bar floating" role="group" aria-label="多选操作">
-      <span className="selection-count">已选 {count}</span>
+    <div className="selection-bar floating" role="group" aria-label={t('多选操作', 'Selection actions')}>
+      <span className="selection-count">
+        {t('已选', 'Selected')} {count}
+      </span>
       <div className="selection-align">
         {tools.map(([axis, mode, label, Icon]) => {
           const needMore = mode === 'space' && count < 3
           return (
             <Button
               key={label}
-              title={label + (needMore ? '（至少选择 3 个节点）' : '')}
-              disabled={pending || needMore}
+              title={
+                label +
+                (pinned
+                  ? t('（请先解锁位置）', ' (unlock positions first)')
+                  : needMore
+                    ? t('（至少选择 3 个节点）', ' (select at least 3 nodes)')
+                    : '')
+              }
+              disabled={pending || needMore || pinned}
               onClick={() => {
                 const next = arrangeSelection(graph, axis, mode)
                 if (next !== graph) apply(next)
@@ -346,16 +366,31 @@ export function SelectionBar({
         })}
       </div>
       <span className="divider" />
-      <Button title="成组" onClick={() => group()}>
+      <Button
+        title={
+          release
+            ? t('解锁选中位置 L', 'Unlock selected positions L')
+            : t('锁定选中位置 L', 'Lock selected positions L')
+        }
+        className={release ? 'active' : ''}
+        onClick={() => toggleLock(selected.map((n) => n.id))}
+      >
+        {release ? <LockKeyhole /> : <LockKeyholeOpen />}
+      </Button>
+      <Button title={t('成组', 'Group')} onClick={() => group()}>
         <Group />
       </Button>
-      <Button title="保存为模板" onClick={() => save()}>
+      <Button title={t('保存为模板', 'Save as template')} onClick={() => save()}>
         <BookmarkPlus />
       </Button>
-      <Button title="复制选中节点" onClick={() => duplicate()}>
+      <Button title={t('复制选中节点', 'Duplicate selection')} onClick={() => duplicate()}>
         <CopyPlus />
       </Button>
-      <Button className="selection-remove" title="删除选中节点" onClick={() => remove()}>
+      <Button
+        className="selection-remove"
+        title={t('删除选中节点', 'Delete selection')}
+        onClick={() => remove()}
+      >
         <Trash2 />
       </Button>
     </div>

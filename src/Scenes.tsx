@@ -1,4 +1,6 @@
-import { useEffect, useRef } from 'react'
+import { t, shotUnit } from './language'
+import { BoardContext, FoldedGroup, GroupActions } from './BoardTools'
+import { useContext, useEffect, useRef } from 'react'
 import { ViewportPortal } from '@xyflow/react'
 import { ListVideo, Cable, Film, PanelsTopLeft } from 'lucide-react'
 import type { Card, Info } from './model'
@@ -46,6 +48,7 @@ export function Chapters({
   toggle: () => void
   all: boolean
 }) {
+  const { folded } = useContext(BoardContext)
   const bar = useRef<HTMLElement>(null)
   useEffect(() => {
     const nav = bar.current
@@ -59,15 +62,15 @@ export function Chapters({
   }, [current])
   if (!scenes.length) return null
   return (
-    <nav ref={bar} className="chapters floating" aria-label="场次导航">
+    <nav ref={bar} className="chapters floating" aria-label={t('场次导航', 'Scene navigation')}>
       <button
         aria-current={!current ? 'location' : undefined}
         className={!current ? 'active' : ''}
         onClick={() => visit('')}
-        title="查看整集"
+        title={t('查看整集', 'View entire episode')}
       >
         <PanelsTopLeft />
-        全集 {clock(scenes.reduce((a, g) => a + g.duration, 0))}
+        {t('全集', 'Episode')} {clock(scenes.reduce((a, g) => a + g.duration, 0))}
       </button>
       <span className="divider" />
       {scenes.map((g) => (
@@ -76,8 +79,13 @@ export function Chapters({
           aria-current={current === g.id ? 'location' : undefined}
           className={g.id === current ? 'active' : ''}
           onClick={() => visit(g.id)}
-          title={g.name + ' · ' + g.duration + ' 秒'}
+          title={g.name + ' · ' + g.duration + t(' 秒', ' s')}
         >
+          {folded.has('scene:' + g.id) && (
+            <span aria-label={t('已折叠', 'Collapsed')} className="board-fold-dot">
+              ▸
+            </span>
+          )}
           {g.name.split('｜')[0]}
         </button>
       ))}
@@ -86,10 +94,14 @@ export function Chapters({
         aria-pressed={all}
         className={all ? 'active' : ''}
         onClick={toggle}
-        title={all ? '只显示选中节点的引用线' : '显示全部引用线'}
+        title={
+          all
+            ? t('只显示选中节点的引用线', 'Show links for selected nodes')
+            : t('显示全部引用线', 'Show all links')
+        }
       >
         <Cable />
-        {all ? '全部连线' : '选中连线'}
+        {all ? t('全部连线', 'All links') : t('选中连线', 'Selection links')}
       </button>
     </nav>
   )
@@ -103,15 +115,30 @@ export function SceneFrames({
   select: (id: string) => void
   edit: (id: string) => void
 }) {
+  const { folded, hidden } = useContext(BoardContext)
   return (
     <ViewportPortal>
       {scenes.map((g) => {
         const { x, y, width, height } = g.box
+        const group = 'scene:' + g.id
+        if (folded.has(group))
+          return (
+            <FoldedGroup
+              key={group}
+              group={group}
+              name={g.name}
+              members={g.members}
+              x={x}
+              y={y}
+              width={width}
+            />
+          )
         const script = g.members.find((n) => n.data.kind === 'text')
         const start = g.shots[0]?.data.shot?.start
         const end = g.shots.at(-1)?.data.shot?.end
         const showIndex =
           script &&
+          !hidden.has(script.id) &&
           g.members.some((n) => n.data.kind === 'image') &&
           !g.members.some(
             (n) =>
@@ -125,18 +152,21 @@ export function SceneFrames({
               <button
                 className="nodrag nopan"
                 onClick={() => select(g.id)}
-                title="选中本组，拖动选区可整组移动"
+                title={t('选中本组，拖动选区可整组移动', 'Select this group and drag to move it')}
               >
                 <Film />
                 {g.name}
               </button>
               {start !== undefined && end !== undefined && (
                 <span>
-                  {clock(start)} – {clock(end)}　·　{g.shots.length} 镜
+                  {clock(start)} – {clock(end)}　·　{g.shots.length} {shotUnit(g.shots.length)}
                 </span>
               )}
               <span className="spacer" />
-              <small>{g.members.filter((n) => n.data.kind !== 'result').length} 个节点</small>
+              <GroupActions group={group} ids={g.members.map((n) => n.id)} />
+              <small>
+                {g.members.filter((n) => n.data.kind !== 'result').length} {t('个节点', 'nodes')}
+              </small>
             </div>
             {showIndex && (
               <div
@@ -145,7 +175,7 @@ export function SceneFrames({
               >
                 <div>
                   <ListVideo />
-                  分镜索引
+                  {t('分镜索引', 'Shot list')}
                 </div>
                 {g.shots.map((n) => (
                   <button key={n.id} className="nodrag nopan" onClick={() => edit(n.id)}>

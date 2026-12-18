@@ -48,7 +48,9 @@ export function createQueue(store, h3) {
     if (!g?.nodes.some((n) => n.data.owner === item.nodeId)) fail('生成或结果节点已移除，请恢复或重新建队')
     const dependencies = g.edges
       .filter((e) => e.target === item.nodeId)
-      .map((e) => g.nodes.find((n) => n.id === e.source)?.data.owner)
+      .map((e) => g.nodes.find((n) => n.id === e.source)?.data)
+      .filter((data) => data?.owner && !data.finalized)
+      .map((data) => data.owner)
       .filter((owner) => owners.has(owner))
     if (!isDeepStrictEqual(dependencies, item.dependsOn)) fail('上游依赖已变化，请恢复原引用或重新建队')
     const versions = new Map()

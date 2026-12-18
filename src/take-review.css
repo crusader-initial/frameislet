@@ -1,0 +1,119 @@
+.take-review {
+  margin-top: 9px;
+  font-size: 12px;
+  min-width: 0;
+  color: #c4c1ce;
+}
+.take-review-bar,
+.take-review-bar > span,
+.take-review-memo,
+.take-review-memo > div,
+.take-review-confirm > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.take-review-bar > span,
+.take-review .return-cut {
+  margin-right: auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.take-review-bar .cut-locked {
+  color: #8ce4ba;
+}
+.take-review svg {
+  width: 15px;
+  height: 15px;
+}
+.take-review button {
+  height: 32px;
+  gap: 5px;
+  padding: 0 9px;
+  border-radius: 7px;
+}
+.take-review .return-cut {
+  color: #d7c8ff;
+  padding-left: 2px;
+}
+.take-review-bar .review-star[aria-pressed='true'] {
+  color: #fbd889;
+}
+.take-review-bar .review-note {
+  position: relative;
+}
+.take-review .review-note.has-note::after {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  background: #c6adff;
+  border-radius: 50%;
+  content: '';
+}
+.take-review .review-note.has-note,
+.take-review .review-note[aria-expanded='true'] {
+  color: #d5c2ff;
+}
+.take-review .review-finalize,
+.take-review .confirm-cut {
+  background: #392f50;
+  color: #e1d5ff;
+}
+.take-review .review-finalize:hover:not(:disabled),
+.take-review .confirm-cut:hover:not(:disabled) {
+  background: #4c3e69;
+}
+.take-review-confirm,
+.take-review-memo {
+  margin-top: 5px;
+}
+.take-review-confirm {
+  padding: 9px 10px;
+  border: 1px solid #474050;
+  border-radius: 9px;
+  background: #27242e;
+}
+.take-review-confirm p {
+  line-height: 1.65;
+  margin: 0 0 6px;
+}
+.take-review-confirm > div {
+  justify-content: flex-end;
+}
+.take-review-memo textarea {
+  min-width: 0;
+  font-size: 13px;
+  padding: 8px 10px;
+  line-height: 1.5;
+  resize: none;
+}
+.take-review-memo > div {
+  flex-direction: column;
+  gap: 0;
+}
+.take-review-memo small {
+  color: #aca8b8;
+  font-variant-numeric: tabular-nums;
+}
+.take-review-memo button {
+  color: #cab9fe;
+}
+@media (max-width: 905px) and (min-width: 761px), (max-width: 410px) {
+  .take-review-bar {
+    gap: 2px;
+  }
+  .take-review-bar .review-note span {
+    display: none;
+  }
+  .take-review-bar button {
+    padding-inline: 7px;
+  }
+}
+@media (max-width: 760px) {
+  .take-review-bar button {
+    min-width: 36px;
+    height: 36px;
+  }
+}

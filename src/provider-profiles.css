@@ -1,0 +1,89 @@
+.dialog.panel-settings {
+  width: min(548px, 94vw);
+}
+.provider .provider-current {
+  margin-bottom: 12px;
+}
+.provider-current strong {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.provider .provider-current span {
+  flex: none;
+}
+.profile-choices {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 14px;
+}
+.profile-choices select {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.profile-choices .minor {
+  padding: 0 12px;
+  height: 38px;
+}
+.profile-remove {
+  color: #ffb5b0;
+  height: 38px;
+  width: 36px;
+  flex: none;
+}
+.profile-choices svg {
+  width: 16px;
+  height: 16px;
+}
+.provider .profile-form > label + label {
+  margin-top: 10px;
+}
+.provider .profile-form small {
+  color: #abaaba;
+}
+.provider .profile-confirm {
+  margin: 0 0 14px;
+}
+.provider .profile-confirm p {
+  margin: 0 0 9px;
+  overflow-wrap: anywhere;
+}
+.provider .reset-box .row {
+  justify-content: flex-end;
+}
+.provider .provider-note {
+  margin-bottom: 8px;
+}
+.provider .modal-actions {
+  margin-top: 12px;
+}
+.provider .profile-status {
+  color: #c5b5fb;
+  font-size: 12px;
+}
+@media (max-width: 480px) {
+  .provider .provider-current {
+    padding: 10px;
+  }
+  .provider .provider-current strong {
+    font-size: 13px;
+  }
+  .provider .provider-current svg {
+    display: none;
+  }
+  .provider .modal-actions {
+    gap: 6px;
+  }
+  .provider .modal-actions button {
+    padding: 0 7px;
+    font-size: 12px;
+  }
+  .provider .modal-actions button svg {
+    display: none;
+  }
+}

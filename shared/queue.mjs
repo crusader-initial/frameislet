@@ -1,8 +1,8 @@
 import { assemble, check } from './graph.mjs'
 
 /**
- * A selected result is a promise of this batch's output, even when the previous
- * take was pinned. An unselected result remains an ordinary, fixed input.
+ * A selected shot normally supplies its new output to this batch. A finalized
+ * shot produces a candidate only. Dependants continue to use its approved take.
  * @param {import('../src/model').Graph} graph
  * @param {string[]} nodeIds
  * @param {import('../src/model').Asset[]} assets
@@ -26,7 +26,7 @@ export function planQueue(graph, nodeIds, assets, runs) {
       const ref = nodes.get(edge.source)
       if (ref.kind === 'text') continue
       const file = expected.files[index++]
-      if (ref.kind === 'result' && selected.has(ref.owner)) {
+      if (ref.kind === 'result' && !ref.finalized && selected.has(ref.owner)) {
         dependsOn.push(ref.owner)
         // Only the preflight check uses planned durations. Before upload, the
         // server checks the actual size and duration of newly rendered files.

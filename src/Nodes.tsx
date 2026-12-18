@@ -1,3 +1,4 @@
+import { t, statusLabel, takeLabel, changeLabels } from './language'
 import {
   createContext,
   useContext,
@@ -41,6 +42,7 @@ import {
   AtSign,
   Film,
 } from 'lucide-react'
+import { mentionAt } from '../shared/catalog.mjs'
 import { inputs, output, pinned, selectVersion, type ShotVersion } from '../shared/graph.mjs'
 import { describeRun, needsReview } from '../shared/generation.mjs'
 import { TaskIcon, TaskProgress } from './Generation'
@@ -63,6 +65,7 @@ import {
 } from './model'
 
 export type Actions = Activity & {
+  catalog: import('./model').CatalogEntry[]
   takes: ReturnType<typeof inspectTakes>
   attempt?: Run
   offline: boolean
@@ -273,27 +276,43 @@ function MediaBody({ asset, peek, children }: { asset: Asset; peek?: ShotVersion
       {peek && !peek.current ? <PreviewClip asset={peek.asset} /> : <Thumb asset={asset} />}
       {children}
       {asset.kind === 'video' && (
-        <Button className="play" title="播放视频" onClick={preview}>
+        <Button className="play" title={t('播放视频', 'Play video')} onClick={preview}>
           <Play fill="currentColor" />
         </Button>
       )}
       <span className="meta">
         {asset.kind === 'video' ? timeText((peek?.asset || asset).duration) : sizeText(asset)}
       </span>
-      <Button title="放大预览" className="enlarge" onClick={preview}>
+      <Button title={t('放大预览', 'Expand preview')} className="enlarge" onClick={preview}>
         <Maximize2 />
       </Button>
     </div>
   )
 }
 export function Prompt({ id, large = false }: { id: string; large?: boolean }) {
-  const { graph, assets, runs, edit, open } = useContext(Studio)
+  const { graph, assets, runs, edit, open, catalog } = useContext(Studio)
   // React Flow can render the previous node once while reconciling a delete or undo.
   const value = graph.nodes.find((n) => n.id === id)?.data.prompt || ''
   const refs = inputs(graph, id, assets, runs).filter((r) => r.kind !== 'text')
   const overlay = useRef<HTMLDivElement>(null)
   const field = useRef<HTMLTextAreaElement>(null)
   const [at, show] = useState(false)
+  const [mention, point] = useState<ReturnType<typeof mentionAt>>()
+  const matches = mention
+    ? catalog.filter((entry) => entry.name.toLowerCase().includes(mention.query.toLowerCase())).slice(0, 5)
+    : []
+  function library(query = '', entryId?: string, match = mention) {
+    const el = field.current
+    const position = el?.selectionStart ?? value.length
+    const target = match || {
+      text: value.slice(position, el?.selectionEnd ?? position),
+      start: position,
+      end: el?.selectionEnd ?? position,
+    }
+    point(undefined)
+    show(false)
+    open({ type: 'catalog', id, entryId, query, mention: target })
+  }
   function insert(text: string) {
     const el = field.current!
     const start = el.selectionStart,
@@ -322,30 +341,76 @@ export function Prompt({ id, large = false }: { id: string; large?: boolean }) {
       <textarea
         ref={field}
         spellCheck={false}
-        aria-label="提示词"
-        placeholder="描述画面、镜头运动与声音…"
+        aria-label={t('提示词', 'Prompt')}
+        placeholder={t(
+          '描述画面、镜头运动与声音，输入 @ 引用角色或场景…',
+          'Describe the shot, movement and sound. Type @ for characters or scenes…',
+        )}
         value={value}
         onScroll={(e) => {
           overlay.current!.scrollTop = e.currentTarget.scrollTop
         }}
-        onChange={(e) => edit(id, { prompt: e.target.value }, true)}
+        onChange={(e) => {
+          show(false)
+          point(mentionAt(e.target.value, e.target.selectionStart))
+          edit(id, { prompt: e.target.value }, true)
+        }}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return
+          if ((at || mention) && e.key === 'Escape') {
+            e.preventDefault()
+            e.stopPropagation()
+            point(undefined)
+            show(false)
+          }
+          if (mention && !e.ctrlKey && !e.metaKey && e.key === 'Enter' && matches.length) {
+            e.preventDefault()
+            e.stopPropagation()
+            library(matches[0].name, matches[0].id)
+          }
+        }}
+        onBlur={(e) => {
+          if (!e.currentTarget.closest('.prompt-box')?.contains(e.relatedTarget)) {
+            point(undefined)
+            show(false)
+          }
+        }}
+        onClick={() => point(undefined)}
       />
       <div className="prompt-tools">
-        <Button title="插入素材编号" disabled={!refs.length} onClick={() => show(!at)}>
+        <Button
+          title={t('插入素材编号', 'Insert reference')}
+          onClick={() => {
+            point(undefined)
+            show(!at)
+          }}
+        >
           <AtSign />
         </Button>
-        {at && (
-          <div className="at-menu" onMouseLeave={() => show(false)}>
-            {refs.map((r) => (
-              <button key={r.source} onClick={() => insert(r.label)}>
-                {r.label} · {r.title}
+        {(at || mention) && (
+          <div className="at-menu" onMouseDown={(e) => e.preventDefault()} onMouseLeave={() => show(false)}>
+            {matches.map((entry) => (
+              <button key={entry.id} onClick={() => library(entry.name, entry.id)}>
+                @{entry.name} · {entry.category} · {entry.items.length}{' '}
+                {t('份', entry.items.length === 1 ? 'item' : 'items')}
               </button>
             ))}
+            <button className="catalog-link" onClick={() => library(mention?.query)}>
+              {t('打开项目资产 · 角色 / 场景', 'Open project assets · Characters and scenes')}
+            </button>
+            {at &&
+              refs.map((r) => (
+                <button key={r.source} onClick={() => insert(r.label)}>
+                  {r.label} · {r.title}
+                </button>
+              ))}
           </div>
         )}
-        <span>{value.length} 字</span>
+        <span>
+          {value.length} {t('字', value.length === 1 ? 'char' : 'chars')}
+        </span>
         {!large && (
-          <Button title="展开提示词" onClick={() => open({ type: 'prompt', id })}>
+          <Button title={t('展开提示词', 'Expand prompt')} onClick={() => open({ type: 'prompt', id })}>
             <Maximize2 />
           </Button>
         )}
@@ -374,22 +439,31 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
   const [drag, setDrag] = useState<number>()
   return (
     <div className="gen-body nodrag nopan">
-      <button className="model" onClick={() => open({ type: 'settings' })} title="查看连接状态">
+      <button
+        className="model"
+        onClick={() => open({ type: 'settings' })}
+        title={t('查看连接状态', 'Connection status')}
+      >
         <MiniLogo />
         <strong title={model}>{model}</strong>
-        <span className="small-tag">全参考</span>
+        <span className="small-tag">{t('全参考', 'Ref2VA')}</span>
         <ChevronDown size={15} />
       </button>
       <div className="section-line">
-        参考素材 <span className="count">{refs.length}</span>
+        {t('参考素材', 'References')} <span className="count">{refs.length}</span>
+        {expanded && (
+          <button className="quick-add-ref" onClick={() => open({ type: 'catalog', id })}>
+            {t('@ 资产', '@ Assets')}
+          </button>
+        )}
         {expanded && refs.length > 0 && (
           <button className="quick-add-ref" onClick={() => open({ type: 'assets', id })}>
             <Plus />
-            添加
+            {t('添加', 'Add')}
           </button>
         )}
         <button onClick={() => open({ type: 'context', id })}>
-          <Layers3 size={14} /> 查看上下文
+          <Layers3 size={14} /> {t('查看上下文', 'Inputs')}
         </button>
       </div>
       <div className="refs nowheel">
@@ -413,7 +487,7 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
                 setDrag(undefined)
               }
             }}
-            title={r.title + ' · 拖动排序，编号会重新分配'}
+            title={r.title + t(' · 拖动排序，编号会重新分配', ' · Drag to reorder and renumber')}
           >
             <button
               onClick={() =>
@@ -423,25 +497,26 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
               {r.kind === 'text' ? <Type /> : <Thumb asset={r.asset} />}
               <small>{r.label}</small>
             </button>
-            <Button title={'移除' + r.label} onClick={() => disconnect(r.source, id)}>
+            <Button title={t('移除', 'Remove ') + r.label} onClick={() => disconnect(r.source, id)}>
               <X />
             </Button>
           </div>
         ))}
         <Button
           className={'plus-ref' + (expanded && !refs.length ? ' empty-ref' : '')}
-          title="添加参考素材"
+          title={t('添加参考素材', 'Add reference')}
           onClick={() => open({ type: 'assets', id })}
         >
           <Plus />
           {expanded && !refs.length && (
             <span>
-              添加图片或视频<small>可直接拖入或粘贴，还可搭配音频</small>
+              {t('添加图片或视频', 'Add images or video')}
+              <small>{t('可直接拖入或粘贴，还可搭配音频', 'Drop or paste media, including audio')}</small>
             </span>
           )}
         </Button>
       </div>
-      <div className="section-line">提示词</div>
+      <div className="section-line">{t('提示词', 'Prompt')}</div>
       <Prompt id={id} />
       <div className="parameters">
         <label>
@@ -449,7 +524,7 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
           {data.ratio}
           <ChevronDown />
           <select
-            aria-label="画幅比例"
+            aria-label={t('画幅比例', 'Aspect ratio')}
             value={data.ratio}
             onChange={(e) => edit(id, { ratio: e.target.value })}
           >
@@ -462,49 +537,58 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
           <Clock3 />
           {data.duration} s<ChevronDown />
           <select
-            aria-label="视频时长"
+            aria-label={t('视频时长', 'Duration')}
             value={data.duration}
             onChange={(e) => edit(id, { duration: Number(e.target.value) })}
           >
             {Array.from({ length: 12 }, (_, i) => (
               <option key={i} value={i + 4}>
-                {i + 4} 秒
+                {i + 4} {t('秒', 's')}
               </option>
             ))}
           </select>
         </label>
-        <button onClick={params} title="短边 768 像素，24 fps">
+        <button onClick={params} title={t('短边 768 像素，24 fps', '768 px short edge, 24 fps')}>
           <Scan />
           768p
         </button>
-        <Button title="生成参数" onClick={params}>
+        <Button title={t('生成参数', 'Render settings')} onClick={params}>
           <SlidersHorizontal />
         </Button>
       </div>
       <button
         className="primary generate"
-        aria-label={waiting ? info.title : review ? '核对上次任务' : '生成视频'}
+        aria-label={
+          waiting
+            ? statusLabel(info.title)
+            : review
+              ? t('核对上次任务', 'Check last job')
+              : t('生成视频', 'Generate video')
+        }
         aria-busy={waiting}
         data-tone={waiting || review ? info?.tone : undefined}
         onClick={() => generate(id)}
         disabled={!!busy}
         title={
           waiting || review
-            ? info?.hint
+            ? statusLabel(info?.hint)
             : busy
-              ? '当前工作区一次生成一个镜头，请等待或查看队列'
-              : '生成视频 ⌘ + Enter'
+              ? t(
+                  '当前工作区一次生成一个镜头，请等待或查看队列',
+                  'Only one shot can render at a time. Wait or check the queue.',
+                )
+              : t('生成视频 ⌘ + Enter', 'Generate video ⌘ + Enter')
         }
       >
         {info && (waiting || review) ? (
           <>
             <TaskIcon info={info} />
-            {waiting ? info.title + percent : '核对上次任务'}
+            {waiting ? statusLabel(info.title) + percent : t('核对上次任务', 'Check last job')}
           </>
         ) : (
           <>
             <Sparkles size={18} fill="currentColor" />
-            {busy ? '其他任务处理中' : '生成视频'}
+            {busy ? t('其他任务处理中', 'Another job is running') : t('生成视频', 'Generate video')}
             <kbd>
               ⌘ <CornerDownLeft size={13} />
             </kbd>
@@ -514,7 +598,7 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
     </div>
   )
 }
-const takeDate = new Intl.DateTimeFormat('zh-CN', {
+const takeDate = new Intl.DateTimeFormat(t('zh-CN', 'en-GB'), {
   month: '2-digit',
   day: '2-digit',
   hour: '2-digit',
@@ -522,7 +606,9 @@ const takeDate = new Intl.DateTimeFormat('zh-CN', {
   hourCycle: 'h23',
 })
 const takeFacts = (v: ShotVersion) =>
-  v.run ? '种子 ' + v.run.input.seed + ' · ' + takeDate.format(v.run.created) : '导入原片'
+  v.run
+    ? t('种子 ', 'Seed ') + v.run.input.seed + ' · ' + takeDate.format(v.run.created)
+    : t('导入原片', 'Imported')
 
 function TakeDetails({
   versions,
@@ -541,40 +627,47 @@ function TakeDetails({
     return (
       <div className="take-details">
         <span className="take-peek">
-          {peek.label} · {peek.current ? '使用中' : '预览'}
+          {takeLabel(peek.label)} · {peek.current ? t('使用中', 'Active') : t('预览', 'Preview')}
         </span>
         {!peek.current && selected && (
           <span className="take-current-note">
-            {same ? '与 ' + selected.label + ' 文件相同' : '当前 ' + selected.label}
+            {same
+              ? t(`与 ${selected.label} 文件相同`, `Same as ${takeLabel(selected.label)}`)
+              : t('当前 ', 'Active ') + takeLabel(selected.label)}
           </span>
         )}
         <div className="take-facts">
           {peek.run ? (
             <>
               <span>
-                种子 {seed !== undefined && seed !== peek.run.input.seed && <em>{seed} → </em>}
+                {t('种子', 'Seed')} {seed !== undefined && seed !== peek.run.input.seed && <em>{seed} → </em>}
                 {peek.run.input.seed}
               </span>
               <span>{takeDate.format(peek.run.created)}</span>
             </>
           ) : (
-            <span>导入原片 · 无生成参数</span>
+            <span>{t('导入原片 · 无生成参数', 'Imported · No render settings')}</span>
           )}
         </div>
       </div>
     )
   }
-  if (versions.length < 2) return null
+  if (versions.length < 2 && !selected?.finalized) return null
   return (
     <label
       className="take-picker nodrag nopan nowheel"
       onDoubleClick={(e) => e.stopPropagation()}
-      title="切换成片版本，查看种子和生成时间"
+      title={t('切换成片版本，查看种子和生成时间', 'Switch takes and inspect seed and render time')}
     >
-      {selected?.label || '选版'} <span>共 {versions.length} 版</span>
+      {takeLabel(selected?.label) || t('选版', 'Takes')}{' '}
+      <span>
+        {selected?.finalized
+          ? t('已定稿', 'Final')
+          : t('共 ' + versions.length + ' 版', versions.length + ' takes')}
+      </span>
       <ChevronDown />
       <select
-        aria-label="切换成片版本"
+        aria-label={t('切换成片版本', 'Switch takes')}
         value={selected?.id || ''}
         onChange={(e) => {
           const v = versions.find((v) => v.id === e.target.value)
@@ -583,13 +676,15 @@ function TakeDetails({
       >
         {!selected && (
           <option value="" disabled>
-            请选择成片
+            {t('请选择成片', 'Choose a take')}
           </option>
         )}
         {versions.map((v) => (
           <option key={v.id} value={v.id}>
-            {v.label} · {takeFacts(v)}
-            {v.current ? ' · 使用中' : ''}
+            {v.favorite ? '★ ' : ''}
+            {takeLabel(v.label)}
+            {v.finalized ? t(' · 定稿', ' · Final') : ''} · {takeFacts(v)}
+            {v.current ? t(' · 使用中', ' · Active') : ''}
           </option>
         ))}
       </select>
@@ -625,15 +720,22 @@ function TakeBar({
   return (
     <div className="take-bar nodrag nopan nowheel" onMouseLeave={() => preview()}>
       {many && (
-        <Button title="上一版本" disabled={current <= 0} onClick={() => choose(versions[current - 1])}>
+        <Button
+          title={t('上一版本', 'Previous take')}
+          disabled={current <= 0}
+          onClick={() => choose(versions[current - 1])}
+        >
           <ChevronLeft />
         </Button>
       )}
       <div
         className="take-rail"
         role="group"
-        aria-label="成片版本"
-        aria-description="左右键预览，回车采用，Esc 取消预览"
+        aria-label={t('成片版本', 'Takes')}
+        aria-description={t(
+          '左右键预览，回车采用，Esc 取消预览',
+          'Arrow keys to preview, Enter to use, Esc to cancel',
+        )}
         ref={rail}
         onWheel={(e) => {
           if (!e.deltaX && !e.ctrlKey && !e.metaKey) e.currentTarget.scrollLeft += e.deltaY
@@ -646,7 +748,12 @@ function TakeBar({
             aria-pressed={v.current}
             aria-description={takeFacts(v)}
             tabIndex={index === Math.max(current, 0) ? 0 : -1}
-            title={v.label + (v.current ? ' · 正在使用' : ' · 点击使用，悬停预览')}
+            title={
+              takeLabel(v.label) +
+              (v.current
+                ? t(' · 正在使用', ' · Active')
+                : t(' · 点击使用，悬停预览', ' · Click to use or hover to preview'))
+            }
             onMouseEnter={() => preview(v)}
             onMouseLeave={() => preview()}
             onFocus={(e) => {
@@ -677,13 +784,15 @@ function TakeBar({
             }}
             onClick={() => choose(v)}
           >
-            {v.label}
+            {v.favorite ? '★ ' : ''}
+            {takeLabel(v.label)}
+            {v.finalized ? ' ✓' : ''}
           </button>
         ))}
       </div>
       {many && (
         <Button
-          title="下一版本"
+          title={t('下一版本', 'Next take')}
           disabled={current >= versions.length - 1}
           onClick={() => choose(versions[current + 1])}
         >
@@ -698,22 +807,25 @@ function TakeBar({
         disabled={!!busy}
         title={
           info?.running || review
-            ? info?.hint
+            ? statusLabel(info?.hint)
             : busy
-              ? '当前工作区已有其他任务，请查看生成动态'
-              : '按当前镜头的提示词和参数重新生成，保留已有版本'
+              ? t('当前工作区已有其他任务，请查看生成动态', 'Another job is running. Check the status.')
+              : t(
+                  '按当前镜头的提示词和参数重新生成，保留已有版本',
+                  'Render again with the current prompt and settings. Existing takes are kept.',
+                )
         }
         onClick={() => generate(owner)}
       >
         {info && (info.running || review) ? (
           <>
             <TaskIcon info={info} />
-            {info.running ? info.label : '核对任务'}
+            {info.running ? statusLabel(info.label) : t('核对任务', 'Check job')}
           </>
         ) : (
           <>
             <RotateCw />
-            重新生成
+            {t('重新生成', 'Regenerate')}
           </>
         )}
       </button>
@@ -733,6 +845,7 @@ function Result({ data, id }: { data: Info; id: string }) {
   const preview = (v?: ShotVersion) => setPreviewId(v?.id)
   function choose(v: ShotVersion) {
     preview()
+    if (shown?.finalized) return open({ type: 'shot', id: data.owner, previewId: v.id })
     if (!v.current) edit(id, selectVersion(v.id))
   }
   const detailsOverlay = <TakeDetails versions={versions} selected={shown} peek={peek} choose={choose} />
@@ -751,7 +864,7 @@ function Result({ data, id }: { data: Info; id: string }) {
             <>
               <TaskIcon info={info} />
               <strong>
-                {info.running && info.tone === 'live' ? info.label : info.title}
+                {info.running && info.tone === 'live' ? statusLabel(info.label) : statusLabel(info.title)}
                 {percent}
               </strong>
               <TaskProgress info={info} />
@@ -760,21 +873,28 @@ function Result({ data, id }: { data: Info; id: string }) {
                   ? run.input.ratio +
                     ' · ' +
                     run.input.duration +
-                    ' 秒 · ' +
+                    t(' 秒 · ', ' s · ') +
                     run.input.steps +
-                    ' 步，完成后在这里播放'
-                  : info.hint}
+                    t(' 步，完成后在这里播放', ' steps. The video will play here.')
+                  : statusLabel(info.hint)}
               </span>
               {!info.running && (
                 <button className="warn-link nodrag" onClick={details}>
-                  {local ? '检查输入' : '查看详情'}
+                  {local ? t('检查输入', 'Check inputs') : t('查看详情', 'Details')}
                 </button>
               )}
             </>
           ) : (
             <>
               <Video />
-              <span>{versions.length ? '快照中尚无成片，可在下方选择已有版本' : '生成后在这里预览视频'}</span>
+              <span>
+                {versions.length
+                  ? t(
+                      '快照中尚无成片，可在下方选择已有版本',
+                      'No take in this snapshot. Choose a version below.',
+                    )
+                  : t('生成后在这里预览视频', 'Your video will appear here')}
+              </span>
             </>
           )}
         </div>
@@ -784,29 +904,45 @@ function Result({ data, id }: { data: Info; id: string }) {
       )}
       <div className="result-footer nodrag">
         {info && info.tone !== 'ok' && asset ? (
-          <button className="task-current" onClick={details} title={info.hint}>
+          <button className="task-current" onClick={details} title={statusLabel(info.hint)}>
             {info.running
-              ? '正在显示 ' + shown?.label + ' · ' + (info.progress ? info.progress + '%' : '查看进度')
-              : '已保留 ' + shown?.label + ' · ' + (local ? '检查输入' : '查看详情')}
+              ? t('正在显示 ', 'Showing ') +
+                takeLabel(shown?.label) +
+                ' · ' +
+                (info.progress ? info.progress + '%' : t('查看进度', 'Progress'))
+              : t('已保留 ', 'Kept ') +
+                takeLabel(shown?.label) +
+                ' · ' +
+                (local ? t('检查输入', 'Check inputs') : t('查看详情', 'Details'))}
           </button>
         ) : (
           <span>{asset ? sizeText(asset) + '　·　24 fps' : 'MP4　·　24 fps'}</span>
         )}
         <div className="spacer" />
         {asset && (
-          <Button title="视频取帧" onClick={() => open({ type: 'frame', id: asset.id, owner: data.owner })}>
+          <Button
+            title={t('视频取帧', 'Extract frame')}
+            onClick={() => open({ type: 'frame', id: asset.id, owner: data.owner })}
+          >
             <Camera />
           </Button>
         )}
         {asset && (
-          <Button title="双版本对比" onClick={() => open({ type: 'compare', id: data.owner })}>
+          <Button
+            title={t('双版本对比', 'Compare takes')}
+            onClick={() => open({ type: 'compare', id: data.owner })}
+          >
             <Columns2 />
           </Button>
         )}
-        <Button title="版本记录" onClick={history}>
+        <Button title={t('版本记录', 'Take history')} onClick={history}>
           <History />
         </Button>
-        <Button title="下载视频" disabled={!asset} onClick={() => shown && downloadTake(data.title, shown)}>
+        <Button
+          title={t('下载视频', 'Download video')}
+          disabled={!asset}
+          onClick={() => shown && downloadTake(data.title, shown)}
+        >
           <ArrowDownToLine />
         </Button>
       </div>
@@ -822,17 +958,21 @@ function Shot({ id, data }: { id: string; data: Info }) {
   const lines = (data.prompt || '').split('\n')
   return (
     <div className="story-body">
-      <button className="story-cover nodrag" onClick={show} title="编辑分镜、台词和参考素材">
+      <button
+        className="story-cover nodrag"
+        onClick={show}
+        title={t('编辑分镜、台词和参考素材', 'Edit storyboard, dialogue and references')}
+      >
         <Thumb asset={photos[0]?.asset || refs[0]?.asset} />
         <span className="draft-tag" data-tone={info?.tone}>
           {info ? (
             <>
               <TaskIcon info={info} />
-              {info.label}
+              {statusLabel(info.label)}
               {percent}
             </>
           ) : (
-            '分镜草稿'
+            t('分镜草稿', 'Draft')
           )}
         </span>
         <span className="ref-stack">
@@ -842,15 +982,19 @@ function Shot({ id, data }: { id: string; data: Info }) {
         </span>
       </button>
       <button className="story-copy nodrag" onClick={show}>
-        {lines[2] || lines[1] || lines[0] || '点击编辑提示词'}
+        {lines[2] || lines[1] || lines[0] || t('点击编辑提示词', 'Click to edit prompt')}
       </button>
       <div className="story-actions">
-        <button className="nodrag" title="查看上下文" onClick={() => open({ type: 'context', id })}>
-          {data.ratio} · {data.duration}s · {refs.length} 参考
+        <button
+          className="nodrag"
+          title={t('查看上下文', 'Inspect inputs')}
+          onClick={() => open({ type: 'context', id })}
+        >
+          {data.ratio} · {data.duration}s · {refs.length} {t('参考', refs.length === 1 ? 'ref' : 'refs')}
         </button>
-        <button className="nodrag" onClick={show} aria-label={'编辑 ' + data.title}>
+        <button className="nodrag" onClick={show} aria-label={t('编辑 ', 'Edit ') + data.title}>
           <PencilLine />
-          编辑
+          {t('编辑', 'Edit')}
         </button>
       </div>
     </div>
@@ -884,7 +1028,10 @@ export function StudioNode({ data, id, selected }: NodeProps<Card>) {
     >
       <div className="node-head">
         <Icon size={18} />
-        <strong title="双击重命名" onDoubleClick={() => open({ type: 'rename', id })}>
+        <strong
+          title={t('双击重命名', 'Double-click to rename')}
+          onDoubleClick={() => open({ type: 'rename', id })}
+        >
           {data.title}
         </strong>
         {showTask ? (
@@ -893,59 +1040,65 @@ export function StudioNode({ data, id, selected }: NodeProps<Card>) {
             onClick={() =>
               open({ type: local && !info.running ? 'context' : 'history', id: data.owner || id })
             }
-            title={info.hint}
+            title={statusLabel(info.hint)}
           >
             {info.running ? <i /> : <TaskIcon info={info} />}
-            {completed && info.running ? '新版' : ''}
-            {info.label}
+            {completed && info.running ? t('新版', 'New · ') : ''}
+            {statusLabel(info.label)}
             {percent}
           </button>
         ) : take?.changes.length ? (
           <button
             className="take-modified nodrag"
-            title={take.changes.join('、') + '与当前成片不同，点击核对'}
+            title={
+              changeLabels(take.changes) +
+              t('与当前成片不同，点击核对', ' · Changed since this take. Click to check.')
+            }
             onClick={() => open({ type: 'context', id: data.owner })}
           >
-            输入已改
+            {t('输入已改', 'Changed')}
           </button>
         ) : (
           !!completed && (
             <span className="success">
               <i />
-              {pinned(data, runs) ? '已选版本' : '已完成'}
+              {pinned(data, runs) ? t('已选版本', 'Selected take') : t('已完成', 'Done')}
             </span>
           )
         )}
         <div className="spacer" />
         {data.extracted && (
           <Button
-            title={'查看取帧来源 · 第 ' + (data.extracted.index + 1) + ' 帧'}
+            title={t(
+              `查看取帧来源 · 第 ${data.extracted.index + 1} 帧`,
+              `View source · Frame ${data.extracted.index + 1}`,
+            )}
             onClick={() => open({ type: 'frame', id: data.extracted!.assetId, time: data.extracted!.time })}
           >
             <Camera />
           </Button>
         )}
         {data.scene && data.kind === 'text' && (
-          <Button title="展开剧本" onClick={() => open({ type: 'script', id })}>
+          <Button title={t('展开剧本', 'Expand script')} onClick={() => open({ type: 'script', id })}>
             <Maximize2 />
           </Button>
         )}
         {data.kind === 'generate' && !data.shot && (
-          <Button title="打开镜头编辑器" onClick={() => open({ type: 'shot', id })}>
+          <Button title={t('打开镜头编辑器', 'Open shot editor')} onClick={() => open({ type: 'shot', id })}>
             <Maximize2 />
           </Button>
         )}
         {data.kind === 'generate' && (
-          <Button title="多种子试片" onClick={() => open({ type: 'variants', id })}>
+          <Button title={t('多种子试片', 'Seed trials')} onClick={() => open({ type: 'variants', id })}>
             <Dices />
           </Button>
         )}
         {data.kind === 'generate' && (
-          <Button title="请求详情" onClick={() => open({ type: 'context', id })}>
+          <Button title={t('请求详情', 'Request details')} onClick={() => open({ type: 'context', id })}>
             <Braces />
           </Button>
         )}
-        <Button title="节点选项" onClick={(e) => options(e, id)}>
+        <Button title={t('节点选项', 'Node options')} onClick={(e) => options(e, id)}>
           <Ellipsis />
         </Button>
       </div>
@@ -953,8 +1106,8 @@ export function StudioNode({ data, id, selected }: NodeProps<Card>) {
         <textarea
           className="note nodrag nowheel"
           value={data.text}
-          aria-label="文本内容"
-          placeholder="输入角色设定、场景或镜头描述…"
+          aria-label={t('文本内容', 'Text')}
+          placeholder={t('输入角色设定、场景或镜头描述…', 'Describe a character, scene or shot…')}
           onChange={(e) => edit(id, { text: e.target.value }, true)}
         />
       ) : data.kind === 'generate' ? (
@@ -968,7 +1121,7 @@ export function StudioNode({ data, id, selected }: NodeProps<Card>) {
       ) : asset ? (
         <MediaBody asset={asset} />
       ) : (
-        <div className="empty-result">素材不可用</div>
+        <div className="empty-result">{t('素材不可用', 'Media unavailable')}</div>
       )}
       {data.kind === 'generate' &&
         Array.from({ length: Math.max(refs.length, 1) }, (_, i) => (
@@ -978,7 +1131,7 @@ export function StudioNode({ data, id, selected }: NodeProps<Card>) {
             id={'in' + i}
             position={data.shot ? Position.Bottom : Position.Left}
             style={{ [data.shot ? 'left' : 'top']: ((i + 1) / (Math.max(refs.length, 1) + 1)) * 100 + '%' }}
-            title="连接素材或文本"
+            title={t('连接素材或文本', 'Connect media or text')}
           />
         ))}
       {data.kind === 'result' && <Handle type="target" position={Position.Left} isConnectable={false} />}
@@ -987,7 +1140,14 @@ export function StudioNode({ data, id, selected }: NodeProps<Card>) {
         position={data.scene && data.kind === 'image' ? Position.Top : Position.Right}
         style={data.shot && !graph.edges.some((e) => e.source === id) ? { opacity: 0 } : undefined}
         isConnectable={data.kind !== 'generate'}
-        title={data.kind === 'generate' ? '生成结果' : '拖到生成节点，或拖到空白处新建分支'}
+        title={
+          data.kind === 'generate'
+            ? t('生成结果', 'Output')
+            : t(
+                '拖到生成节点，或拖到空白处新建分支',
+                'Drag to a generator or drop on the canvas to start a branch',
+              )
+        }
       />
     </article>
   )

@@ -1,0 +1,80 @@
+.guide-lang,
+.guide-link,
+.guide-lang button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #cdbaff;
+}
+.guide-lang {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.guide-lang small {
+  color: #a5a1bc;
+  letter-spacing: 0.3px;
+  font-size: 12px;
+}
+.guide-start {
+  margin: 0 0 16px;
+  padding: 15px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #302941, #22232d);
+  border: 1px solid #4a415f;
+}
+.guide-start h3 {
+  margin: 16px 0 5px;
+  font-size: 16px;
+}
+.guide-start p {
+  font-size: 13px;
+}
+.guide-link {
+  width: 100%;
+  padding: 8px 5px;
+  margin-top: 5px;
+}
+.guide-link svg:last-child {
+  margin-left: auto;
+}
+.guide-link svg,
+.guide-lang svg {
+  height: 16px;
+  width: 16px;
+}
+.welcome-tip {
+  position: absolute;
+  top: 17px;
+  right: 22px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: #272332eb;
+  border: 1px solid #554969;
+  border-radius: 12px;
+  z-index: 4;
+  box-shadow: 0 5px 16px #0003;
+  padding: 4px;
+}
+.welcome-tip button {
+  height: 33px;
+  font-size: 13px;
+  color: #d8c6ff;
+  padding: 0 10px;
+}
+.welcome-tip button:last-child {
+  padding: 0 6px;
+  color: #b3a8c7;
+}
+.welcome-tip button svg {
+  width: 16px;
+  height: 16px;
+}
+@media (max-width: 760px), (max-height: 590px) {
+  .welcome-tip {
+    top: 64px;
+    right: 50%;
+    transform: translateX(50%);
+  }
+}

@@ -1,3 +1,4 @@
+import { t } from './language'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArchiveRestore,
@@ -38,6 +39,7 @@ import {
   type Run,
 } from './model'
 import './studio-tools.css'
+import { SnapshotDiff } from './SnapshotDiff'
 
 type Props = {
   panel: Overlay
@@ -51,10 +53,12 @@ type Props = {
   adopt: (id: string, run: Run) => void
 }
 function message(error: unknown) {
-  return error instanceof Error ? error.message : '操作未完成，请重试'
+  return error instanceof Error
+    ? error.message
+    : t('操作未完成，请重试', 'Could not complete the action. Try again.')
 }
 function when(time: number) {
-  return new Date(time).toLocaleString('zh-CN', { hour12: false })
+  return new Date(time).toLocaleString(t('zh-CN', 'en-GB'), { hour12: false })
 }
 function useAction() {
   const [err, error] = useState('')
@@ -91,6 +95,7 @@ function Snapshots({ load }: Props) {
   const [rows, list] = useState<Snapshot[]>()
   const [name, set] = useState('')
   const [confirm, ask] = useState<Snapshot>()
+  const [compare, show] = useState(false)
   const action = useAction()
   const fetchRows = () => action.run(async () => list(await api<Snapshot[]>('snapshots?project=' + graph.id)))
   useEffect(() => {
@@ -103,7 +108,7 @@ function Snapshots({ load }: Props) {
     void action.run(async () => {
       const row = await api<Snapshot>('snapshots', {
         ...(await body()),
-        name: name.trim() || '手动快照 · ' + when(Date.now()),
+        name: name.trim() || t('手动快照 · ', 'Snapshot · ') + when(Date.now()),
       })
       list((prev) => [row, ...(prev || [])])
       set('')
@@ -120,25 +125,43 @@ function Snapshots({ load }: Props) {
       await load(
         res.id,
         ok
-          ? '已恢复「' + confirm.name + '」，恢复前的进度也已保存'
-          : '已恢复画布，但浏览器未能保存时间线顺序',
+          ? t(
+              '已恢复「' + confirm.name + '」，恢复前的进度也已保存',
+              'Restored “' + confirm.name + '”. Earlier progress was saved.',
+            )
+          : t(
+              '已恢复画布，但浏览器未能保存时间线顺序',
+              'Canvas restored. This browser could not save the timeline order.',
+            ),
       )
     })
   }
+  if (compare && rows && rows.length >= 2)
+    return <SnapshotDiff history={rows} project={graph.id} back={() => show(false)} />
   return (
     <>
-      <p>保存整集的提示词、引用、布局、成片选版和时间线顺序。快照留在本机，不会复制视频。</p>
+      <p>
+        {t(
+          '保存整集的提示词、引用、布局、成片选版和时间线顺序。快照留在本机，不会复制视频。',
+          'Local snapshots save prompts, references, layout, selected takes and timeline order for the whole episode. Video files are shared across snapshots.',
+        )}
+      </p>
       {confirm ? (
         <div className="studio-card restore-confirm">
-          <strong>恢复「{confirm.name}」？</strong>
-          <p>当前画布会先自动保存一份快照。恢复后仍能切换到后来生成的版本，所有媒体都会保留。</p>
+          <strong>{t('恢复「' + confirm.name + '」？', 'Restore “' + confirm.name + '”?')}</strong>
+          <p>
+            {t(
+              '当前画布会先自动保存一份快照。恢复后仍能切换到后来生成的版本，所有媒体都会保留。',
+              'The current canvas will be saved first. All media and newer takes will remain available.',
+            )}
+          </p>
           <div className="row">
             <button className="minor" disabled={action.working} onClick={() => ask(undefined)}>
-              取消
+              {t('取消', 'Cancel')}
             </button>
             <button className="primary" disabled={!!busy || action.working} onClick={restore}>
               <ArchiveRestore />
-              确认恢复
+              {t('确认恢复', 'Restore snapshot')}
             </button>
           </div>
         </div>
@@ -151,30 +174,54 @@ function Snapshots({ load }: Props) {
           }}
         >
           <input
-            aria-label="快照名称"
+            aria-label={t('快照名称', 'Snapshot name')}
             maxLength={80}
             value={name}
             onChange={(e) => set(e.target.value)}
-            placeholder="快照名称，例如 第一版粗剪"
+            placeholder={t('快照名称，例如 第一版粗剪', 'Name, e.g. Rough cut')}
           />
           <button className="primary" disabled={action.working}>
             <Plus />
-            保存快照
+            {t('保存快照', 'Save snapshot')}
           </button>
         </form>
       )}
       {action.alert}
       <div className="studio-line">
-        <strong>本机历史 · {rows?.length ?? '…'}</strong>
-        <Button title="刷新快照" onClick={() => void fetchRows()}>
-          <RefreshCw />
-        </Button>
+        <strong>
+          {t('本机历史', 'Local history')} · {rows?.length ?? '…'}
+        </strong>
+        <div className="snap-list-tools">
+          <button
+            className="minor"
+            title={
+              rows && rows.length >= 2
+                ? t('对比两份快照', 'Compare two snapshots')
+                : t('至少需要两份快照', 'At least two snapshots are required')
+            }
+            disabled={!rows || rows.length < 2 || action.working || !!confirm}
+            onClick={() => show(true)}
+          >
+            <Layers />
+            {t('对比快照', 'Compare')}
+          </button>
+          <Button title={t('刷新快照', 'Refresh snapshots')} onClick={() => void fetchRows()}>
+            <RefreshCw />
+          </Button>
+        </div>
       </div>
-      {busy && <p className="studio-note">生成任务结束后可恢复快照。</p>}
+      {busy && (
+        <p className="studio-note">
+          {t('生成任务结束后可恢复快照。', 'Restore snapshots once rendering finishes.')}
+        </p>
+      )}
       {rows?.length === 0 && (
         <div className="studio-empty">
           <History />
-          尚无快照。批量生成和多种子试片前会自动保存。
+          {t(
+            '尚无快照。批量生成和多种子试片前会自动保存。',
+            'No snapshots yet. One is saved automatically before batch renders and seed trials.',
+          )}
         </div>
       )}
       {rows?.map((r) => (
@@ -185,7 +232,7 @@ function Snapshots({ load }: Props) {
           <div>
             <strong>{r.name}</strong>
             <small>
-              {when(r.created)} · {r.clips} / {r.shots} 镜有成片
+              {when(r.created)} · {r.clips} / {r.shots} {t('镜有成片', 'ready')}
             </small>
           </div>
           <button
@@ -196,7 +243,7 @@ function Snapshots({ load }: Props) {
               e.currentTarget.closest('.panel-body')?.scrollTo(0, 0)
             }}
           >
-            恢复
+            {t('恢复', 'Restore')}
           </button>
         </div>
       ))}
@@ -915,7 +962,7 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
 }
 
 const tools = {
-  snapshots: { title: '整集快照', icon: History, component: Snapshots },
+  snapshots: { title: t('整集快照', 'Snapshots'), icon: History, component: Snapshots },
   storage: { title: '素材空间', icon: HardDrive, component: Storage },
   frame: { title: '视频取帧', icon: Camera, component: Frames },
   variants: { title: '多种子试片', icon: Layers, component: Variants },
@@ -941,7 +988,7 @@ export default function StudioTools(props: Props) {
             <Icon />
             {title}
           </div>
-          <Button title="关闭" onClick={props.close}>
+          <Button title={t('关闭', 'Close')} onClick={props.close}>
             <X />
           </Button>
         </header>

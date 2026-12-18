@@ -101,7 +101,7 @@ function Differences({ pair }: { pair: Version[] }) {
 // Both players use the same absolute time. For clips of unequal length, the
 // longer player drives the clock and the shorter player holds its final frame.
 function Players({ pair }: { pair: Version[] }) {
-  const { edit, busy, open } = useContext(Studio)
+  const { edit, busy, open, graph } = useContext(Studio)
   const videos = useRef<(HTMLVideoElement | null)[]>([])
   // The player can mount after an already-cached video's metadata event.
   // Start with ffprobe's values, then use the actual player durations.
@@ -204,6 +204,7 @@ function Players({ pair }: { pair: Version[] }) {
     <div ref={wrap} tabIndex={-1} onKeyDown={keys} className="compare-players">
       <div className="compare-pair">
         {pair.map((v, i) => {
+          const fixed = v?.resultId && graph.nodes.find((n) => n.id === v.resultId)?.data.finalized
           const resultId = v?.resultId,
             runId = v?.versionId
           const status = v?.pinned ? '已固定' : v?.current ? '使用中' : ''
@@ -284,10 +285,14 @@ function Players({ pair }: { pair: Version[] }) {
                               ? '取消固定，跟随最近成功的版本'
                               : '用于对应镜头的结果卡和下游引用'
                         }
-                        onClick={() => edit(resultId, selectVersion(v.pinned ? undefined : runId))}
+                        onClick={() =>
+                          fixed
+                            ? open({ type: 'shot', id: v.owner, previewId: runId })
+                            : edit(resultId, selectVersion(v.pinned ? undefined : runId))
+                        }
                       >
                         {v.pinned ? <RotateCcw /> : <Pin />}
-                        {v.pinned ? '跟随最新' : v.current ? '固定此版' : '采用此版'}
+                        {fixed ? '管理定稿' : v.pinned ? '跟随最新' : v.current ? '固定此版' : '采用此版'}
                       </button>
                     )}
                   </div>

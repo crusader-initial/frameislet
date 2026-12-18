@@ -4,8 +4,9 @@ import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdtempSync, rmSync } from 'node:fs'
-import { edge, generator, node } from '../shared/graph.mjs'
-import { timeline, exportProblem } from '../shared/timeline.mjs'
+import { portableProject, remapPackage, restoreProject } from '../shared/archive.mjs'
+import { edge, generator, node, validateGraph, template, samples } from '../shared/graph.mjs'
+import { timeline, exportProblem, nextShot, saveRange } from '../shared/timeline.mjs'
 import { resolveClips, renderClips } from '../server/timeline.mjs'
 
 function fixture() {
@@ -153,4 +154,146 @@ test('FFmpeg 粗剪保留有声片并为无声片添加静音，兼容横竖混�
   ])
   assert.ok(audio.subarray(0, 12000).every((x) => x === 0))
   assert.ok(audio.subarray(20000, 32000).some((x) => x !== 0))
+})
+
+test('单镜和双镜循环始终限制在指定区间，顺序播放可以跳过缺片', () => {
+  const { graph, assets, runs } = fixture()
+  const { shots } = timeline(graph, assets, runs)
+  assert.equal(nextShot(shots, 0, undefined, false), 1)
+  assert.equal(nextShot(shots, 0, undefined, true), 2)
+  assert.equal(nextShot(shots, 2, undefined, true), -1)
+  assert.equal(nextShot(shots, 0, [0, 0], true), 0)
+  assert.equal(nextShot(shots, 1, [1, 1], true), -1)
+  assert.equal(nextShot(shots, 1, [1, 2], false), 2)
+  assert.equal(nextShot(shots, 2, [1, 2], false), 1)
+  assert.equal(nextShot(shots, 2, [1, 2], true), 2)
+})
+test('裁切只影响指定镜头的对应文件，切换版本或恢复原长不损失其他范围', () => {
+  const { graph, assets, runs, store, request } = fixture()
+  const gen = graph.nodes.find((n) => n.id === 'a')
+  const result = graph.nodes.find((n) => n.id === 'ra')
+  const cut = { assetId: 'first', start: 0.25, end: 0.75 }
+  const other = { assetId: 'other', start: 0.5, end: 1.5 }
+  gen.data.cuts = saveRange([other], cut, 1)
+  const sheet = timeline(graph, assets, runs)
+  assert.equal(sheet.planned, 15)
+  assert.equal(sheet.actual, 2)
+  assert.equal(sheet.preview, 7)
+  assert.equal(sheet.shots[2].start, 5.5)
+  assert.equal(sheet.shots[0].video.duration, 1)
+  assert.deepEqual(sheet.clips[0], { nodeId: 'a', ...cut })
+  const files = resolveClips(store, { ...request, clips: sheet.clips })
+  assert.equal(files[0].duration, 0.5)
+  assert.equal(files[0].start, 0.25)
+  assert.throws(() => resolveClips(store, request), { status: 409 })
+  assert.throws(() => resolveClips(store, { ...request, clips: [{ ...sheet.clips[0], start: 0 }] }), {
+    status: 409,
+  })
+  result.data.runId = 'v2'
+  assert.equal(timeline(graph, assets, runs).shots[0].duration, 1)
+  result.data.runId = 'v1'
+  assert.equal(timeline(graph, assets, runs).shots[0].duration, 0.5)
+  gen.data.cuts = saveRange(gen.data.cuts, { assetId: 'first', start: 0, end: 1 }, 1)
+  assert.deepEqual(gen.data.cuts, [other])
+  assert.equal(timeline(graph, assets, runs).shots[0].duration, 1)
+  assert.equal(saveRange(gen.data.cuts, { assetId: 'other', start: 0, end: 2 }, 2), undefined)
+  assert.throws(() => saveRange([], { ...cut, start: 0.749 }, 1), /保留/)
+  assert.throws(() => saveRange([], { ...cut, end: 1.1 }, 1), /保留/)
+})
+test('工程包重映射裁切素材，过滤没有随项目打包的其他版本，拒绝非法范围', () => {
+  const graph = template({ title: '河面', prompt: '雨后纸船', files: ['boat.png'] })
+  const [, gen, result] = graph.nodes
+  result.data.assetId = 'motion'
+  const range = { assetId: 'motion', start: 0.25, end: 2.25 }
+  gen.data.cuts = [range, { ...range, assetId: 'unused' }]
+  const pkg = portableProject(graph, samples, [])
+  const imported = remapPackage(
+    pkg,
+    new Map([
+      ['boat', 'boat'],
+      ['motion', 'newmotion'],
+    ]),
+  )
+  const assets = [...samples, { ...samples.find((a) => a.id === 'motion'), id: 'newmotion' }]
+  const { graph: restored } = restoreProject(imported, assets)
+  assert.deepEqual(restored.nodes[1].data.cuts, [{ ...range, assetId: 'newmotion' }])
+  assert.equal(timeline(restored, assets, []).actual, 2)
+  for (const bad of [{ ...range, start: -1 }, { ...range, end: NaN }, { ...range, end: 0.25 }, null]) {
+    gen.data.cuts = [bad]
+    assert.throws(() => validateGraph(graph), /裁切/)
+  }
+})
+test('FFmpeg 按相同入点截取画面和声音，导出不额外保留片头或片尾', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'timeline-trim-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const ffmpeg = process.env.FFMPEG || 'ffmpeg'
+  const input = join(root, 'trim.mp4')
+  execFileSync(ffmpeg, [
+    '-v',
+    'error',
+    '-f',
+    'lavfi',
+    '-i',
+    'color=red:s=160x90:r=24:d=1[red];color=blue:s=160x90:r=24:d=1[blue];[red][blue]concat=n=2:v=1:a=0',
+    '-f',
+    'lavfi',
+    '-i',
+    'sine=frequency=440:sample_rate=48000:d=2',
+    '-af',
+    'volume=0:enable=lt(t\\,1)',
+    '-c:a',
+    'aac',
+    '-c:v',
+    'libx264',
+    '-pix_fmt',
+    'yuv420p',
+    input,
+  ])
+  const dest = await renderClips(
+    [{ path: input, start: 1.25, duration: 0.5, width: 160, height: 90 }],
+    root,
+    new AbortController().signal,
+  )
+  const info = JSON.parse(
+    execFileSync(process.env.FFPROBE || 'ffprobe', [
+      '-v',
+      'error',
+      '-of',
+      'json',
+      '-show_streams',
+      '-show_format',
+      dest,
+    ]),
+  )
+  assert.equal(info.streams[0].nb_frames, '12')
+  assert.ok(Math.abs(Number(info.format.duration) - 0.5) < 0.08)
+  const video = execFileSync(ffmpeg, [
+    '-v',
+    'error',
+    '-i',
+    dest,
+    '-an',
+    '-filter:v',
+    'scale=1:1,format=rgb24',
+    '-f',
+    'rawvideo',
+    'pipe:1',
+  ])
+  assert.equal(video.length, 3 * 12)
+  for (let i = 0; i < video.length; i += 3) assert.ok(video[i] < 30 && video[i + 2] > 210)
+  const audio = execFileSync(ffmpeg, [
+    '-v',
+    'error',
+    '-i',
+    dest,
+    '-vn',
+    '-ar',
+    '8000',
+    '-ac',
+    '1',
+    '-f',
+    's16le',
+    'pipe:1',
+  ])
+  assert.ok(audio.subarray(100, 7400).some((n) => n !== 0))
 })

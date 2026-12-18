@@ -127,6 +127,7 @@ export function GenerationNotice({
   const done = run?.status === 'completed'
   const index = done ? versions.findIndex((v) => v.id === run.id) : -1
   const version = versions[index]?.label
+  const fixed = versions.find((v) => v.finalized && v.current)
   const same =
     index > 0 &&
     versions
@@ -143,7 +144,7 @@ export function GenerationNotice({
           ? '正在停止试片'
           : '多种子试片中'
       : version
-        ? version + ' 生成成功'
+        ? version + (fixed && fixed.id !== run?.id ? ' 候选已生成 · 保留定稿 ' + fixed.label : ' 生成成功')
         : info.title
   const hint = finishedTrials
     ? successful

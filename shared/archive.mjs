@@ -13,6 +13,22 @@ function copyInput(input, resolve) {
   return { prompt, ratio, duration, steps, seed, files }
 }
 
+// Local job IDs become opaque package IDs and then fresh import IDs. A rating
+// must follow the take it describes, even when two takes share a media file.
+function mapTakes(data, ids) {
+  const resolve = (key) => {
+    if (key === ORIGINAL || key === EMPTY) return key
+    const version = ids.get(key)
+    if (!version || version.nodeId !== data.owner) throw Error('已选版本或备注与镜头不匹配')
+    return version.id
+  }
+  if (data.runId) data.runId = resolve(data.runId)
+  if (data.takeNotes)
+    data.takeNotes = Object.fromEntries(
+      Object.entries(data.takeNotes).map(([key, info]) => [resolve(key), info]),
+    )
+}
+
 export function portableProject(source, assets, runs, order = []) {
   const { id, name, nodes, edges } = source
   const graph = structuredClone({ id, name, nodes, edges })
@@ -31,7 +47,7 @@ export function portableProject(source, assets, runs, order = []) {
     .filter((r) => owners.has(r.nodeId) && r.status === 'completed')
     .map((r, i) => {
       const id = 'take-' + (i + 1)
-      ids.set(r.id, id)
+      ids.set(r.id, { id, nodeId: r.nodeId })
       const assetId = include(r.assetId)
       const item = media.get(assetId)
       if (item.generated && r.videoId && item.name === r.videoId + '.mp4')
@@ -52,11 +68,8 @@ export function portableProject(source, assets, runs, order = []) {
     const pin = pinned(data, runs)
     delete data.keepUntilNext
     delete data.runId
-    if (pin === ORIGINAL || pin === EMPTY) data.runId = pin
-    else if (pin) {
-      if (!ids.has(pin)) throw Error('找不到已选版本，请先重新选择成片')
-      data.runId = ids.get(pin)
-    }
+    if (pin) data.runId = pin
+    mapTakes(data, ids)
   }
   return {
     version: 2,
@@ -74,12 +87,22 @@ export function remapPackage(doc, ids) {
     if (!ids.has(id)) throw Error('工程包缺少版本或参考素材')
     return ids.get(id)
   }
+  const takes = doc.version === 2 ? new Map(doc.versions.map((v) => [v.id, v])) : undefined
   for (const { data } of doc.graph.nodes) {
     if (data.assetId) data.assetId = resolve(data.assetId)
     if (data.extracted) data.extracted.assetId = resolve(data.extracted.assetId)
     if (doc.version === 1) {
       delete data.runId
       delete data.keepUntilNext
+      delete data.finalized
+      delete data.takeNotes
+      delete data.cuts
+    } else {
+      if (data.kind === 'result') mapTakes(data, takes)
+      if (data.cuts)
+        data.cuts = data.cuts
+          .filter((c) => ids.has(c.assetId))
+          .map(({ assetId, start, end }) => ({ assetId: resolve(assetId), start, end }))
     }
   }
   const versions =
@@ -142,10 +165,7 @@ export function restoreProject({ graph: source, versions }, assets) {
   })
   for (const { data } of graph.nodes) {
     delete data.keepUntilNext
-    if (!data.runId || data.runId === ORIGINAL || data.runId === EMPTY) continue
-    const selected = ids.get(data.runId)
-    if (!selected || selected.nodeId !== data.owner) throw Error('已选版本与镜头不匹配')
-    data.runId = selected.id
+    if (data.kind === 'result') mapTakes(data, ids)
   }
   return { graph, restored }
 }
