@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useReactFlow, type Viewport } from '@xyflow/react'
+import { saveProblem } from '../shared/experience.mjs'
 import { t } from './language'
 import { api, clean, type Graph, type Info } from './model'
 
@@ -12,6 +13,7 @@ export function useGraph(initial: Graph, notify: (message: string) => void) {
   const past = useRef<Entry[]>([]),
     future = useRef<Entry[]>([])
   const merge = useRef({ key: '', time: 0 })
+  const [failure, setFailure] = useState<ReturnType<typeof saveProblem>>()
   const [saved, status] = useState('已保存')
   const state = useRef({
     revision: initial.revision || 0,
@@ -28,12 +30,13 @@ export function useGraph(initial: Graph, notify: (message: string) => void) {
     state.busy = api<Graph>('projects', payload, closing && JSON.stringify(payload).length < 19000)
       .then((g) => {
         state.revision = g.revision!
+        setFailure(undefined)
         if (!state.dirty) status('已保存')
       })
       .catch((e) => {
         state.dirty = true
         status('保存失败')
-        notify(e.message)
+        setFailure(saveProblem(e))
         throw e
       })
       .finally(() => {
@@ -126,6 +129,7 @@ export function useGraph(initial: Graph, notify: (message: string) => void) {
     apply,
     edit,
     saved,
+    failure,
     travel,
     changeNumber,
     reconcile,

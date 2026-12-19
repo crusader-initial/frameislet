@@ -1,5 +1,5 @@
 import { useContext, useMemo, useState } from 'react'
-import { CheckCircle2, Clapperboard, Film, ListVideo, MessageSquareText, Play, X } from 'lucide-react'
+import { Table2, CheckCircle2, Clapperboard, Film, ListVideo, MessageSquareText, Play, X } from 'lucide-react'
 import { Studio, Thumb, Button } from './Nodes'
 import { t } from './language'
 import { episode, promote, setUse } from '../shared/episode.mjs'
@@ -58,6 +58,10 @@ export default function Episode({ close, focus }: { close: () => void; focus?: s
             <button aria-pressed={tab === 'notes'} onClick={() => pick('notes')}>
               <MessageSquareText />
               {t('返工清单', 'Revisions')}
+            </button>
+            <button className="sb-open" onClick={() => open({ type: 'storyboard' })}>
+              <Table2 />
+              {t('分镜表', 'Storyboard')}
             </button>
           </nav>
           <Button title={t('关闭', 'Close')} onClick={close}>

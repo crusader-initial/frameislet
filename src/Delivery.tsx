@@ -15,6 +15,7 @@ import {
   preferences,
   captionSize,
   rangeSignature,
+  liveSelection,
   compareRange,
 } from '../shared/delivery.mjs'
 import './delivery.css'
@@ -25,15 +26,19 @@ const pad = (n: number) => String(n).padStart(2, '0')
 let tracks: { project: string; mix: Mix } | undefined
 
 export default function Export({
-  shots,
+  shots: opened,
+  latest,
   back,
   finalOnly = false,
 }: {
   shots: Shot[]
+  latest: Shot[]
   back: () => void
   finalOnly?: boolean
 }) {
   const { flush, graph, takes, assets } = useContext(Studio)
+  const [shots, setShots] = useState(opened)
+  const [retained, keep] = useState('')
   const pref = 'frameislet-export:' + graph.id + (finalOnly ? ':final' : '')
   const [initial] = useState(() => {
     let previous
@@ -59,7 +64,18 @@ export default function Export({
     unverified: initial.unverified,
   })
   const delta = compareRange(confirmed.selection, selection)
-  const review = confirmed.invalid || confirmed.unverified || !!delta
+  const previousReview = confirmed.invalid || confirmed.unverified || !!delta
+  const live = liveSelection(range, latest)
+  const canKeep = live.changes.every(
+    (s) =>
+      !s.assetId ||
+      (!finalOnly &&
+        latest.some((v) => v.id === s.id && v.video?.id !== s.assetId) &&
+        takes.get(s.id)?.versions.some((v) => v.asset.id === s.assetId)),
+  )
+  const keeping = !!live.key && retained === live.key && canKeep
+  const changedLive = !!live.key && !keeping
+  const review = previousReview || changedLive
   const hasTracks = !!(mix.voice.assetId || mix.music.assetId)
   const firstField = useRef<HTMLSelectElement>(null)
   function confirmRange(clear = false) {
@@ -73,11 +89,22 @@ export default function Export({
     accept({ selection, invalid: false, unverified: false })
   }
   function changeRange(start: number, end: number) {
+    keep('')
+    report('')
     setFirst(start)
     setLast(end)
     jump({ frame: 0 })
-    if (!review && !hasTracks)
+    if (!previousReview && !hasTracks)
       accept({ selection: rangeSignature(shots.slice(start, end + 1)), invalid: false, unverified: false })
+  }
+  function updateSelection() {
+    setShots([...shots.slice(0, first), ...live.next, ...shots.slice(last + 1)])
+    keep('')
+    report('')
+    jump({ frame: 0 })
+    if (!previousReview && !hasTracks)
+      accept({ selection: live.selection, invalid: false, unverified: false })
+    firstField.current?.focus({ preventScroll: true })
   }
   useEffect(() => {
     if (review) return
@@ -144,7 +171,17 @@ export default function Export({
       const res = await fetch(cuts || mix.enabled ? '/api/timeline/export-cut' : '/api/timeline/export', {
         method: 'POST',
         signal: ctl.signal,
-        ...exportOptions({ projectId: graph.id, revision, clips }, mix),
+        ...exportOptions(
+          {
+            projectId: graph.id,
+            revision,
+            clips,
+            expected: live.selection,
+            finalOnly,
+            keepOriginal: keeping,
+          },
+          mix,
+        ),
       })
       if (!res.ok)
         throw Error(
@@ -333,7 +370,7 @@ export default function Export({
           )}
 
           <Finishing range={range} mix={mix} change={setMix} running={running} />
-          <fieldset className="post-tools cue-pane" disabled={running || !items.length}>
+          <fieldset className="post-tools cue-pane" disabled={running || changedLive || !items.length}>
             <details open>
               <summary>
                 <Captions />
@@ -349,7 +386,73 @@ export default function Export({
       {!remembered && (
         <small>{t('当前浏览器无法保存导出偏好。', 'Cannot save export preferences here.')}</small>
       )}
-      {review && (
+      {!running && changedLive && (
+        <div className="delivery-recheck" role="alert">
+          <strong>
+            {t('打开窗口后，选段内的成片有变化', 'Clips changed while this selection was open')}
+          </strong>
+          <span>
+            {live.changes
+              .slice(0, 4)
+              .map(
+                (s) =>
+                  s.title +
+                  ' · ' +
+                  (s.type === 'filled'
+                    ? t('已补齐', 'Ready')
+                    : s.type === 'withdrawn'
+                      ? t('已撤回', 'Removed')
+                      : t('已换版或裁切', 'Replaced or trimmed')),
+              )
+              .join(' / ')}
+            {live.changes.length > 4 &&
+              t(' 等 ' + live.changes.length + ' 镜', ' · ' + live.changes.length + ' changed')}
+          </span>
+          <span>
+            {t('当前清单 ', 'Current list ')}
+            {clips.length} {shotUnit(clips.length)}
+            {' → '}
+            {t('更新后 ', 'Updated ')}
+            {live.next.filter((s) => s.video).length} {t('镜', 'clips')}
+            {canKeep
+              ? t(
+                  '。保留原清单将使用原有版本，跳过刚补齐的镜头。',
+                  '. Keeping uses the original takes and skips newly ready shots.',
+                )
+              : t(
+                  '。原清单已不可用，请更新后再核对。',
+                  '. The old selection is no longer available. Update to review.',
+                )}
+          </span>
+          <div>
+            {canKeep && !!clips.length && (
+              <button
+                className="minor"
+                onClick={() => {
+                  keep(live.key)
+                  report('')
+                }}
+              >
+                {t('保留原清单', 'Keep original list')}
+              </button>
+            )}
+            <button className="minor" onClick={updateSelection}>
+              {t('更新当前选段', 'Update selection')}
+            </button>
+          </div>
+        </div>
+      )}
+      {keeping && !previousReview && !running && (
+        <div className="delivery-recheck" role="status">
+          <div>
+            <span>{t('已保留本次原清单', 'Keeping original list for this export')}</span>
+            <button className="minor" onClick={updateSelection}>
+              {t('更新当前选段', 'Update selection')}
+            </button>
+          </div>
+        </div>
+      )}
+      {previousReview && !changedLive && (
         <div className="delivery-recheck" role="alert">
           <strong>
             {confirmed.invalid

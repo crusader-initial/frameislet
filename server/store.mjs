@@ -22,6 +22,7 @@ import {
   checkPaintMedia,
 } from '../shared/graph.mjs'
 import { createSnapshots } from './snapshots.mjs'
+import { missingMedia } from './restoreMedia.mjs'
 import { restoreProject } from '../shared/archive.mjs'
 import { recordOriginals } from '../shared/takes.mjs'
 import { timelineOrder } from '../shared/timeline.mjs'
@@ -42,12 +43,57 @@ export function createStore(root) {
   root = resolve(root)
   const media = join(root, 'media')
   mkdirSync(media, { recursive: true })
+  const storageIssues = []
   function collection(folder) {
     const dir = join(root, folder)
     mkdirSync(dir, { recursive: true })
-    const rows = readdirSync(dir)
-      .filter((s) => s.endsWith('.json'))
-      .map((s) => JSON.parse(readFileSync(join(dir, s), 'utf8')))
+    const rows = []
+    const unreadable = new Set()
+    for (const file of readdirSync(dir).filter((s) => s.endsWith('.json'))) {
+      try {
+        const row = JSON.parse(readFileSync(join(dir, file), 'utf8'))
+        if (!validId(row?.id) || file !== row.id + '.json') throw Error('记录编号无效')
+        if (folder === 'projects') {
+          validateGraph(row)
+          if (
+            !Number.isSafeInteger(row.revision) ||
+            (row.importedRuns !== undefined && !Array.isArray(row.importedRuns))
+          )
+            throw Error('工程版本无效')
+        }
+        if (folder === 'snapshots') {
+          validateGraph(row.graph)
+          if (row.projectId !== row.graph.id || typeof row.name !== 'string') throw Error('快照格式无效')
+        }
+        if (
+          folder === 'assets' &&
+          (!['image', 'video', 'audio'].includes(row.kind) ||
+            typeof row.name !== 'string' ||
+            typeof row.filename !== 'string')
+        )
+          throw Error('素材格式无效')
+        if (
+          folder === 'queues' &&
+          (!Array.isArray(row.items) || !row.items.every((i) => i && typeof i === 'object'))
+        )
+          throw Error('队列格式无效')
+        // Older tracking records predate project/shot bindings. They still
+        // protect the original provider and must survive a restart.
+        if (
+          folder === 'jobs' &&
+          (typeof row.status !== 'string' ||
+            (row.projectId !== undefined && !validId(row.projectId)) ||
+            (row.nodeId !== undefined && !validId(row.nodeId)))
+        )
+          throw Error('任务格式无效')
+        rows.push(row)
+      } catch {
+        // Preserve the original file for manual recovery. A partial workspace
+        // restore should not prevent unaffected projects from opening.
+        unreadable.add(file)
+        storageIssues.push(folder + '/' + file)
+      }
+    }
     return {
       rows,
       discardAutomatic(row) {
@@ -58,6 +104,7 @@ export function createStore(root) {
       },
       save(row) {
         if (!validId(row.id)) fail('无效 ID')
+        if (unreadable.has(row.id + '.json')) fail('原记录损坏，已保留原文件，请先从备份恢复。', 409)
         const path = join(dir, row.id + '.json')
         writeFileSync(path + '.tmp', JSON.stringify(row, null, 2), { mode: 0o600 })
         renameSync(path + '.tmp', path)
@@ -73,7 +120,10 @@ export function createStore(root) {
     queues = collection('queues'),
     assets = collection('assets')
   const cases = JSON.parse(readFileSync('shared/cases.json', 'utf8'))
-  const builtins = samples.map((a) => ({ ...a, size: statSync(resolve('public/samples', a.name)).size }))
+  const builtins = samples.map((a) => ({
+    ...a,
+    size: statSync(resolve('public/samples', a.name), { throwIfNoEntry: false })?.size ?? a.size,
+  }))
   const allAssets = () => [...assets.rows].sort((a, b) => b.created - a.created).concat(builtins)
   const projectRuns = (id) => [
     ...jobs.rows.filter((j) => j.projectId === id).sort((a, b) => b.created - a.created),
@@ -129,7 +179,7 @@ export function createStore(root) {
     const { graph, restored } = restoreProject(body, allAssets())
     return saveProject(graph, 0, restored)
   }
-  if (!projects.rows.length)
+  if (!projects.rows.length && !storageIssues.some((file) => file.startsWith('projects/')))
     saveProject(
       template(
         cases.find((c) => c.key === 'pair'),
@@ -145,6 +195,7 @@ export function createStore(root) {
       const file = pathFor(asset)
       const info = statSync(file)
       if (!info.isFile() || info.size !== asset.size) return false
+      if (samples.some((s) => s.id === asset.id)) return true
       const hash = createHash('sha256')
       for await (const chunk of createReadStream(file)) hash.update(chunk)
       return hash.digest('hex') === asset.id
@@ -256,8 +307,18 @@ export function createStore(root) {
       await unlink(temp).catch(() => {})
     }
   }
-  const snapshots = createSnapshots(collection('snapshots'), projects, projectRuns, publicGraph, saveProject)
+  const inspectMedia = (files) => missingMedia(files, allAssets(), intact)
+  const snapshots = createSnapshots(
+    collection('snapshots'),
+    projects,
+    projectRuns,
+    publicGraph,
+    saveProject,
+    inspectMedia,
+  )
   return {
+    storageIssues,
+    inspectMedia,
     snapshots,
     media,
     projects,

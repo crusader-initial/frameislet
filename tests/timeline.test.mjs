@@ -9,9 +9,11 @@ import { edge, generator, node, validateGraph, template, samples } from '../shar
 import { timeline, exportProblem, nextShot, saveRange, boundaryTime } from '../shared/timeline.mjs'
 import { decisions, editList, subtitles } from '../shared/finishing.mjs'
 import { resolveClips, renderClips } from '../server/timeline.mjs'
+import { liveSelection, rangeSignature } from '../shared/delivery.mjs'
+import { cueList } from '../shared/cues.mjs'
 import { createStore } from '../server/store.mjs'
 
-test('工程排序经保存、重启、快照和旧版工程包导入保持一致，过时窗口不能覆盖', (t) => {
+test('工程排序经保存、重启、快照和旧版工程包导入保持一致，过时窗口不能覆盖', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'timeline-order-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const one = createStore(dir)
@@ -53,7 +55,7 @@ test('工程排序经保存、重启、快照和旧版工程包导入保持一�
   assert.deepEqual(imported.shotOrder, reverse)
   const reset = two.saveProject({ ...afterOldClient, shotOrder: [] }, afterOldClient.revision)
   assert.deepEqual(seq(reset), original)
-  two.snapshots.restore({ ...params, id: oldSnap.id, revision: reset.revision })
+  await two.snapshots.restore({ ...params, id: oldSnap.id, revision: reset.revision })
   const restored = two.projects.rows.find((g) => g.id === before.id)
   assert.deepEqual(seq(restored), reverse)
   assert.deepEqual(two.snapshots.rows.find((r) => r.source === 'restore').order, [])
@@ -147,6 +149,78 @@ test('时间线导出按选片顺序取本地视频并拒绝旧版本、重复�
   assert.throws(() => resolveClips(store, { ...request, clips: Array(61).fill(clips[0]) }), /最多/)
   assert.match(exportProblem(1, 601), /最多/)
 })
+test('导出期间补片会重新确认，更新后重算字幕和帧数，局部选段与定稿范围不扩大', () => {
+  const { graph, assets, runs, store, request } = fixture()
+  graph.nodes.find((n) => n.id === 'b').data.shot.line = '补齐'
+  const before = timeline(graph, assets, runs).shots
+  const expected = rangeSignature(before)
+  runs.unshift({ id: 'fresh', nodeId: 'b', assetId: 'second', status: 'completed' })
+  const latest = timeline(graph, assets, runs).shots
+  const update = liveSelection(before, latest)
+  assert.deepEqual(
+    update.changes.map((c) => [c.id, c.type]),
+    [['b', 'filled']],
+  )
+  assert.ok(update.key)
+  assert.deepEqual(cueList(decisions(update.next), graph.nodes), [
+    { id: 'b', start: 24, end: 60, text: '补齐' },
+  ])
+  assert.equal(decisions(update.next)[2].record, 60)
+  assert.equal(decisions(before)[1].record, 24)
+  assert.equal(liveSelection([before[0]], latest).key, '')
+  assert.deepEqual(
+    liveSelection([before[0], before[2]], latest).next.map((s) => s.id),
+    ['a', 'c'],
+  )
+  assert.equal(liveSelection(update.next, latest).key, '')
+  assert.equal(liveSelection(latest, before).changes[0].type, 'withdrawn')
+  assert.throws(() => resolveClips(store, { ...request, expected }), { status: 409 })
+  assert.equal(resolveClips(store, { ...request, expected: update.selection, keepOriginal: true }).length, 2)
+  assert.equal(
+    resolveClips(store, {
+      ...request,
+      expected: update.selection,
+      clips: timeline(graph, assets, runs).clips,
+    }).length,
+    3,
+  )
+})
+
+test('明确保留时只允许同镜可用旧版，核对保存的裁切和实时清单，不放宽仅定稿与旧客户端校验', () => {
+  const { graph, assets, runs, store, request } = fixture()
+  Object.assign(
+    assets.find((a) => a.id === 'other'),
+    { width: 100, height: 100 },
+  )
+  const get = (id) => graph.nodes.find((n) => n.id === id).data
+  get('a').cuts = [{ assetId: 'first', start: 0.25, end: 0.75 }]
+  const before = timeline(graph, assets, runs)
+  get('ra').runId = 'v2'
+  const fresh = timeline(graph, assets, runs)
+  const update = liveSelection(before.shots, fresh.shots)
+  assert.deepEqual(
+    update.changes.map((c) => [c.id, c.type]),
+    [['a', 'changed']],
+  )
+  const payload = { ...request, expected: update.selection, clips: before.clips, keepOriginal: true }
+  assert.throws(() => resolveClips(store, { ...payload, keepOriginal: false }), { status: 409 })
+  assert.throws(() => resolveClips(store, { ...payload, expected: undefined }), { status: 409 })
+  assert.throws(() => resolveClips(store, { ...payload, finalOnly: true }), { status: 409 })
+  assert.throws(() => resolveClips(store, { ...payload, clips: [{ nodeId: 'a', assetId: 'second' }] }), {
+    status: 409,
+  })
+  assert.throws(() => resolveClips(store, { ...payload, clips: request.clips }), { status: 409 })
+  const [kept] = resolveClips(store, payload)
+  assert.deepEqual([kept.path, kept.start, kept.duration], ['first', 0.25, 0.5])
+  get('ra').finalized = true
+  const approved = { ...request, finalOnly: true, expected: [update.selection[0]], clips: [fresh.clips[0]] }
+  assert.equal(resolveClips(store, approved).length, 1)
+  assert.throws(() => resolveClips(store, { ...approved, clips: [fresh.clips[1]] }), /镜头不在/)
+  assert.throws(() => resolveClips(store, { ...approved, clips: [before.clips[0]], keepOriginal: true }), {
+    status: 409,
+  })
+})
+
 test('FFmpeg 粗剪保留有声片并为无声片添加静音，兼容横竖混剪', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'canvas-test-edit-'))
   t.after(() => rmSync(root, { force: true, recursive: true }))

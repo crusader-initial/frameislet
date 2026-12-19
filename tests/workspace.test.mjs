@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { assemble, check, edge, generator, node, samples, validateGraph } from '../shared/graph.mjs'
-import { prepareResults, changeReferences, setFrame, snapshot } from '../shared/workspace.mjs'
+import { pairing, prepareResults, changeReferences, setFrame, snapshot } from '../shared/workspace.mjs'
 import { library } from '../server/library.mjs'
 
 const card = (graph, id) => graph.nodes.find((n) => n.id === id)
@@ -235,4 +235,12 @@ test('确认入列时为草稿一次补齐不重叠的结果卡，复用已有�
   assert.equal(results[2].position.x, results[2].data.scene.x)
   assert.equal(prepareResults(prepared, ['b', 'c']), prepared)
   assert.equal(prepareResults(g, ['b']).nodes.find((n) => n.id === 'first').data.runId, 'pinned')
+})
+
+test('Grouping previews missing paired cards in either direction without including other shots', () => {
+  const nodes = [...generator('a', 'b', 0, 0), ...generator('c', 'd', 0, 0), media('i', 'image', 'boat')]
+  const preview = (ids) => pairing(nodes, ids).map((n) => n.id)
+  assert.deepEqual(preview(['i', 'a']), ['b'])
+  assert.deepEqual(preview(['b', 'c']), ['a', 'd'])
+  assert.deepEqual(preview(['a', 'b', 'i']), [])
 })

@@ -1,4 +1,5 @@
 import { videoAdapter } from './adapters.mjs'
+import { applyTrial } from '../shared/trials.mjs'
 import { videoProblem, videoLimits } from '../shared/protocols.mjs'
 import { discoverLimits } from '../shared/videoLimits.mjs'
 import { assemble, validId } from '../shared/graph.mjs'
@@ -37,6 +38,14 @@ export function createClient({ base = defaultBase, key = '', model = '', protoco
       data = adapter.normalize(data)
     if (!response.ok || data?.status === 'failed') {
       const detail = data?.error?.message || data?.detail || data?.message || text
+      const creating = init.method === 'POST' && path === adapter.path
+      const rejected = creating && [401, 403, 413, 429].includes(response.status) && !data?.id
+      const after = response.status === 429 && response.headers.get('retry-after')?.trim()
+      const delay = after
+        ? /^\d+$/.test(after)
+          ? Number(after)
+          : Math.ceil((Date.parse(after) - Date.now()) / 1000)
+        : 0
       throw Object.assign(
         Error(
           'HTTP ' +
@@ -45,7 +54,12 @@ export function createClient({ base = defaultBase, key = '', model = '', protoco
             redact(typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(0, 500),
         ),
         {
-          terminal: data?.status === 'failed' || [400, 404, 422].includes(response.status),
+          httpStatus: response.status,
+          retryAfter: Number.isSafeInteger(delay) && delay > 0 ? delay : undefined,
+          terminal:
+            data?.status === 'failed' ||
+            rejected ||
+            ([400, 404, 422].includes(response.status) && (!creating || !data?.id)),
           // A gateway can take a few polls to publish an accepted job.
           missingJob: response.status === 404 && data?.status !== 'failed',
           videoId: validId(data?.id) ? redact(data.id) : undefined,
@@ -78,17 +92,34 @@ export function createClient({ base = defaultBase, key = '', model = '', protoco
     if (Date.now() - checked < 30000) return
     // Older services can omit discovery. Only validated, explicit capabilities
     // narrow the protocol's built-in limits. Ignore arbitrary model attributes.
-    const result = await request('/v1/models', {}, false, 4000).catch(() => null)
-    if (Array.isArray(result?.data)) updateLimits(result.data)
-    else if (invalid) throw invalid
+    await inspectModels()
+  }
+  async function inspectModels() {
+    let models
+    try {
+      models = await request('/v1/models', {}, false, 4000)
+    } catch (error) {
+      checked = 0
+      if ([404, 405, 501].includes(error.httpStatus)) {
+        updateLimits([])
+        return
+      }
+      throw (!error.httpStatus && invalid) || error
+    }
+    const first = models.data?.[0]?.id
+    if (!Array.isArray(models.data) || (first !== undefined && typeof first !== 'string')) {
+      checked = 0
+      throw Error('模型列表格式不正确')
+    }
+    return { models, discovered: updateLimits(models.data) }
   }
   async function health() {
     try {
       await request('/health', {}, false, 4000)
-      const models = await request('/v1/models', {}, false, 4000)
-      const first = models.data?.[0]?.id
-      if (!Array.isArray(models.data) || (first !== undefined && typeof first !== 'string'))
-        throw Error('模型列表格式不正确')
+      const result = await inspectModels()
+      if (!result)
+        return { ok: true, endpoint: base, model: model || adapter.fallback, modelListUnsupported: true }
+      const { models, discovered } = result
       const ids = [
         ...new Set(
           models.data
@@ -104,7 +135,6 @@ export function createClient({ base = defaultBase, key = '', model = '', protoco
             ),
         ),
       ]
-      const discovered = updateLimits(models.data)
       const marked = models.data.filter((m) => m?.default === true && ids.includes(m.id))
       const detected = (marked.length === 1 ? marked[0].id : ids[0])?.split('/').pop()
       return {
@@ -173,19 +203,30 @@ export function createH3(
       const data = job.remoteComplete ? { status: 'completed' } : await request(path)
       if (closed) return
       if (data.status === 'completed') {
-        update(job, { status: 'downloading', remoteComplete: true, progress: 100, error: '' })
+        update(job, {
+          status: 'downloading',
+          remoteComplete: true,
+          remoteCompletedAt: job.remoteComplete ? job.remoteCompletedAt : Date.now(),
+          progress: 100,
+          error: '',
+        })
         const buffer = await request(path + '/content', {}, true, 120000)
         if (closed) return
         const asset = await store.addAsset(buffer, job.videoId + '.mp4', true)
         update(job, { status: 'completed', assetId: asset.id, error: '' })
       } else {
         if (!['queued', 'in_progress'].includes(data.status)) throw Error('未知任务状态 ' + data.status)
-        update(job, { status: data.status, progress: Number(data.progress) || 0, error: '' })
+        update(job, {
+          status: data.status,
+          startedAt: job.startedAt ?? (data.status === 'in_progress' ? Date.now() : undefined),
+          progress: Number(data.progress) || 0,
+          error: '',
+        })
         schedule(job)
       }
     } catch (e) {
       const terminal = e.terminal && (job.remoteComplete || !e.missingJob)
-      const retry = !terminal && errors < 4
+      const retry = !terminal && errors < 4 && !(e.retryAfter > 60)
       const status = job.remoteComplete
         ? retry
           ? 'downloading'
@@ -196,7 +237,7 @@ export function createH3(
             ? 'failed'
             : 'paused'
       update(job, { status, error: redact(e.message) })
-      if (retry) schedule(job, interval * (errors + 1), errors + 1)
+      if (retry) schedule(job, Math.max(interval * (errors + 1), (e.retryAfter || 0) * 1000), errors + 1)
     }
   }
   async function send(job, files) {
@@ -217,6 +258,7 @@ export function createH3(
       const unknown = sent && !e.terminal
       update(job, {
         status: unknown ? 'uncertain' : 'failed',
+        ...(e.retryAfter ? { retryAfter: e.retryAfter } : {}),
         videoId: validId(e.videoId) ? e.videoId : job.videoId,
         error: redact(e.message) + (unknown ? '。提交结果未知，请先核对远端任务，勿重复生成。' : ''),
       })
@@ -255,13 +297,17 @@ export function createH3(
       if ((unresolved || reviewed) && (!unresolved || reviewed !== unresolved.id))
         fail('请先核对上次任务，避免重复生成', 409)
     }
-    const input = assemble(source, nodeId, assets, runs)
+    let input = assemble(source, nodeId, assets, runs)
     const error = videoProblem(input, assets, protocol, limits())
     if (error) fail(error)
     if (expected && JSON.stringify(input) !== JSON.stringify(expected))
       fail('参考素材发生变化，请再次确认', 409)
-    // Only an internally validated variant queue can override the checked seed.
-    if (batch?.seed !== undefined) input.seed = batch.seed
+    // Overrides come only from a validated queue, after checking the base shot for drift.
+    if (batch?.seed !== undefined) {
+      input = applyTrial(input, assets, batch.seed, batch.cell)
+      const issue = videoProblem(input, assets, protocol, limits())
+      if (issue) fail(issue)
+    }
     const files = input.files.map((f) => assets.find((a) => a.id === f.id))
     const job = jobs.save({
       id,
@@ -272,6 +318,7 @@ export function createH3(
       profileId: connection?.id,
       queueId: batch?.id,
       variant: batch?.seed !== undefined || undefined,
+      cell: batch?.cell,
       model: model || undefined,
       created: Math.max(
         Date.now(),
@@ -284,6 +331,13 @@ export function createH3(
       input,
     })
     void send(job, files)
+    return job
+  }
+  function endTracking({ id, projectId, confirmed } = {}) {
+    const job = jobs.rows.find((j) => j.id === id && j.projectId === projectId)
+    if (confirmed !== true || !job || job.status !== 'uncertain' || job.videoId || job.remoteComplete)
+      fail('仅可在核对后结束没有远端 ID 的待核对任务', 409)
+    update(job, { status: 'tracking_ended' })
     return job
   }
   function resume(id, videoId, stamp) {
@@ -321,6 +375,7 @@ export function createH3(
     limits,
     health,
     submit,
+    endTracking,
     resume,
     active,
     onSettled: (fn) => {

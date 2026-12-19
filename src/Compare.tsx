@@ -550,6 +550,8 @@ function Players({
   )
 }
 
+export { Players as ComparePlayers, Differences as CompareDifferences }
+
 export function Compare({ id, close }: { id?: string; close: () => void }) {
   const { graph, assets, runs } = useContext(Studio)
   const versions = useMemo(() => comparisonVersions(graph, assets, runs, id), [graph, assets, runs, id])

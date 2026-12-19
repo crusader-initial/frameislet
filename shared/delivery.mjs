@@ -15,7 +15,7 @@ export function rangeSignature(shots) {
   })
 }
 
-function validSignature(data) {
+export function validSignature(data) {
   if (!Array.isArray(data) || !data.length || new Set(data.map((s) => s?.id)).size !== data.length)
     return false
   return data.every(
@@ -27,6 +27,25 @@ function validSignature(data) {
       s.source >= 0 &&
       s.frames >= 0,
   )
+}
+
+// Keep the original shot IDs and order. A fresh timeline can also include
+// shots outside a partial or approved-only export; never pull those in.
+/** @param {ReturnType<import('./timeline.mjs').timeline>['shots']} range
+ * @param {typeof range} latest */
+export function liveSelection(range, latest) {
+  const byId = new Map(latest.map((s) => [s.id, s]))
+  const next = range.map((s) => byId.get(s.id) ?? { ...s, video: undefined, cut: undefined })
+  const before = rangeSignature(range)
+  const selection = rangeSignature(next)
+  const changes = range.flatMap((shot, i) => {
+    const old = before[i]
+    const now = selection[i]
+    if (old.assetId === now.assetId && old.source === now.source && old.frames === now.frames) return []
+    const type = !old.assetId ? 'filled' : !now.assetId ? 'withdrawn' : 'changed'
+    return [{ id: shot.id, title: shot.title, assetId: old.assetId, type }]
+  })
+  return { next, changes, selection, key: changes.length ? JSON.stringify([before, selection]) : '' }
 }
 
 /** @param {ReturnType<typeof rangeSignature>} old @param {typeof old} next */

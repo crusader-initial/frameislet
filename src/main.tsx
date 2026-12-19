@@ -81,6 +81,9 @@ import {
 } from 'lucide-react'
 import { videoProblem, videoDescriptor, configureAdapters, videoLimits } from '../shared/protocols.mjs'
 import { assemble, canLink, edge, generator, node, output, template, uid } from '../shared/graph.mjs'
+import { portableProject } from '../shared/archive.mjs'
+import { StorageWarnings } from './StorageWarnings'
+import { SaveWarning } from './SaveWarning'
 import { Welcome } from './Guide'
 import cases from '../shared/cases.json'
 import { downloadOwner, inspectTakes, inputChanges } from '../shared/takes.mjs'
@@ -123,24 +126,25 @@ import './style.css'
 import './scenes.css'
 import { Navigator, SelectionBar } from './Navigator'
 import { Frames, WorkspaceDialog, type WorkspaceAction } from './Workspace'
-import { prepareResults, changeReferences, setFrame, snapshot } from '../shared/workspace.mjs'
+import { pairing, prepareResults, changeReferences, setFrame, snapshot } from '../shared/workspace.mjs'
 import './workspace.css'
 import { timeline } from '../shared/timeline.mjs'
-import { activeShot, focusGroup, openTool, afterSubmission } from '../shared/experience.mjs'
+import { renderSelection, activeShot, focusGroup, openTool, afterSubmission } from '../shared/experience.mjs'
 import './experience.css'
 import './language.css'
 import { useImages } from './useImages'
 import { dependencies } from '../shared/dependencies.mjs'
 import { selectVersion } from '../shared/graph.mjs'
-import { reusableCaptions } from '../shared/cues.mjs'
+import { trialMetadata } from '../shared/episode.mjs'
 import './impact.css'
 import './rooms.css'
 import './image-studio.css'
-import { ImagePlay, LockKeyhole, LockKeyholeOpen } from 'lucide-react'
+import { Table2, ImagePlay, LockKeyhole, LockKeyholeOpen } from 'lucide-react'
 import { BoardContext, BoardCard, BoardGuides, BoardViews, useBoardTools } from './BoardTools'
 
 import { attachEntry } from '../shared/catalog.mjs'
 import type { CatalogEntry } from './model'
+const Storyboard = lazy(() => import('./Storyboard'))
 const Episode = lazy(() => import('./Episode'))
 const Catalog = lazy(() => import('./Catalog'))
 const ShotEditor = lazy(() => import('./ShotEditor'))
@@ -194,6 +198,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     apply: applyGraph,
     edit,
     saved,
+    failure,
     travel,
     canUndo,
     canRedo,
@@ -502,7 +507,8 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     if (!existing && members.length < 2)
       return notify(t('请先选中至少两个节点', 'Select at least two cards first.'))
     if (enter && existing) return enterRoom(frame.id)
-    setAction({ type: 'group', ids, frame: existing ? frame : undefined, enter })
+    const more = existing ? [] : pairing(live.current.nodes, ids)
+    setAction({ type: 'group', ids, frame: existing ? frame : undefined, enter, more })
   }
   function saveTemplate(ids = selected(live.current)) {
     const first = live.current.nodes.find((n) => ids.includes(n.id))
@@ -515,15 +521,34 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           (ids.length === 1 ? first.data.title : graph.name + t(' · 片段', ' · Selection')),
       })
   }
-  async function finish(value: string) {
+  async function finish(value: string, more = false) {
     if (!action) return
     const g = live.current
+    if (action.type === 'outside') {
+      setRoom('')
+      returnView.current = undefined
+      for (const id of action.ids) board.reveal(id)
+      pick(action.ids)
+      setTimeout(
+        () =>
+          void flow.fitView({
+            ...fitOptions(),
+            duration: 240,
+            maxZoom: 1.1,
+            nodes: live.current.nodes.filter((n) => action.ids.includes(n.id)),
+          }),
+        80,
+      )
+      notify(t('已选中关联卡片，未删除任何内容。', 'Linked cards selected. Nothing was removed.'))
+      return
+    }
     if (action.type === 'save') {
       await api('templates', snapshot(g, action.ids, runs, value))
       notify(t('已保存到「模板库 → 我的模板」', 'Saved to Templates → My templates.'))
     } else {
       const id = action.frame?.id || uid()
-      apply(setFrame(g, action.ids, value ? { id, name: value } : undefined))
+      const ids = more ? [...action.ids, ...(action.more || []).map((n) => n.id)] : action.ids
+      apply(setFrame(g, ids, value ? { id, name: value } : undefined))
       if (action.enter && value) return enterRoom(id)
       notify(
         value
@@ -694,6 +719,26 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       ),
     )
   }
+  async function keepCopy() {
+    if (processing) return
+    showProcessing(t('正在保留本页副本…', 'Saving this tab as a copy…'))
+    try {
+      const latest = await api<Activity>('jobs?project=' + graph.id)
+      const current = live.current
+      const doc = portableProject(clean(current), latest.assets, latest.runs, loadOrder(current))
+      doc.graph.name = current.name.slice(0, 78) + t(' · 冲突副本', ' · Recovered')
+      const saved = await api<Graph>('import-project', doc)
+      if (live.current !== current)
+        return notify(
+          t('副本已创建。本页又有改动，请先检查再切换。', 'Copy created. This tab has newer changes.'),
+        )
+      await load(saved.id, t('已打开本页副本，原画布未被覆盖。', 'Opened a copy. The original is unchanged.'))
+    } catch (error) {
+      notify(message(error))
+    } finally {
+      showProcessing('')
+    }
+  }
   async function archive(file?: File) {
     showProcessing(file ? t('正在导入工程…', 'Importing project…') : t('正在整理素材…', 'Preparing media…'))
     try {
@@ -721,6 +766,12 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         // A conflicted tab must still be able to export its unsaved edits.
         const latest = await api<Activity>('jobs?project=' + graph.id)
         await pack(live.current, latest, progress)
+        notify(
+          t(
+            '已开始下载。分享前请检查自定义标题、原素材名和历史提示词。',
+            'Download started. Review titles, original media names and prompt history before sharing.',
+          ),
+        )
       }
     } catch (e) {
       notify(message(e))
@@ -783,7 +834,10 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           'A job is already running. See render activity before submitting again.',
         ),
       )
-    if (health?.changed) return open({ type: 'settings' })
+    if (health?.changed || health?.ok === false) {
+      refreshHealth()
+      return open({ type: 'settings' })
+    }
     const connection = acceptedConnection.current
     if (reviewed !== unresolvedRun(runs, id)?.id) {
       open({ type: 'history', id })
@@ -1009,10 +1063,8 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       result = uid()
     const pair = generator(gen, result, 424, y + Math.max(0, (files.length - 2) * 138))
     pair[0].data = { ...pair[0].data, ...params }
+    const owner = trial ? g.nodes.find((n) => n.id === run.nodeId)?.data : undefined
     if (trial && run.assetId) {
-      const owner = g.nodes.find((n) => n.id === run.nodeId)?.data
-      const cut = owner?.cuts?.find((c) => c.assetId === run.assetId)
-      const cues = owner && reusableCaptions(owner, run.assetId)
       Object.assign(pair[0].data, {
         title:
           (owner?.title || pair[0].data.title) +
@@ -1020,10 +1072,6 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           (takes.get(run.nodeId)?.versions.find((v) => v.id === run.id)?.label || 'V'),
         usage: 'trial',
         branchOf: owner?.branchOf || run.nodeId,
-        cuts: cut ? [cut] : undefined,
-        caption: cues?.caption,
-        cues: cues?.cues,
-        cueVariants: cues?.cueVariants,
       })
       pair[1].data.assetId = run.assetId
     }
@@ -1031,7 +1079,13 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     const refs = files.map((f, i) =>
       node(uid(), 0, y + i * 276, { title: f.title, kind: reference[i]!.kind, assetId: f.id }),
     )
-    insert([...refs, ...pair], [...refs.map((n) => edge(n.id, gen)), edge(gen, result)], true, true)
+    const cards = [...refs, ...pair]
+    insert(
+      trial && run.assetId ? trialMetadata(cards, owner, run.assetId) : cards,
+      [...refs.map((n) => edge(n.id, gen)), edge(gen, result)],
+      true,
+      true,
+    )
     open(undefined)
     notify(
       trial
@@ -1322,8 +1376,10 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           'Check the pending image job before removing this card.',
         ),
       )
-    if ([...deleted].some((id) => board.hidden.has(id)))
-      return notify(t('部分关联节点已折叠，请先展开再移除', 'Expand linked cards before deleting them.'))
+    if ([...deleted].some((id) => board.hidden.has(id))) {
+      const outside = g.nodes.filter((n) => deleted.has(n.id) && board.hidden.has(n.id))
+      return setAction({ type: 'outside', ids: [...deleted], outside, room: !!frame })
+    }
     const edges = g.edges.filter(
       (e) =>
         !deleted.has(e.source) &&
@@ -1378,6 +1434,37 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     setTimeout(() => void fit(), 80)
   }
   useEffect(() => {
+    // Capture first. React Flow handles Enter on a focused node by changing
+    // selection before window-level keyboard shortcuts run.
+    function renderKey(e: KeyboardEvent) {
+      if (
+        e.key !== 'Enter' ||
+        !(e.metaKey || e.ctrlKey) ||
+        e.isComposing ||
+        e.defaultPrevented ||
+        panel ||
+        menu ||
+        processing ||
+        action ||
+        navigation
+      )
+        return
+      const field = isField(e.target)
+      const id =
+        e.target instanceof Element
+          ? e.target.closest('.react-flow__node')?.getAttribute('data-id')
+          : undefined
+      const nodes = live.current.nodes
+      if (field && !nodes.some((n) => n.id === id && n.data.kind === 'generate')) return
+      e.preventDefault()
+      e.stopPropagation()
+      if (e.repeat) return
+      const choice = renderSelection(nodes)
+      if (choice.action === 'preflight') open({ type: 'queue', ids: choice.ids })
+      else if (field && id) void generate(id)
+      else if (choice.action === 'render') void generate(choice.ids[0])
+      else notify(t('先选中一个生成节点', 'Select a render card first.'))
+    }
     function keys(e: KeyboardEvent) {
       if (e.isComposing || e.defaultPrevented) return
       if (e.key === 'Escape') {
@@ -1399,16 +1486,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         return
       }
       if (navigation) return
-      if (isField(e.target)) {
-        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && e.target instanceof Element) {
-          const id = e.target.closest('.react-flow__node')?.getAttribute('data-id')
-          if (id && graph.nodes.some((n) => n.id === id && n.data.kind === 'generate')) {
-            e.preventDefault()
-            void generate(id)
-          }
-        }
-        return
-      }
+      if (isField(e.target)) return
       const cmd = e.metaKey || e.ctrlKey,
         k = e.key.toLowerCase()
       const ids = selected(graph)
@@ -1426,11 +1504,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
             { ...graph, nodes: graph.nodes.map((n) => ({ ...n, selected: !board.hidden.has(n.id) })) },
             'ui',
           )
-        else if (k === 'enter') {
-          const n = graph.nodes.find((n) => n.selected && n.data.kind === 'generate')
-          if (n) void generate(n.id)
-          else notify(t('先选中一个生成节点', 'Select a render card first.'))
-        } else return
+        else return
       } else if (!e.altKey) {
         if (['delete', 'backspace'].includes(k)) remove()
         else if (
@@ -1472,9 +1546,11 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         duplicate(c.ids, c.g, ++c.offset, c.runs)
       }
     }
+    window.addEventListener('keydown', renderKey, true)
     window.addEventListener('keydown', keys)
     window.addEventListener('paste', paste)
     return () => {
+      window.removeEventListener('keydown', renderKey, true)
       window.removeEventListener('keydown', keys)
       window.removeEventListener('paste', paste)
     }
@@ -1539,7 +1615,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     )
     const projects = m.type === 'project'
     const width = projects ? 268 : 215
-    const height = { project: 576, tools: 358, export: 201, add: 337, node: 580, edge: 70 }[m.type]
+    const height = { project: 613, tools: 358, export: 201, add: 337, node: 580, edge: 70 }[m.type]
     return (
       <div
         className="menu-mask"
@@ -1557,6 +1633,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         >
           {projects && (
             <>
+              {item(<Table2 />, t('分镜表', 'Storyboard'), () => open({ type: 'storyboard' }))}
               {item(<ListChecks />, t('制作进度', 'Production'), () => open({ type: 'episode' }))}
               {item(<SnapshotIcon />, t('整集快照', 'Snapshots'), () => open({ type: 'snapshots' }))}
               {item(<FolderHeart />, t('项目资产', 'Project assets'), () => open({ type: 'catalog' }))}
@@ -1600,7 +1677,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           {m.type === 'tools' && (
             <>
               {item(<SnapshotIcon />, t('整集快照', 'Snapshots'), () => open({ type: 'snapshots' }))}
-              {item(<Dices />, t('多种子试片', 'Seed trials'), () =>
+              {item(<Dices />, t('组合试片', 'Trial matrix'), () =>
                 open({ type: 'variants', id: downloadOwner(graph) }),
               )}
               {item(<HardDrive />, t('素材空间', 'Media storage'), () => open({ type: 'storage' }))}
@@ -1639,7 +1716,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           {n && (
             <>
               {['result', 'generate'].includes(n.data.kind) &&
-                item(<Dices />, t('多种子试片', 'Seed trials'), () =>
+                item(<Dices />, t('组合试片', 'Trial matrix'), () =>
                   open({ type: 'variants', id: n.data.owner || n.id }),
                 )}
               {media?.kind === 'video' &&
@@ -2383,6 +2460,12 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                     <Timeline close={back} focus={locateAndClose} initialId={item.id} />
                   </ToolView>
                 )
+              if (item.type === 'storyboard')
+                return (
+                  <ToolView key="storyboard" mode={panel === item ? 'visible' : 'hidden'}>
+                    <Storyboard close={back} locate={locateAndClose} />
+                  </ToolView>
+                )
               if (item.type === 'episode')
                 return (
                   <ToolView key="episode" mode={panel === item ? 'visible' : 'hidden'}>
@@ -2418,7 +2501,8 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                 )
               return null
             })}
-            {panel.type === 'episode' ||
+            {panel.type === 'storyboard' ||
+            panel.type === 'episode' ||
             panel.type === 'review' ||
             panel.type === 'shot' ||
             panel.type === 'timeline' ? null : ['frame', 'variants', 'snapshots', 'storage'].includes(
@@ -2435,6 +2519,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
             ) : panel.type === 'catalog' ? (
               <Catalog
                 panel={panel}
+                load={load}
                 close={back}
                 refresh={jobs}
                 sync={setCatalog}
@@ -2464,6 +2549,15 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
             <LoaderCircle className="spin" />
             {processing}
           </div>
+        )}
+        {!panel && !action && <StorageWarnings issues={init.storageIssues} />}
+        {failure && !processing && (
+          <SaveWarning
+            failure={failure}
+            retry={() => runAsync(flush)}
+            backup={() => void archive()}
+            copy={() => void keepCopy()}
+          />
         )}
         {toast && (
           <div role="status" className="toast">

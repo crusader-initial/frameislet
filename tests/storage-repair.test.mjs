@@ -103,7 +103,7 @@ test('ZIP 导入核实磁盘内容，复用完整媒体，补回缺件及同长�
   await assert.rejects(store.verifyAssets(['boat']), /编号/)
 })
 
-test('未连线图卡的草稿、版本和选版进入快照差异，恢复预检只读且列出会移出当前卡的版本', (t) => {
+test('未连线图卡的草稿、版本和选版进入快照差异，恢复预检只读且列出会移出当前卡的版本', async (t) => {
   const store = workspace(t)
   const size = '1024x1024'
   const drawing = node('pic', 0, 0, {
@@ -129,10 +129,10 @@ test('未连线图卡的草稿、版本和选版进入快照差异，恢复预�
   assert.equal(report.images[0].fields.length, 3)
   const args = { projectId: g.id, id: first.id, revision: 2 }
   const before = structuredClone([store.projects.rows, store.snapshots.rows])
-  const impact = store.snapshots.preview(args)
+  const impact = await store.snapshots.preview(args)
   assert.deepEqual(impact.images, [{ title: drawing.data.title, kind: '修改', removed: 1 }])
-  assert.throws(() => store.snapshots.preview({ ...args, revision: 1 }), { status: 409 })
+  await assert.rejects(() => store.snapshots.preview({ ...args, revision: 1 }), { status: 409 })
   assert.deepEqual([store.projects.rows, store.snapshots.rows], before)
-  store.snapshots.restore(args)
+  await store.snapshots.restore(args)
   assert.equal(store.snapshots.rows.at(-1).graph.nodes[0].data.assetId, 'boat')
 })

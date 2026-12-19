@@ -9,6 +9,7 @@ import {
   detachedPaint,
   checkPaintMedia,
 } from './graph.mjs'
+import { trialLimits } from './trials.mjs'
 import { timelineOrder } from './timeline.mjs'
 import { changeToken, recordOriginals } from './takes.mjs'
 
@@ -22,6 +23,98 @@ function copyInput(input, resolve) {
     return { id: resolve(id), label, title }
   })
   return { prompt, ratio, duration, steps, seed, files }
+}
+
+// Keep only ordinal group/axis coordinates. The prompt, seed and reference
+// already belong to the take. Neither provider IDs nor task state are portable.
+function exportTrial(run, groups) {
+  if (!run.variant || !run.queueId) return {}
+  if (!groups.has(run.queueId)) groups.set(run.queueId, groups.size)
+  const group = groups.get(run.queueId)
+  if (!run.cell) return { trial: { group } } // legacy seed-only trial
+  const { index, promptIndex, imageIndex, seedIndex, imageLabel } = run.cell
+  const imageSlot =
+    imageLabel === undefined ? undefined : run.input.files.findIndex((f) => f.label === imageLabel)
+  return {
+    trial: {
+      group,
+      index,
+      promptIndex,
+      imageIndex,
+      seedIndex,
+      ...(imageSlot === undefined ? {} : { imageSlot }),
+    },
+  }
+}
+
+// Called both before moving media from a ZIP and at the server's import
+// boundary. Partial groups are allowed if other jobs failed or were skipped.
+function importTrial(version, input, groups, kinds) {
+  if (version.trial === undefined) return {}
+  const invalid = () => {
+    throw Error('工程包的试片分组或坐标无效')
+  }
+  if (!version.trial || typeof version.trial !== 'object' || Array.isArray(version.trial)) invalid()
+  const { group, index, promptIndex, imageIndex, seedIndex, imageSlot } = version.trial
+  const matrix = index !== undefined
+  const allowed = matrix
+    ? ['group', 'index', 'promptIndex', 'imageIndex', 'seedIndex', 'imageSlot']
+    : ['group']
+  const within = (n, max) => Number.isSafeInteger(n) && n >= 0 && n < max
+  if (!within(group, Number.MAX_SAFE_INTEGER) || Object.keys(version.trial).some((k) => !allowed.includes(k)))
+    invalid()
+  if (!groups.has(group))
+    groups.set(group, {
+      id: kinds ? uid() : undefined,
+      owner: version.nodeId,
+      matrix,
+      imageSlot,
+      indexes: new Set(),
+      pairs: new Set(),
+      prompts: new Map(),
+      images: new Map(),
+      seeds: new Map(),
+    })
+  const current = groups.get(group)
+  if (current.owner !== version.nodeId || current.matrix !== matrix || current.imageSlot !== imageSlot)
+    invalid()
+  const key = matrix ? index : input.seed
+  if (current.indexes.has(key) || current.indexes.size >= (matrix ? trialLimits.jobs : trialLimits.seeds))
+    invalid()
+  current.indexes.add(key)
+  const trial = { group }
+  const restored = { variant: true, queueId: current.id }
+  if (matrix) {
+    if (
+      !within(index, trialLimits.jobs) ||
+      !within(promptIndex, trialLimits.prompts) ||
+      !within(imageIndex, trialLimits.images) ||
+      !within(seedIndex, trialLimits.seeds) ||
+      (imageSlot === undefined ? imageIndex !== 0 : !within(imageSlot, input.files.length))
+    )
+      invalid()
+    const ref = imageSlot === undefined ? undefined : input.files[imageSlot]
+    if (ref && kinds && kinds.get(ref.id) !== 'image') invalid()
+    const pair = [promptIndex, imageIndex, seedIndex].join('-')
+    if (current.pairs.has(pair)) invalid()
+    current.pairs.add(pair)
+    for (const [axis, coordinate, value] of [
+      [current.prompts, promptIndex, input.prompt],
+      [current.seeds, seedIndex, input.seed],
+      [current.images, imageIndex, ref?.id],
+    ]) {
+      if (axis.has(coordinate) && axis.get(coordinate) !== value) invalid()
+      axis.set(coordinate, value)
+    }
+    const coords = { index, promptIndex, imageIndex, seedIndex }
+    Object.assign(trial, coords, ref ? { imageSlot } : {})
+    restored.cell = {
+      ...coords,
+      prompt: input.prompt,
+      ...(ref ? { imageId: ref.id, imageLabel: ref.label } : {}),
+    }
+  }
+  return kinds ? restored : { trial }
 }
 
 // Local job IDs become opaque package IDs and then fresh import IDs. A rating
@@ -51,23 +144,32 @@ export function portableProject(source, assets, runs, order = source.shotOrder |
   const media = new Map()
   const byId = new Map(assets.map((a) => [a.id, a]))
   const kinds = new Map(assets.map((a) => [a.id, a.kind]))
+  // A generated video may be a V0 or reference on another canvas with no
+  // matching job. Never use a provider-derived filename for these bytes.
+  const outputs = new Set(runs.filter((r) => r.status === 'completed').map((r) => r.assetId))
+  for (const { data } of graph.nodes) for (const v of data.paint?.versions || []) outputs.add(v.assetId)
   const include = (id) => {
     const a = byId.get(id)
     if (!a) throw Error('找不到版本或参考素材，无法完整导出')
-    if (!media.has(id)) media.set(id, { id, name: a.name, generated: a.generated })
+    if (!media.has(id)) {
+      let name = a.name
+      if (a.generated || outputs.has(id)) {
+        const suffix = /\.(?:png|jpe?g|webp|mp4|mov|mp3|wav)$/i.exec(name)?.[0] || '.mp4'
+        name = 'generated-' + (media.size + 1) + suffix.toLowerCase()
+      }
+      media.set(id, { id, name, generated: a.generated })
+    }
     return id
   }
   const owners = new Set(graph.nodes.filter((n) => n.data.kind === 'result').map((n) => n.data.owner))
   const ids = new Map()
+  const groups = new Map()
   const versions = runs
     .filter((r) => owners.has(r.nodeId) && r.status === 'completed')
     .map((r, i) => {
       const id = 'take-' + (i + 1)
       ids.set(r.id, { id, nodeId: r.nodeId })
       const assetId = include(r.assetId)
-      const item = media.get(assetId)
-      if (item.generated && r.videoId && item.name === r.videoId + '.mp4')
-        item.name = 'take-' + assetId.slice(0, 12) + '.mp4'
       return {
         id,
         nodeId: r.nodeId,
@@ -75,6 +177,7 @@ export function portableProject(source, assets, runs, order = source.shotOrder |
         created: r.created,
         model: r.model,
         input: copyInput(r.input, include),
+        ...exportTrial(r, groups),
       }
     })
   for (const { data } of graph.nodes) {
@@ -148,17 +251,22 @@ export function remapPackage(doc, ids) {
           .map(({ assetId, start, end }) => ({ assetId: resolve(assetId), start, end }))
     }
   }
+  const groups = new Map()
   const versions =
     doc.version === 1
       ? []
-      : doc.versions.map((v) => ({
-          id: v.id,
-          nodeId: v.nodeId,
-          created: v.created,
-          model: v.model,
-          assetId: resolve(v.assetId),
-          input: copyInput(v.input, resolve),
-        }))
+      : doc.versions.map((v) => {
+          const input = copyInput(v.input, resolve)
+          return {
+            id: v.id,
+            nodeId: v.nodeId,
+            created: v.created,
+            model: v.model,
+            assetId: resolve(v.assetId),
+            input,
+            ...importTrial(v, input, groups),
+          }
+        })
   return {
     graph: doc.graph,
     versions,
@@ -179,6 +287,7 @@ export function restoreProject({ graph: source, versions, timelineOrder: order }
   const ids = new Map()
   const videos = new Set(assets.filter((a) => a.kind === 'video').map((a) => a.id))
   const kinds = new Map(assets.map((a) => [a.id, a.kind]))
+  const groups = new Map()
   const restored = versions.map((v) => {
     if (
       !validId(v.id) ||
@@ -204,6 +313,7 @@ export function restoreProject({ graph: source, versions, timelineOrder: order }
       status: 'completed',
       progress: 100,
       input,
+      ...importTrial(v, input, groups, kinds),
     }
     ids.set(v.id, run)
     return run

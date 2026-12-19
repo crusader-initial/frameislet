@@ -19,6 +19,7 @@ export function afterSubmission(stack, id) {
 }
 
 const parents = new Set([
+  'storyboard',
   'episode',
   'paint',
   'timeline',
@@ -67,4 +68,25 @@ export function focusGroup(nodes, ids) {
   return cards.filter((n) => n.data.kind === 'generate').length === 1 && cards.length > 6
     ? cards.filter((n) => ['generate', 'result'].includes(n.data.kind))
     : cards
+}
+
+// Only a single explicitly selected generator may submit immediately.
+// A selection containing more than one generator always goes through preflight.
+/** @param {Card[]} nodes */
+export function renderSelection(nodes) {
+  const ids = nodes.filter((n) => n.selected && n.data.kind === 'generate').map((n) => n.id)
+  return { ids, action: ids.length > 1 ? 'preflight' : ids.length === 1 ? 'render' : 'select' }
+}
+
+/** @param {unknown} error */
+export function saveProblem(error) {
+  const detail = error instanceof Error ? error.message : String(error)
+  const conflict = !!(
+    error &&
+    typeof error === 'object' &&
+    'status' in error &&
+    error.status === 409 &&
+    /另一窗口|另一标签|版本冲突|已更新这个画布/.test(detail)
+  )
+  return { conflict, detail }
 }

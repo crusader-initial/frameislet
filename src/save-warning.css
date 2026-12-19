@@ -1,0 +1,58 @@
+.save-warning {
+  position: fixed;
+  z-index: 37;
+  right: 16px;
+  top: 72px;
+  width: min(360px, calc(100vw - 32px));
+  border: 1px solid #966743;
+  border-radius: 12px;
+  background: #28221f;
+  color: #ffce9d;
+  box-shadow: 0 8px 32px #0007;
+  padding: 12px;
+  max-height: 65dvh;
+  overflow: auto;
+}
+.save-warning .save-state {
+  display: flex;
+  gap: 8px;
+  text-align: left;
+  width: 100%;
+  justify-content: flex-start;
+  white-space: normal;
+  color: inherit;
+}
+.save-warning .save-state svg {
+  flex: none;
+}
+.save-warning .save-state svg:last-child {
+  margin-left: auto;
+  transform: rotate(180deg);
+}
+.save-warning p {
+  color: #e6dbd2;
+  font-size: 13px;
+  margin: 8px 0 12px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.save-warning > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.save-warning[data-compact] {
+  width: auto;
+  max-width: calc(100vw - 24px);
+  padding: 8px 10px;
+}
+.save-warning[data-compact] .save-state svg:last-child {
+  transform: none;
+}
+@media (max-width: 600px) {
+  .save-warning {
+    right: 10px;
+    top: 62px;
+    width: calc(100vw - 20px);
+  }
+}

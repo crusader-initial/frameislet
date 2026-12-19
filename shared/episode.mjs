@@ -1,8 +1,32 @@
 import { timeline } from './timeline.mjs'
 import { isPending } from './generation.mjs'
+import { reusableCaptions } from './cues.mjs'
 
 /** @typedef {import('../src/model').Graph} Graph */
 /** @typedef {import('../src/model').Info['usage']} Usage */
+
+// The render supplies the exact historical prompt, settings and reference files.
+// Editorial metadata lives on the source shot, outside that render's input.
+/** @param {import('../src/model').Card[]} cards
+ * @param {import('../src/model').Info | undefined} owner
+ * @param {string} assetId */
+export function trialMetadata(cards, owner, assetId) {
+  if (!owner) return cards
+  const { caption, cues } = reusableCaptions(owner, assetId)
+  const cut = owner.cuts?.find((v) => v.assetId === assetId)
+  return cards.map((card) => {
+    const data = { ...card.data }
+    if (owner.scene) data.scene = { ...owner.scene, ...card.position }
+    if (data.kind === 'generate') {
+      if (owner.shot) data.shot = structuredClone(owner.shot)
+      if (caption !== undefined) data.caption = caption
+      if (cues) data.cues = cues
+      if (cut) data.cuts = [{ ...cut }]
+    }
+    return { ...card, data }
+  })
+}
+
 /** @param {Graph} graph @param {string} id @param {Usage} usage */
 export function setUse(graph, id, usage) {
   const nodes = graph.nodes.map((n) => {

@@ -4,6 +4,32 @@
 
 FrameIslet is a local, single-user workspace for storyboards and AI video. It runs on your computer. You can explore a practice board, cut clips and export offline. Video rendering requires an H3 Ref2VA service or a FrameIslet JSON gateway. Optional text-to-image generation uses a separate Images JSON endpoint.
 
+## Trial matrix
+
+Use the dice on a shot to preflight 2–24 candidates from up to four complete prompts, four alternatives for one image slot and six seeds. Two prompts and three seeds produce six tasks and 30 seconds of video at five seconds each. Review the list before submitting. More than six tasks or any previously rendered inputs need extra confirmation.
+
+Wait and inference estimates use medians from up to 30 similar jobs on the same service and model. Each metric needs at least three usable observations. Transmission, queuing and parallel jobs can change actual wait times. Compare any two candidates in sync. Adopting a take and seed preserves the current prompt and links. Archives preserve anonymous groups of completed candidates without restarting jobs.
+
+## Asset usage across projects
+
+From Project assets, open Across projects. Select a source version and file to find shots referencing the same local asset ID. Select the destination, check individual shots and review before confirming. Approved shots and references following upstream renders are read-only. References following image cards become fixed files.
+
+Each affected canvas gets its own snapshot. Restore it from that canvas if needed. Source cards, prompts, renders and version history are preserved. Renders only start when requested separately.
+
+## Storyboard
+
+Open Production → Storyboard to edit and sort shots, batch edit prompts or start a preflight. Applying edits updates the canvas and can be undone. Sorting the view leaves the timeline intact until you apply the order.
+
+Export the checked rows or the filtered list as UTF-8 CSV. Check dialogue and prompts before sharing. Preserve ID and baseline columns to detect stale rows. Leave both blank and specify a code or title to add a shot. Removing rows never deletes shots. Preview up to 1,000 rows and 4 MiB per import. No automatic renders.
+
+## Shot order, queue recovery and transfer
+
+Reordering a cut preserves the slots of muted shots and trials. Groups can include the matching output or generator. Check the server before ending local tracking of an uncertain request without a remote ID. This action leaves any remote task alone. Gateways without a model list can use protocol defaults. Check your own names and prompts before sharing a project.
+
+## Editing and recovery safeguards
+
+With several render cards selected, Cmd or Ctrl + Enter opens batch preflight. A save conflict stays visible until resolved. Saving a copy preserves completed takes and leaves running jobs with the original project. Review any changes to the export selection. Restore missing media before applying a snapshot. Keep backups of damaged records listed at startup.
+
 ## Video adapters and automated releases
 
 Add a connection in Model connection. Use a built-in protocol directly or import a local JSON adapter to map job paths and fields. Adapters are declarative and cannot run code. Connection secrets and installed adapters stay on the server. Model constraints, when provided, are checked before upload. Older services use protocol defaults. See [adapter setup](docs/ADAPTERS.md#english-quick-start).

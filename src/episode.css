@@ -192,6 +192,11 @@
     order: 3;
     flex-basis: 100%;
   }
+  .episode > header nav button {
+    font-size: 12px;
+    padding: 7px 4px;
+    gap: 4px;
+  }
   .episode .panel-body {
     padding: 12px;
   }

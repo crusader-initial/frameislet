@@ -1,13 +1,16 @@
 import { isDeepStrictEqual } from 'node:util'
 import { uid, validId } from '../shared/graph.mjs'
+import { trialPlan } from '../shared/trials.mjs'
 import { planQueue } from '../shared/queue.mjs'
 import { pending } from './h3.mjs'
 import { fail } from './store.mjs'
 
 const active = (q) => q && ['running', 'paused', 'stopping'].includes(q.status)
+const retryableJob = (job) =>
+  job?.status === 'failed' || (job?.status === 'tracking_ended' && !job.videoId && !job.remoteComplete)
 const finished = (item) => ['completed', 'skipped'].includes(item.status)
 
-// One persistent queue per studio. Independent seeds can share a bounded pool.
+// One persistent queue per studio. Independent trials can share a bounded pool.
 // The queue file holds confirmed inputs,
 // while jobs remain the durable source of truth for remote IDs and media.
 export function createQueue(store, h3) {
@@ -31,7 +34,7 @@ export function createQueue(store, h3) {
           ...item,
           jobStatus: job?.status,
           progress: job?.progress,
-          retryable: item.status === 'failed' && (!item.jobId || job?.status === 'failed'),
+          retryable: item.status === 'failed' && (!item.jobId || retryableJob(job)),
         }
       }),
     }
@@ -87,7 +90,7 @@ export function createQueue(store, h3) {
     // parameter and file in submit(). Moving cards alone needn't abort a batch.
     h3.submit(
       { id: item.jobId, nodeId: item.nodeId, projectId: g.id, revision: g.revision, expected },
-      { id: current.id, versions, seed: item.seed, parallel: current.variants?.parallel },
+      { id: current.id, versions, seed: item.seed, cell: item.cell, parallel: current.variants?.parallel },
     )
   }
   function advance() {
@@ -125,19 +128,15 @@ export function createQueue(store, h3) {
     if (new Set(ids).size !== ids.length || !ids.every(validId)) fail('镜头 ID 无效或重复')
     let variants
     if (body.variants !== undefined) {
-      const { seeds, parallel } = body.variants || {}
-      if (
-        ids.length !== 1 ||
-        !Array.isArray(seeds) ||
-        seeds.length < 2 ||
-        seeds.length > 6 ||
-        new Set(seeds).size !== seeds.length ||
-        !seeds.every((s) => Number.isSafeInteger(s) && s >= 0)
-      )
-        fail('试片需要单个镜头和 2 到 6 个不同的非负整数种子')
-      if (!Number.isInteger(parallel) || parallel < 1 || parallel > Math.min(3, seeds.length))
-        fail('并发数应为 1 到 3，且不能超过候选数')
-      variants = { seeds, parallel }
+      if (ids.length !== 1 || !body.variants || typeof body.variants !== 'object') fail('试片只支持单个镜头')
+      const { seeds, parallel, prompts, images, imageLabel } = body.variants
+      variants = {
+        seeds,
+        parallel,
+        ...(prompts === undefined ? {} : { prompts }),
+        ...(images === undefined ? {} : { images }),
+        ...(imageLabel === undefined ? {} : { imageLabel }),
+      }
     }
     const existing = queues.rows.find((q) => q.id === id)
     if (existing) {
@@ -147,7 +146,7 @@ export function createQueue(store, h3) {
         existing.endpoint !== endpoint ||
         existing.model !== model ||
         !isDeepStrictEqual(existing.variants, variants) ||
-        existing.items.length !== (variants?.seeds.length || items.length) ||
+        (!variants && existing.items.length !== items.length) ||
         !items.every((i) =>
           isDeepStrictEqual(existing.items.find((item) => item.nodeId === i.nodeId)?.expected, i.expected),
         )
@@ -174,20 +173,32 @@ export function createQueue(store, h3) {
       if (!isDeepStrictEqual(item.expected, items.find((i) => i.nodeId === item.nodeId).expected))
         fail(item.title + ' · 参考素材或参数已变化，请重新确认', 409)
     }
+    let entries = plan
+    if (variants) {
+      const { error, trials } = trialPlan(
+        plan[0].expected,
+        variants,
+        store.allAssets(),
+        h3.protocol,
+        h3.limits?.(),
+      )
+      if (error) fail(error)
+      entries = trials.map(({ seed, cell }, i) => ({
+        ...plan[0],
+        seed,
+        cell,
+        title: plan[0].title + ' · 候选 ' + (i + 1),
+      }))
+    }
     const snapshot = store.snapshots.capture(
       {
         projectId,
         revision,
         order: body.order,
-        name: variants
-          ? '多种子试片前 · ' + variants.seeds.length + ' 条'
-          : '批量生成前 · ' + plan.length + ' 镜',
+        name: variants ? '组合试片前 · ' + entries.length + ' 条' : '批量生成前 · ' + plan.length + ' 镜',
       },
       'queue',
     )
-    const entries = variants
-      ? variants.seeds.map((seed, i) => ({ ...plan[0], seed, title: plan[0].title + ' · 候选 ' + (i + 1) }))
-      : plan
     current = {
       variants,
       snapshotId: snapshot.id,
@@ -208,7 +219,7 @@ export function createQueue(store, h3) {
     advance()
     return view()
   }
-  function control({ id, action, nodeId, jobId, seed } = {}) {
+  function control({ id, action, nodeId, jobId, seed, cellIndex } = {}) {
     if (!active(current) || current.id !== id) fail('队列已更新或结束', 409)
     const q = current
     if (action === 'stop') {
@@ -222,12 +233,14 @@ export function createQueue(store, h3) {
       q.status = 'running'
     } else if (action === 'skip' || action === 'retry') {
       const item = q.items.find(
-        (i) => i.nodeId === nodeId && i.status === 'failed' && (!q.variants || i.seed === seed),
+        (i) =>
+          i.nodeId === nodeId &&
+          i.status === 'failed' &&
+          (!q.variants || (i.seed === seed && i.cell?.index === cellIndex)),
       )
       if (!item || (jobId !== undefined && item.jobId !== jobId)) fail('镜头状态已变化', 409)
       if (action === 'retry') {
-        if (item.jobId && task(item)?.status !== 'failed')
-          fail('任务可能已提交，请先到生成记录核对并恢复查询', 409)
+        if (item.jobId && !retryableJob(task(item))) fail('任务可能已提交，请先到生成记录核对并恢复查询', 409)
         delete item.jobId
         item.status = 'waiting'
         item.error = ''

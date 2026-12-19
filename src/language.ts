@@ -19,6 +19,17 @@ export const takeLabel = (label?: string) => (label === 'V0 原版' ? t(label, '
 // Shared state strings are also used by the server. Localize only their
 // presentation and leave the state values used by comparisons untouched.
 const en: Record<string, string> = {
+  已结束跟踪: 'Tracking ended',
+  已结束本机跟踪: 'Local tracking ended',
+  '记录已保留。此操作不会取消远端任务，也不会再次提交。':
+    'History kept. No remote job was cancelled or resubmitted.',
+  '仅可在核对后结束没有远端 ID 的待核对任务':
+    'Only unconfirmed jobs with no remote ID can be closed after review.',
+  请求体过大: 'Request too large',
+  '请减少或压缩参考素材，再检查网关上传大小限制。':
+    'Compress or remove references and check the gateway upload limit.',
+  模型服务触发限流: 'Rate limit reached',
+  '请等待限流解除后手动重试。': 'Wait for the service rate limit to reset before retrying manually.',
   提示词: 'Prompt',
   参考素材: 'References',
   画幅: 'Aspect ratio',
@@ -196,6 +207,16 @@ const en: Record<string, string> = {
   画幅无效: 'Invalid aspect ratio.',
   种子策略无效: 'Invalid seed strategy.',
   '缺少本批次的上游成片，请检查生成记录': 'Upstream video missing from this batch. Check History.',
+  工程包的试片分组或坐标无效: 'Invalid trial group or matrix coordinates in the project archive.',
+  试片只支持单个镜头: 'Select one shot for a trial batch.',
+  '请填写 1 到 6 个不同的非负整数种子': 'Enter 1–6 distinct nonnegative integer seeds.',
+  '请填写 1 到 4 条不同的完整提示词，每条最多 20000 个字符':
+    'Use 1–4 distinct, nonempty prompts of up to 20,000 characters each.',
+  首条提示词必须与当前镜头一致: 'The first prompt must match the shot.',
+  '请选择 1 到 4 张不同且可用的参考图': 'Choose 1–4 distinct, available reference images.',
+  '参考图槽位或原图已变化，请重新预检': 'The reference slot or original image changed. Run preflight again.',
+  '试片需要 2 到 24 个组合，请调整提示词、图片或种子数量':
+    'Adjust prompts, images or seeds for a total of 2–24 combinations.',
   '试片需要单个镜头和 2 到 6 个不同的非负整数种子':
     'Select one shot and 2–6 distinct nonnegative integer seeds.',
   '请仅填写密钥本身，不含 Bearer 前缀、空格或换行':
@@ -283,6 +304,7 @@ const en: Record<string, string> = {
 // Only translate known system messages. Keep prompts, filenames and server
 // diagnostics untouched, even when they contain words that match UI labels.
 const patterns: [RegExp, string][] = [
+  [/^服务建议等待 (\d+) 秒后手动重试。$/, 'The service recommends waiting $1 s before retrying manually.'],
   [/^生成中 (\d+%)$/, 'Rendering $1'],
   [/^当前模型支持画幅 ([\d:、]+)$/, 'Supported aspect ratios · $1'],
   [/^当前模型支持时长 ([\d、]+) 秒$/, 'Supported durations · $1 s'],

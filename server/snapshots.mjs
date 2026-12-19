@@ -3,9 +3,10 @@ import { timelineOrder } from '../shared/timeline.mjs'
 import { fail } from './store.mjs'
 import { snapshotDiff, imageDifferences } from '../shared/snapshotDiff.mjs'
 import { planShot } from './restoreShot.mjs'
+import { restoreMedia } from './restoreMedia.mjs'
 
 // Snapshots keep graph data and durable version references only, never media bytes.
-export function createSnapshots(collection, projects, projectRuns, publicGraph, saveProject) {
+export function createSnapshots(collection, projects, projectRuns, publicGraph, saveProject, inspectMedia) {
   const summary = ({ id, projectId, name, created, shots, clips, source }) => ({
     id,
     projectId,
@@ -20,7 +21,7 @@ export function createSnapshots(collection, projects, projectRuns, publicGraph, 
     if (!g || g.revision !== revision) fail('画布已变化，请刷新后重试', 409)
     return g
   }
-  function capture(body, source = 'manual') {
+  function capture(body, source = 'manual', catalogChange) {
     const g = current(body)
     const name = body.name?.trim()
     if (!name || name.length > 80) fail('请填写不超过 80 个字的快照名称')
@@ -43,6 +44,7 @@ export function createSnapshots(collection, projects, projectRuns, publicGraph, 
         name,
         created: Date.now(),
         source,
+        ...(catalogChange && { catalogChange }),
         shots,
         clips,
         graph,
@@ -86,17 +88,27 @@ export function createSnapshots(collection, projects, projectRuns, publicGraph, 
     }
     return { g, item }
   }
-  function preview(body) {
+  function available(missing) {
+    if (missing.length) fail('恢复所需的文件缺失或损坏，请重新预览并从工程包补回素材。', 409)
+  }
+  async function preview(body) {
     const { g, item } = target(body)
     const images = imageDifferences(g, item.graph).map(({ title, kind, removed }) => ({
       title,
       kind,
       removed,
     }))
-    return { images, revision: g.revision }
+    const missing = await inspectMedia(restoreMedia(item.graph, projectRuns(g.id)))
+    target(body)
+    return { images, revision: g.revision, missing }
   }
-  function restore(body) {
+  async function restore(body, guard = () => {}) {
     const { g, item } = target(body)
+    available(await inspectMedia(restoreMedia(item.graph, projectRuns(g.id))))
+    // File I/O yields to other editors and the render queue. Recheck both
+    // before writing a backup or switching the graph.
+    target(body)
+    guard()
     capture({ ...body, name: '恢复前 · ' + item.name.slice(0, 70) }, 'restore')
     const previous = structuredClone(item.graph)
     for (const { data } of previous.nodes) if (data.paint) data.paint = detachedPaint(data.paint)
@@ -104,12 +116,21 @@ export function createSnapshots(collection, projects, projectRuns, publicGraph, 
     const graph = saveProject(previous, g.revision)
     return { id: graph.id, order: graph.shotOrder }
   }
-  function shotPlan(body, assets, commit = false) {
+  async function shotPlan(body, assets, commit = false, guard = () => {}) {
     const { g, item } = target(body, false)
-    const { next, preview } = planShot(publicGraph(g), item, projectRuns(g.id), assets, body.shotId)
-    if (!commit) return preview
-    if (!next || !preview.changed) fail('请选择需要恢复的镜头')
-    if (!body.token || preview.token !== body.token) fail('选版或引用已变化，请重新预览恢复范围。', 409)
+    const runs = projectRuns(g.id)
+    const { next, preview } = planShot(publicGraph(g), item, runs, assets, body.shotId)
+    if (!commit && !next) return preview
+    if (commit && (!next || !preview.changed)) fail('请选择需要恢复的镜头')
+    if (commit && (!body.token || preview.token !== body.token))
+      fail('选版或引用已变化，请重新预览恢复范围。', 409)
+    const missing = await inspectMedia(restoreMedia(next, runs, body.shotId, g))
+    target(body, false)
+    if (!commit) return { ...preview, missing }
+    available(missing)
+    guard()
+    if (planShot(publicGraph(g), item, projectRuns(g.id), assets, body.shotId).preview.token !== body.token)
+      fail('选版或引用已变化，请重新预览恢复范围。', 409)
     capture({ ...body, name: '单镜恢复前 · ' + item.name.slice(0, 70) }, 'restore')
     const restored = saveProject(next, g.revision)
     return { id: restored.id, shotId: preview.id }

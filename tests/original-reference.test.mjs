@@ -137,7 +137,7 @@ test('输入参照不包含原始提示词、文件名、路径，也不会将�
   }
 })
 
-test('只对新建含 V0 的画布自动设参照，旧画布保存不回填，快照可显示和还原参照变化', (t) => {
+test('只对新建含 V0 的画布自动设参照，旧画布保存不回填，快照可显示和还原参照变化', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'frameislet-v0-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const fresh = createStore(root).saveProject(pair(), 0)
@@ -155,7 +155,7 @@ test('只对新建含 V0 的画布自动设参照，旧画布保存不回填，�
   const diff = store.snapshots.compare({ project: projectId, before: a, after: b }, samples)
   assert.equal(diff.rows.length, 2)
   assert.equal(diff.rows[0].fields[0].label, '原片参照')
-  store.snapshots.restore({ projectId, id: a, revision: 3 })
+  await store.snapshots.restore({ projectId, id: a, revision: 3 })
   assert.equal(
     inspect(store.projects.rows.find((p) => p.id === projectId)).get('second').originalStatus,
     'unknown',

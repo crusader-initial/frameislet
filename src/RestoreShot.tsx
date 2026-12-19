@@ -4,6 +4,7 @@ import { t } from './language'
 import { api } from './model'
 import { Studio } from './Nodes'
 import { Details } from './SnapshotDiff'
+import { RepairFiles, type MissingFile } from './StorageWarnings'
 import type { snapshotDiff } from '../shared/snapshotDiff.mjs'
 type Entry = { id: string; name: string }
 type Shot = { id: string; title: string; code?: string; usage?: 'trial' | 'off' }
@@ -15,6 +16,7 @@ type Plan = {
   added: boolean
   changed: boolean
   downstream: string[]
+  missing?: MissingFile[]
   diff?: ReturnType<typeof snapshotDiff>['rows'][number]
 }
 type Props = { entry: Entry; back: () => void; load: (id: string, msg?: string) => Promise<void> }
@@ -87,7 +89,7 @@ export default function RestoreShot({ entry, back, load }: Props) {
     }
   }, [id, params])
   async function restore() {
-    if (!params || !active?.changed || busy || submitting.current) return
+    if (!params || !active?.changed || active.missing?.length || busy || submitting.current) return
     submitting.current = true
     setSaving(true)
     report('')
@@ -218,7 +220,10 @@ export default function RestoreShot({ entry, back, load }: Props) {
                 {active.downstream.join(' · ')}
               </p>
             )}
-            {active.changed && (
+            {!!active.missing?.length && (
+              <RepairFiles missing={active.missing} recheck={() => retry((n) => n + 1)} />
+            )}
+            {active.changed && !active.missing?.length && (
               <p>
                 {t(
                   '确认后先备份整集，再恢复此镜头。此操作不会发起生成。',
@@ -230,7 +235,11 @@ export default function RestoreShot({ entry, back, load }: Props) {
               <button className="minor" onClick={back} disabled={saving}>
                 {t('取消', 'Cancel')}
               </button>
-              <button className="primary" disabled={saving || !!busy || !active.changed} onClick={restore}>
+              <button
+                className="primary"
+                disabled={saving || !!busy || !active.changed || !!active.missing?.length}
+                onClick={restore}
+              >
                 {saving ? <LoaderCircle className="spin" /> : <ArchiveRestore />}
                 {t('确认恢复此镜', 'Restore this shot')}
               </button>

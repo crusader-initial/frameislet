@@ -167,7 +167,7 @@ export function replacementIssues(graph, from, to, assets, runs, sourceId) {
  * for partial replacements. Always retain the source card of generated images
  * and reroute the requested links to a fixed file, preserving version history.
  * @param {Graph} graph @param {string} from @param {Asset} to @param {string[]} ids
- * @param {{sourceId?:string,assets:Asset[],runs:Run[]}} [options]
+ * @param {{sourceId?:string,assets:Asset[],runs:Run[],retainSource?:boolean}} [options]
  */
 export function replaceReferences(graph, from, to, ids, options) {
   const sources = fixedSources(graph, from, options?.sourceId)
@@ -189,7 +189,7 @@ export function replaceReferences(graph, from, to, ids, options) {
     if (to.kind !== n.data.kind) throw Error('只能替换为同类型素材')
     const data = { ...n.data, assetId: to.id, extracted: undefined, title: to.title }
     if (n.data.paint) delete data.paint
-    if (!n.data.paint && links.length === touched.length) {
+    if (!options?.retainSource && !n.data.paint && links.length === touched.length) {
       nodes[index] = { ...n, data }
       return
     }

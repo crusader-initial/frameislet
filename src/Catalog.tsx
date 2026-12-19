@@ -31,6 +31,7 @@ import {
   upstreamReferences,
 } from '../shared/catalog.mjs'
 import './catalog.css'
+import CatalogUsage from './CatalogUsage'
 
 const categoryNames: Record<string, string> = {
   角色: 'Characters',
@@ -41,6 +42,7 @@ const categoryNames: Record<string, string> = {
 }
 const categoryLabel = (key: string) => t(key, categoryNames[key] || key)
 type Props = {
+  load: (id: string, notice?: string) => Promise<void>
   panel: Overlay
   close: () => void
   refresh: () => Promise<void>
@@ -56,7 +58,7 @@ function matches(a: Asset, q: string) {
 function message(e: unknown) {
   return e instanceof Error ? e.message : t('请重试', 'Please try again.')
 }
-export default function Catalog({ panel, close, refresh, sync, use: insert, replace }: Props) {
+export default function Catalog({ panel, close, refresh, sync, use: insert, replace, load }: Props) {
   const { graph, catalog, assets, takes, runs } = useContext(Studio)
   const cardId = panel.replaceCardId
   const card = cardId && graph.nodes.find((n) => n.id === cardId)
@@ -68,6 +70,7 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
   const [view, show] = useState<'list' | 'use' | 'edit' | 'swap'>(cardId ? 'swap' : 'list')
   const [latest, choose] = useState<CatalogEntry>()
   const [revision, selectRevision] = useState(0)
+  const [usage, trace] = useState('')
   const [restore, askRestore] = useState(false)
   const previous = latest?.history?.find((v) => v.revision === revision)
   const current = latest && previous ? { ...previous, id: latest.id } : latest
@@ -280,6 +283,10 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
     else if (view === 'use' || !current || (view === 'edit' && !draft.id)) go('list')
     else go('use')
   }
+  if (usage && latest)
+    return (
+      <CatalogUsage entry={latest} source={usage} revision={revision} load={load} back={() => trace('')} />
+    )
   const picker = (
     <div className="catalog-picker">
       <div className="cat-tools">
@@ -636,6 +643,14 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
                         </select>
                       )}
                     </label>
+                    <button
+                      className="minor cat-cross"
+                      disabled={busy || !a}
+                      onClick={() => trace(i.id)}
+                      title={t('查看跨集引用与替换', 'Review references across projects')}
+                    >
+                      {t('跨集引用', 'Across projects')}
+                    </button>
                     {count > 0 && (
                       <button
                         className="minor"

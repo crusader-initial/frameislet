@@ -21,7 +21,8 @@ import type { templatePackage, templateSummary } from '../shared/templatePackage
 
 type Frame = NonNullable<Info['frame']>
 export type WorkspaceAction =
-  | { type: 'group'; ids: string[]; frame?: Frame; enter?: boolean }
+  | { type: 'group'; ids: string[]; frame?: Frame; enter?: boolean; more?: Card[] }
+  | { type: 'outside'; ids: string[]; outside: Card[]; room: boolean }
   | { type: 'save'; ids: string[]; name: string }
 
 export function Frames({
@@ -114,13 +115,76 @@ export function WorkspaceDialog({
 }: {
   action: WorkspaceAction
   close: () => void
-  done: (value: string) => Promise<void>
+  done: (value: string, more?: boolean) => Promise<void>
 }) {
   const isGroup = action.type === 'group'
+  const extra = isGroup ? action.more || [] : []
+  const [include, choose] = useState(() => extra.length > 0 && !extra.some((n) => n.data.frame))
   const frame = isGroup ? action.frame : undefined
-  const [name, set] = useState(isGroup ? frame?.name || t('新分组', 'New group') : action.name.slice(0, 80))
+  const [name, set] = useState(
+    isGroup
+      ? frame?.name || t('新分组', 'New group')
+      : action.type === 'save'
+        ? action.name.slice(0, 80)
+        : '',
+  )
   const [pending, wait] = useState(false)
   const [error, report] = useState('')
+  if (action.type === 'outside')
+    return (
+      <div
+        className="shade"
+        onMouseDown={(e) => {
+          if (e.currentTarget === e.target) close()
+        }}
+      >
+        <section
+          className="dialog workspace-dialog"
+          role="alertdialog"
+          aria-label={t('还有关联卡片', 'Linked cards')}
+        >
+          <header>
+            <strong>
+              {action.room
+                ? t('成对卡片分处不同画布区域', 'Linked cards outside this group')
+                : t('部分关联卡片已折叠', 'Some linked cards are collapsed')}
+            </strong>
+            <Button title={t('关闭', 'Close')} onClick={close}>
+              <X />
+            </Button>
+          </header>
+          <div className="panel-body">
+            <p>
+              {t(
+                '生成卡和成片卡会一起移除。以下卡片当前不可见，尚未删除任何内容。',
+                'A generator and its output are removed together. These cards are hidden. Nothing has been deleted.',
+              )}
+            </p>
+            <ul className="pair-list">
+              {action.outside.map((n) => (
+                <li key={n.id}>
+                  {n.data.title} · {n.data.frame?.name || t('主画布', 'Canvas')}
+                </li>
+              ))}
+            </ul>
+            <div className="modal-actions">
+              <button className="minor" onClick={close} autoFocus>
+                {t('取消', 'Cancel')}
+              </button>
+              <button
+                className="primary"
+                onClick={() => {
+                  void done('')
+                  close()
+                }}
+              >
+                {t('定位并选中', 'Reveal and select')} · {action.ids.length}
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+    )
   const title = isGroup
     ? action.enter
       ? t('创建子画布', 'Create subcanvas')
@@ -132,7 +196,7 @@ export function WorkspaceDialog({
     if (pending) return
     wait(true)
     try {
-      await done(value)
+      await done(value, include)
       close()
     } catch (e) {
       report(e instanceof Error ? e.message : t('操作未完成', 'Could not complete the action'))
@@ -182,6 +246,27 @@ export function WorkspaceDialog({
                   'Includes upstream text, media, generation settings and active takes. Insert from the library or export a template to share.',
                 )}
           </p>
+          {!!extra.length && (
+            <div className="pair-hint">
+              <label>
+                <input type="checkbox" checked={include} onChange={(e) => choose(e.target.checked)} />
+                {t('一并纳入关联卡片', 'Include paired cards')} · {extra.length}
+              </label>
+              <ul className="pair-list">
+                {extra.map((n) => (
+                  <li key={n.id}>
+                    {n.data.title}
+                    {n.data.frame ? ' · ' + n.data.frame.name : ''}
+                  </li>
+                ))}
+              </ul>
+              <small>
+                {include
+                  ? t('勾选的卡片将移入新组。', 'The listed cards will move into this group.')
+                  : t('这些卡片保留在组外，引用不变。', 'These stay outside. References are preserved.')}
+              </small>
+            </div>
+          )}
           {error && <p className="warning">{error}</p>}
           <div className="modal-actions">
             {frame && (

@@ -201,17 +201,22 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
         show({
           ok: h.ok && h.modelListed !== false,
           text: h.ok
-            ? (h.modelListed === false
+            ? (h.modelListUnsupported
                 ? t(
-                    '服务已连接，模型 ID 未在列表中。请检查拼写或确认服务支持该别名。',
-                    'Connected. Model ID not listed. Check the spelling or confirm the alias.',
+                    '服务已连接。此网关没有模型列表，使用协议限制。',
+                    'Connected. No model list. Using protocol limits.',
                   )
-                : h.modelListed === true
-                  ? t('服务已连接，模型 ID 已匹配。', 'Connected. Model ID matched.')
-                  : t(
-                      '服务已连接，生成时使用服务默认模型。',
-                      'Connected. Rendering uses the service default.',
-                    )) + t('未提交生成任务。', ' No render submitted.')
+                : h.modelListed === false
+                  ? t(
+                      '服务已连接，模型 ID 未在列表中。请检查拼写或确认服务支持该别名。',
+                      'Connected. Model ID not listed. Check the spelling or confirm the alias.',
+                    )
+                  : h.modelListed === true
+                    ? t('服务已连接，模型 ID 已匹配。', 'Connected. Model ID matched.')
+                    : t(
+                        '服务已连接，生成时使用服务默认模型。',
+                        'Connected. Rendering uses the service default.',
+                      )) + t('未提交生成任务。', ' No render submitted.')
             : h.error || t('连接失败，请检查服务地址', 'Connection failed. Check the service URL.'),
         })
       } else {
@@ -575,6 +580,14 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
             </label>
           )}
         </div>
+        {tested?.modelListUnsupported && (
+          <p className="profile-status" role="status">
+            {t(
+              '推理服务已连接。此网关不提供模型列表，无法核对模型 ID。单镜、批量和试片均按协议限制预检。',
+              'Service connected. This gateway has no model list to verify IDs. Shots, batches and trials will use protocol limits.',
+            )}
+          </p>
+        )}
         <CapabilitySummary limits={discovered || videoLimits(protocol)} discovered={!!discovered} />
         <VideoAdapters
           items={profiles.adapters || []}

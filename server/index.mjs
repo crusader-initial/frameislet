@@ -1,5 +1,6 @@
 import express from 'express'
 import { createCatalog, createPresets } from './catalog.mjs'
+import { catalogUsage } from './catalogUsage.mjs'
 import { createQueue } from './queue.mjs'
 import { storageReport, extractFrame } from './media.mjs'
 import { registerTimeline } from './timeline.mjs'
@@ -69,6 +70,9 @@ app.post('/api/settings/image', (req, res) => res.json(images.save(req.body)))
 app.post('/api/images', async (req, res) => res.json(await images.submit(req.body)))
 app.get('/api/images/:id', (req, res) => res.json(images.status(req.params.id)))
 const catalog = createCatalog(root, store.allAssets)
+const crossProject = catalogUsage(store, catalog, () => queue.busy())
+app.post('/api/catalog/usage', (req, res) => res.json(crossProject.preview(req.body)))
+app.post('/api/catalog/replace', async (req, res) => res.json(await crossProject.apply(req.body)))
 app.get('/api/catalog', (_req, res) => res.json(catalog.list()))
 app.post('/api/catalog', (req, res) => res.json(catalog.save(req.body)))
 app.post('/api/catalog/remove', (req, res) => res.json(catalog.remove(req.body)))
@@ -92,17 +96,20 @@ app.get('/api/snapshots/compare', (req, res) =>
   res.json(store.snapshots.compare(req.query, store.allAssets())),
 )
 app.post('/api/snapshots', (req, res) => res.json(store.snapshots.capture(req.body)))
-app.post('/api/snapshots/preview', (req, res) => res.json(store.snapshots.preview(req.body)))
-app.post('/api/snapshots/shot-plan', (req, res) =>
-  res.json(store.snapshots.shotPlan(req.body, store.allAssets())),
+app.post('/api/snapshots/preview', async (req, res) => res.json(await store.snapshots.preview(req.body)))
+app.post('/api/snapshots/shot-plan', async (req, res) =>
+  res.json(await store.snapshots.shotPlan(req.body, store.allAssets())),
 )
-app.post('/api/snapshots/restore-shot', (req, res) => {
-  if (queue.busy()) fail('请先等生成任务结束，再恢复镜头', 409)
-  res.json(store.snapshots.shotPlan(req.body, store.allAssets(), true))
-})
-app.post('/api/snapshots/restore', (req, res) => {
+function idleForRestore() {
   if (queue.busy()) fail('请先等生成任务结束，再恢复快照', 409)
-  res.json(store.snapshots.restore(req.body))
+}
+app.post('/api/snapshots/restore-shot', async (req, res) => {
+  idleForRestore()
+  res.json(await store.snapshots.shotPlan(req.body, store.allAssets(), true, idleForRestore))
+})
+app.post('/api/snapshots/restore', async (req, res) => {
+  idleForRestore()
+  res.json(await store.snapshots.restore(req.body, idleForRestore))
 })
 app.get('/api/templates', (req, res) => res.json(templates.list()))
 app.get('/api/templates/:id', (req, res) => res.json(templates.get(req.params.id)))
@@ -113,14 +120,28 @@ app.get('/api/state', (req, res) => {
   const projects = store.projects.rows
     .map(({ id, name, updated, nodes }) => ({ id, name, updated, count: nodes.length }))
     .sort((a, b) => b.updated - a.updated)
+  if (!projects.length)
+    fail(
+      '所有画布均无法读取。原文件已保留，请检查工作区并从备份恢复后重启服务。' +
+        store.storageIssues.join('、'),
+      503,
+    )
   const graph = store.projects.rows.find((g) => g.id === (project || projects[0].id))
   if (!graph) fail('找不到画布', 404)
+  const storageIssues = [...store.storageIssues]
+  let entries = []
+  try {
+    entries = catalog.list()
+  } catch {
+    storageIssues.push('catalog.json')
+  }
   res.json({
     projects,
+    storageIssues,
     videoAdapters: settings.adapters(),
     imageSettings: images.settings(),
     connection: settings.connection(),
-    catalog: catalog.list(),
+    catalog: entries,
     graph: store.publicGraph(graph),
     assets: store.allAssets(),
     runs: store.projectRuns(graph.id),
@@ -143,6 +164,7 @@ app.get('/api/queue', (req, res) => res.json(queue.current()))
 app.post('/api/queue', (req, res) => res.json(queue.start(req.body)))
 app.post('/api/queue/control', (req, res) => res.json(queue.control(req.body)))
 app.post('/api/jobs', (req, res) => res.json(queue.manual(req.body)))
+app.post('/api/jobs/end-tracking', (req, res) => res.json(h3.endTracking(req.body)))
 app.post('/api/resume', (req, res) =>
   res.json(queue.resumeJob(req.body.id, req.body.videoId, req.body.connection)),
 )

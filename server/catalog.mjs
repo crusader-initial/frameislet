@@ -14,7 +14,25 @@ export function createPresets(root) {
 }
 
 function collection(file, label, clean, versioned = false) {
-  const list = () => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [])
+  function list() {
+    if (!existsSync(file)) return []
+    try {
+      const rows = JSON.parse(readFileSync(file, 'utf8'))
+      if (
+        !Array.isArray(rows) ||
+        !rows.every(
+          (row) =>
+            typeof row?.id === 'string' &&
+            typeof row?.name === 'string' &&
+            (!versioned || Array.isArray(row.items)),
+        )
+      )
+        throw Error('记录格式错误')
+      return rows
+    } catch {
+      fail('无法读取' + label + '记录，原文件已保留。请先检查工作区文件并从备份修复。', 409)
+    }
+  }
   function change(body, remove = false) {
     const all = list()
     const previous = all.find((e) => e.id === body?.id)

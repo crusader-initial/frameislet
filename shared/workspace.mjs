@@ -147,3 +147,16 @@ export function prepareResults(graph, ids, runs = []) {
   }
   return changed ? { ...graph, nodes, edges } : graph
 }
+
+/** @param {import('../src/model').Card[]} nodes @param {string[]} ids */
+export function pairing(nodes, ids) {
+  const selected = new Set(ids)
+  const need = new Set()
+  for (const n of nodes) {
+    const owner = n.data.owner
+    if (!owner) continue
+    if (selected.has(n.id)) need.add(owner)
+    if (selected.has(owner)) need.add(n.id)
+  }
+  return nodes.filter((n) => need.has(n.id) && !selected.has(n.id))
+}

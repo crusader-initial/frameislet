@@ -38,7 +38,7 @@ function studio(t) {
     })
   return { root, store, graph, shot, source, result, params, input, run }
 }
-test('snapshots pin the visible take even when following latest and preserve all newer runs on restore', (t) => {
+test('snapshots pin the visible take even when following latest and preserve all newer runs on restore', async (t) => {
   const { store, root, params, run, shot, graph } = studio(t)
   run('a', 1)
   const snap = store.snapshots.capture(params)
@@ -47,8 +47,8 @@ test('snapshots pin the visible take even when following latest and preserve all
   store.saveProject(copy, 1)
   run('b', 2)
   const restarted = createStore(root)
-  assert.throws(() => restarted.snapshots.restore({ ...params, id: snap.id }), { status: 409 })
-  const restored = restarted.snapshots.restore({ ...params, id: snap.id, revision: 2 })
+  await assert.rejects(() => restarted.snapshots.restore({ ...params, id: snap.id }), { status: 409 })
+  const restored = await restarted.snapshots.restore({ ...params, id: snap.id, revision: 2 })
   assert.deepEqual(restored.order, [shot.id])
   const g = restarted.projects.rows.find((p) => p.id === graph.id)
   const runs = restarted.projectRuns(g.id)
@@ -60,11 +60,11 @@ test('snapshots pin the visible take even when following latest and preserve all
   assert.equal(backup.graph.nodes[2].data.runId, 'b')
   assert.equal(g.revision, 3)
 })
-test('an empty take stays empty across restores and package imports without losing later versions', (t) => {
+test('an empty take stays empty across restores and package imports without losing later versions', async (t) => {
   const { store, graph, params, run } = studio(t)
   const snap = store.snapshots.capture(params)
   run('later', 2)
-  store.snapshots.restore({ ...params, id: snap.id })
+  await store.snapshots.restore({ ...params, id: snap.id })
   const g = store.projects.rows.find((p) => p.id === graph.id)
   const runs = store.projectRuns(g.id),
     assets = store.allAssets()
@@ -74,7 +74,7 @@ test('an empty take stays empty across restores and package imports without losi
   assert.equal(output(copy.nodes.at(-1).data, restored), undefined)
   assert.equal(restored.length, 1)
 })
-test('snapshot V0 is independent from later outputs and scoped to its source project', (t) => {
+test('snapshot V0 is independent from later outputs and scoped to its source project', async (t) => {
   const { graph, store, params, run } = studio(t)
   const g = structuredClone(graph)
   g.nodes.at(-1).data.assetId = 'motion'
@@ -83,7 +83,7 @@ test('snapshot V0 is independent from later outputs and scoped to its source pro
   run('later', 1)
   assert.equal(store.snapshots.rows[0].graph.nodes.at(-1).data.runId, ORIGINAL)
   const other = store.projects.rows[0]
-  assert.throws(
+  await assert.rejects(
     () => store.snapshots.restore({ projectId: other.id, id: item.id, revision: other.revision }),
     { status: 404 },
   )
@@ -260,4 +260,106 @@ test('multiple failed seeds can be skipped and retried individually without dupl
     ['skipped', 'completed', 'completed'],
   )
   assert.equal(state.posts, 4)
+})
+
+test('trial matrix preflight rejects malformed combinations before snapshot, request or job creation', async (t) => {
+  const { queue, payload, state, store, input } = await setup(t)
+  for (const patch of [
+    { prompts: ['stale', 'B'] },
+    { prompts: [input.prompt, 'B'], images: ['boat', 'motion'], imageLabel: input.files[0].label },
+    {
+      prompts: [input.prompt, 'B', 'C', 'D'],
+      images: ['boat', 'canal'],
+      imageLabel: input.files[0].label,
+      seeds: [1, 2, 3, 4],
+    },
+    { images: ['boat', 'gone'], imageLabel: input.files[0].label },
+    { prompts: [input.prompt, input.prompt] },
+  ])
+    assert.throws(() => queue.start({ ...payload, variants: { ...payload.variants, ...patch } }))
+  assert.equal(state.posts, 0)
+  assert.equal(store.jobs.rows.length, 0)
+  assert.equal(store.snapshots.rows.length, 0)
+})
+test('cartesian queue persists confirmed prompts, actual image uploads and timing, protecting the pinned take', async (t) => {
+  const { queue, payload, state, store, input, graph, requests, shot } = await setup(t)
+  store.jobs.save({
+    id: 'approved',
+    created: 1,
+    projectId: graph.id,
+    nodeId: shot.id,
+    status: 'completed',
+    input,
+    assetId: 'motion',
+  })
+  graph.nodes.at(-1).data.runId = 'approved'
+  graph.nodes.at(-1).data.finalized = true
+  payload.revision = store.saveProject(graph, 1).revision
+  const before = structuredClone(store.projects.rows.find((g) => g.id === graph.id))
+  payload.variants = {
+    seeds: [7, 11],
+    prompts: [input.prompt, '第二稿'],
+    images: ['boat', 'canal'],
+    imageLabel: input.files[0].label,
+    parallel: 1,
+  }
+  const queued = queue.start(payload)
+  assert.equal(queued.items.length, 8)
+  assert.equal(queue.start(payload).id, queued.id)
+  assert.throws(
+    () => queue.start({ ...payload, variants: { ...payload.variants, prompts: [input.prompt, '其他'] } }),
+    { status: 409 },
+  )
+  await until(() => queue.current().status === 'completed')
+  assert.equal(state.posts, 8)
+  assert.equal(store.snapshots.rows.length, 1)
+  const runs = store.projectRuns(graph.id)
+  for (const [i, item] of queue.current().items.entries()) {
+    const job = runs.find((r) => r.id === item.jobId)
+    assert.deepEqual(job.cell, item.cell)
+    assert.equal(item.cell.index, i)
+    assert.equal(requests[i].get('prompt'), i < 4 ? input.prompt : '第二稿')
+    assert.equal(requests[i].get('seed'), i % 2 ? '11' : '7')
+    assert.equal(
+      [...requests[i].values()].find((v) => typeof v !== 'string').name,
+      i % 4 < 2 ? 'boat.png' : 'canal.png',
+    )
+    assert.ok(job.startedAt >= job.created && job.remoteCompletedAt >= job.startedAt)
+    assert.equal(job.input.files[0].id, i % 4 < 2 ? 'boat' : 'canal')
+  }
+  assert.deepEqual(
+    store.projects.rows.find((g) => g.id === graph.id),
+    before,
+  )
+  assert.equal(before.nodes.at(-1).data.runId, 'approved')
+})
+test('two failed cells with the same seed remain independently recoverable after restart', async (t) => {
+  const { queue, payload, state, input, restart, requests } = await setup(t)
+  state.mode = 'invalid'
+  payload.variants = { seeds: [9], prompts: [input.prompt, '第二稿'], parallel: 2 }
+  queue.start(payload)
+  await until(() => queue.current().items.every((i) => i.status === 'failed'))
+  const next = restart().queue
+  const [first, second] = next.current().items
+  const act = (item, action, cellIndex) =>
+    next.control({
+      id: payload.id,
+      action,
+      nodeId: item.nodeId,
+      jobId: item.jobId,
+      seed: item.seed,
+      cellIndex,
+    })
+  assert.throws(() => act(first, 'retry'), { status: 409 })
+  assert.throws(() => act(first, 'retry', 1), { status: 409 })
+  act(first, 'skip', 0)
+  state.mode = 'normal'
+  act(second, 'retry', 1)
+  await until(() => next.current().status === 'completed')
+  assert.equal(state.posts, 3)
+  assert.equal(requests.at(-1).get('prompt'), '第二稿')
+  assert.deepEqual(
+    next.current().items.map((i) => i.status),
+    ['skipped', 'completed'],
+  )
 })

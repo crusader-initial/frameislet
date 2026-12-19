@@ -1,0 +1,340 @@
+.dialog.sb {
+  width: min(1540px, 97vw);
+  height: 92dvh;
+  max-height: 96dvh;
+  font-size: 13px;
+}
+.sb header,
+.sb header strong,
+.sb-actions,
+.sb footer,
+.sb footer label,
+.sb-search,
+.sb td:last-child div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sb header,
+.sb-actions,
+.sb footer {
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 16px;
+}
+.sb-actions {
+  border-bottom: 1px solid var(--stroke);
+  background: #1e1e24;
+}
+.sb :is(.minor, .primary) {
+  padding: 7px 12px;
+  font-size: 13px;
+}
+.sb svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.sb header strong svg {
+  color: var(--purple);
+  width: 19px;
+  height: 19px;
+}
+.sb-space {
+  flex: 1;
+}
+.sb-summary,
+.sb-feedback,
+.sb small,
+.sb-scroll > p,
+.sb-create p {
+  font-size: 12px;
+  color: #b3b1bf;
+}
+.sb-feedback {
+  flex: 1 0 35%;
+  overflow-wrap: anywhere;
+}
+.sb footer {
+  border-top: 1px solid var(--stroke);
+}
+.sb :is(textarea, select, input[type='search']) {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--stroke);
+  background: #17171b;
+  border-radius: 6px;
+  padding: 6px 7px;
+  font: inherit;
+}
+.sb :is(textarea, select, input[type='search'], button):focus-visible {
+  border-color: var(--purple);
+  outline: 1px solid var(--purple);
+}
+.sb textarea {
+  resize: vertical;
+  vertical-align: middle;
+  display: block;
+  width: 100%;
+  min-height: 32px;
+  line-height: 1.45;
+}
+.sb-actions > select {
+  width: auto;
+}
+.sb select {
+  cursor: pointer;
+}
+.sb [type='checkbox'] {
+  accent-color: var(--purple);
+  cursor: pointer;
+  width: 16px;
+  height: 16px;
+  vertical-align: middle;
+}
+.sb-search {
+  position: relative;
+  flex: 0 1 244px;
+}
+.sb-search svg {
+  position: absolute;
+  left: 8px;
+  color: var(--muted);
+}
+.sb-search input[type='search'] {
+  padding-left: 30px;
+  width: 100%;
+}
+.sb-bulk textarea {
+  flex: 1 0 120px;
+}
+.sb-scroll {
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+  user-select: text;
+  overscroll-behavior: contain;
+  scroll-padding-top: 40px;
+}
+.sb-scroll > p {
+  margin: 16px;
+}
+.sb table {
+  border-collapse: separate;
+  table-layout: fixed;
+  width: 100%;
+  border-spacing: 0;
+  min-width: 1020px;
+}
+.sb :is(td, th) {
+  text-align: left;
+  border-bottom: 1px solid #393941;
+  padding: 9px 5px;
+}
+.sb th {
+  font-size: 12px;
+  font-weight: 500;
+  color: #c2c1ce;
+  background: #28282e;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.sb tr:hover {
+  background: #ffffff05;
+}
+.sb tr[data-picked] {
+  background: #b597ff0c;
+}
+.sb th:first-child {
+  width: 44px;
+  text-align: center;
+}
+.sb th:nth-child(2) {
+  width: 14%;
+}
+.sb th:nth-child(3) {
+  width: 10%;
+}
+.sb th:nth-child(4) {
+  width: 17%;
+}
+.sb th:nth-child(6) {
+  width: 84px;
+}
+.sb th:nth-child(7) {
+  width: 104px;
+}
+.sb th:last-child {
+  width: 116px;
+}
+.sb td:first-child,
+.sb th:nth-child(n + 7) {
+  text-align: center;
+}
+.sb td :is(textarea, select) {
+  width: 100%;
+  border-color: transparent;
+  background: #17171b91;
+}
+.sb td [data-edited] {
+  border-color: #7964ae;
+  background: #a883ff10;
+}
+.sb td textarea[data-field='code'] {
+  color: #d7caff;
+  font-weight: 600;
+}
+.sb td :is(select + select, textarea + textarea) {
+  margin-top: 5px;
+}
+.sb td :is(select, textarea):hover {
+  border-color: #5d576a;
+}
+.sb td:last-child div {
+  justify-content: center;
+  gap: 2px;
+}
+.sb small {
+  display: block;
+  font-size: 11px;
+  line-height: 1.4;
+  margin-top: 4px;
+}
+.sb-take {
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  padding: 2px;
+}
+.sb-take i {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  width: 78px;
+  height: 44px;
+  border-radius: 5px;
+  color: var(--muted);
+  background: #141417;
+}
+.sb-take :is(img, video) {
+  object-fit: contain;
+  width: 100%;
+  height: 44px;
+}
+.sb [data-final='true'],
+.sb [data-op='add'] {
+  color: var(--green);
+}
+.sb [data-op='conflict'],
+.sb [data-error='true'] {
+  color: #ffaf9a;
+}
+.sb [data-op='update'] {
+  color: var(--purple);
+}
+.sb .sb-change {
+  display: grid;
+  grid-template-columns: clamp(75px, 14%, 135px) 1fr;
+  gap: 8px;
+  border-top: 1px solid var(--stroke);
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
+}
+.sb-actions b {
+  overflow-wrap: anywhere;
+}
+.sb-change p {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+}
+.sb-change del {
+  color: var(--muted);
+}
+.sb-create {
+  width: min(670px, 100%);
+  margin: 0 auto;
+  padding: 10px 16px;
+}
+.sb-create label {
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  align-items: baseline;
+  margin: 10px auto;
+}
+@media (max-width: 800px) {
+  .dialog.sb {
+    height: 96dvh;
+  }
+  .sb header,
+  .sb-actions,
+  .sb footer {
+    gap: 6px;
+    padding: 8px;
+  }
+  .sb :is(.primary, .minor) {
+    padding: 7px;
+    font-size: 12px;
+    gap: 3px;
+  }
+  .sb-search {
+    flex: 1 1 100%;
+  }
+  .sb .sb-feedback {
+    flex-basis: 100%;
+  }
+  .sb th:first-child,
+  .sb td:first-child {
+    position: sticky;
+    left: 0;
+    background: #28282e;
+  }
+  .sb td:first-child {
+    z-index: 1;
+  }
+}
+@media (max-width: 560px) {
+  .sb header button.minor {
+    order: 3;
+    flex: 1;
+  }
+  .sb header button.minor svg,
+  .sb-actions button svg,
+  .sb-actions .sb-space {
+    display: none;
+  }
+  .sb header:after {
+    content: '';
+    order: 2;
+    flex: 1 0 100%;
+    height: 0;
+  }
+  .sb-actions :is(button, select) {
+    flex: 1 1 auto;
+  }
+  .sb-actions select {
+    max-width: 60%;
+  }
+  .sb header strong {
+    font-size: 14px;
+  }
+  .sb :is(.minor, .primary) {
+    padding: 6px 4px;
+  }
+  .sb-actions b {
+    flex-basis: 100%;
+  }
+  .sb footer label {
+    font-size: 12px;
+  }
+}
+@media (max-height: 500px) {
+  .dialog.sb {
+    display: block;
+    overflow: auto;
+  }
+  .sb-scroll {
+    min-height: 220px;
+    max-height: 70dvh;
+  }
+}

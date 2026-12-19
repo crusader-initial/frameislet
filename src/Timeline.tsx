@@ -25,7 +25,7 @@ import {
   X,
 } from 'lucide-react'
 import { selectVersion } from '../shared/graph.mjs'
-import { timeline, saveRange, nextShot, boundaryTime } from '../shared/timeline.mjs'
+import { timeline, saveRange, nextShot, boundaryTime, reorderEpisode } from '../shared/timeline.mjs'
 import { Button, Studio, Thumb } from './Nodes'
 import { loadOrder, legacyOrder } from './model'
 import Export from './Delivery'
@@ -345,6 +345,16 @@ function Player({
 } & Props) {
   const { shots, gaps, actual, preview, planned, clips } = sheet
   const { takes, open, graph, edit, assets, runs, saved, flush, travel, reorderShots } = useContext(Studio)
+  const resetOrder = useMemo(() => {
+    if (!order.length) return
+    const original = timeline(graph, [], [], [], 'all').shots
+    const restored = reorderEpisode(
+      graph,
+      original.map((s) => s.id),
+    )
+    if (restored.every((id, i) => id === original[i].id)) return []
+    if (restored.some((id, i) => id !== order[i])) return restored
+  }, [graph, order])
   const [legacy, setLegacy] = useState(() => legacyOrder(graph))
   const [deferred, defer] = useState(false)
   const [migrating, migrate] = useState(false)
@@ -462,7 +472,7 @@ function Player({
     pause()
     finish(false)
     setLoop(undefined)
-    reorderShots(ids)
+    reorderShots(ids.length ? reorderEpisode(graph, ids) : resetOrder || [])
   }
   async function adoptOrder() {
     if (!legacy || migrating || !otherShots) return
@@ -998,7 +1008,7 @@ function Player({
               {t('旧版顺序', 'Legacy order')}
             </button>
           )}
-          {order.length > 0 && (
+          {resetOrder && (
             <button onClick={() => move([])}>
               <RotateCcw />
               {t('恢复顺序', 'Reset order')}
@@ -1053,7 +1063,12 @@ function Player({
       )}
       {exporting && (
         <div className="timeline-confirm-mask">
-          <Export finalOnly={finalOnly} shots={exporting} back={() => chooseExport(undefined)} />
+          <Export
+            finalOnly={finalOnly}
+            shots={exporting}
+            latest={finalOnly ? finals : shots}
+            back={() => chooseExport(undefined)}
+          />
         </div>
       )}
     </section>

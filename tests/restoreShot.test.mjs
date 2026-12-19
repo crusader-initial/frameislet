@@ -77,14 +77,14 @@ test('仅恢复目标镜头，保留布局、顺序、其他镜头引用文件�
   run('later', 1)
   const before = store.saveProject(next, 1)
   const peer = assemble(before, second.id, assets, runs())
-  const preview = plan()
+  const preview = await plan()
   assert.equal(preview.copies, 1)
   assert.deepEqual(preview.downstream, ['two'])
   assert.ok(preview.diff.fields.some((f) => f.label === '裁切'))
   assert.ok(preview.diff.fields.some((f) => f.label === '字幕打点'))
   assert.equal(store.snapshots.rows.length, 1)
   assert.deepEqual(graph().nodes, before.nodes)
-  plan({ token: preview.token }, true)
+  await plan({ token: preview.token }, true)
   const after = graph()
   validateGraph(after)
   assert.equal(after.revision, 3)
@@ -106,7 +106,7 @@ test('仅恢复目标镜头，保留布局、顺序、其他镜头引用文件�
   assert.deepEqual(assemble(after, 'second', assets, runs()), peer)
   assert.equal(store.snapshots.rows.at(-1).graph.nodes[1].data.runId, 'later')
   assert.equal(store.snapshots.rows.at(-1).source, 'restore')
-  assert.equal(plan().changed, false)
+  assert.equal((await plan()).changed, false)
 })
 
 test('上游生成卡已换版时恢复旧引用，原上游和其他镜头不动', async (t) => {
@@ -114,15 +114,15 @@ test('上游生成卡已换版时恢复旧引用，原上游和其他镜头不�
   run('later', 1)
   const current = structuredClone(graph())
   const args = { shotId: 'second' }
-  const preview = plan(args)
+  const preview = await plan(args)
   assert.equal(preview.frozen, 1)
   assert.equal(preview.copies, 1)
-  plan({ ...args, token: preview.token }, true)
+  await plan({ ...args, token: preview.token }, true)
   const after = graph()
   assert.deepEqual(after.nodes[1], current.nodes[1])
   assert.equal(output(after.nodes[1].data, runs()).id, 'later')
   assert.equal(assemble(after, 'second', assets, runs()).files[1].id, 'motion')
-  assert.equal(plan(args).changed, false)
+  assert.equal((await plan(args)).changed, false)
 })
 
 test('恢复已删镜头置于末尾，其他镜头和排序不变', async (t) => {
@@ -131,9 +131,9 @@ test('恢复已删镜头置于末尾，其他镜头和排序不变', async (t) =
   copy.nodes = copy.nodes.filter((n) => !['first', 'start'].includes(n.id))
   copy.edges = copy.edges.filter((e) => !['first', 'start'].includes(e.source) && e.target !== 'first')
   store.saveProject(copy, 1)
-  const preview = plan()
+  const preview = await plan()
   assert.equal(preview.added, true)
-  plan({ token: preview.token }, true)
+  await plan({ token: preview.token }, true)
   assert.deepEqual(
     timeline(graph(), assets, []).shots.map((s) => s.id),
     ['second', 'first'],
@@ -144,16 +144,16 @@ test('恢复已删镜头置于末尾，其他镜头和排序不变', async (t) =
 test('恢复前核验项目、镜头、修改版本和生成结果，预览过期则不写入', async (t) => {
   const { store, graph, plan, run } = await fixture(t)
   assert.deepEqual(
-    plan({ shotId: undefined }).shots.map((s) => s.id),
+    (await plan({ shotId: undefined })).shots.map((s) => s.id),
     ['first', 'second'],
   )
-  assert.throws(() => plan({ shotId: 'not-there' }), { status: 404 })
-  assert.throws(() => plan({ revision: 0 }), { status: 409 })
-  assert.throws(() => plan({ projectId: store.projects.rows[0].id }), { status: 404 })
-  const { token } = plan()
+  await assert.rejects(() => plan({ shotId: 'not-there' }), { status: 404 })
+  await assert.rejects(() => plan({ revision: 0 }), { status: 409 })
+  await assert.rejects(() => plan({ projectId: store.projects.rows[0].id }), { status: 404 })
+  const { token } = await plan()
   run('new', 2)
-  assert.throws(() => plan({ token }, true), { status: 409 })
-  assert.throws(() => plan({}, true), { status: 409 })
+  await assert.rejects(() => plan({ token }, true), { status: 409 })
+  await assert.rejects(() => plan({}, true), { status: 409 })
   assert.equal(store.snapshots.rows.length, 1)
   assert.equal(graph().revision, 1)
 })
@@ -174,9 +174,9 @@ test('试验和停用镜头仍可对比与恢复，已有镜头保留当前用�
   assert.ok(fields.includes('颜色标签'))
   assert.ok(fields.includes('提示词') && fields.includes('用途') && fields.includes('分支来源'))
   const body = { projectId: a.id, revision: 3, id: snap.id, shotId: 'first' }
-  const plan = store.snapshots.shotPlan(body, assets)
+  const plan = await store.snapshots.shotPlan(body, assets)
   assert.ok(plan.shots.some((s) => s.usage === 'trial'))
-  store.snapshots.shotPlan({ ...body, token: plan.token }, assets, true)
+  await store.snapshots.shotPlan({ ...body, token: plan.token }, assets, true)
   assert.equal(graph().nodes[0].data.usage, 'off')
   assert.equal(graph().nodes[0].data.branchOf, undefined)
   assert.equal(graph().nodes[0].data.prompt, a.nodes[0].data.prompt)
@@ -197,8 +197,8 @@ test('历史上的空结果保持空白，不隐式选中后来生成的版本',
   const snap = store.snapshots.capture(args)
   run('done', 1)
   const body = { ...args, id: snap.id, shotId: 'first' }
-  const { token } = store.snapshots.shotPlan(body, assets)
-  store.snapshots.shotPlan({ ...body, token }, assets, true)
+  const { token } = await store.snapshots.shotPlan(body, assets)
+  await store.snapshots.shotPlan({ ...body, token }, assets, true)
   assert.equal(graph().nodes[1].data.runId, EMPTY)
   assert.equal(store.projectRuns(empty.id).length, 1)
 })

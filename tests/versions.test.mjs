@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { zipSync } from 'fflate'
+import { zipSync, unzipSync } from 'fflate'
 import {
   ORIGINAL,
   EMPTY,
@@ -140,6 +140,36 @@ test('全版本工程包保留原片、已选版本、旧参考和参数，移�
     assert.equal(restored[1].videoId, undefined)
     assert.equal(portableProject(copy, mapped, restored).versions.length, 2)
   }
+})
+test('跨画布模板的 V0、视频参考、图像候选和再次迁移使用中性文件名', async () => {
+  const { graph, gen, runs, assets } = setup()
+  const other = snapshot(graph, [gen.id], runs, '第二集')
+  const { title } = other.nodes[0].data
+  const ref = other.nodes[0]
+  ref.data.paint = {
+    prompt: '纸船',
+    size: '1024x1024',
+    versions: [{ assetId: ref.data.assetId, prompt: '纸船', size: '1024x1024', model: 'demo' }],
+  }
+  const media = assets.map((a) => (a.id === ref.data.assetId ? { ...a, name: 'private-image-task.png' } : a))
+  other.nodes.push({
+    id: 'ref',
+    position: { x: 0, y: 0 },
+    data: { kind: 'video', title: '手写参考', assetId: 'new' },
+  })
+  other.edges.push(edge('ref', gen.id))
+  const doc = portableProject(other, media, [])
+  assert.equal(doc.versions.length, 0)
+  assert.equal(doc.media.length, 2)
+  assert.equal(doc.graph.nodes[0].data.title, title)
+  assert.ok(doc.media.every((m) => /^generated-\d+\.(mp4|png)$/.test(m.name)))
+  const blob = await writePackage(doc, ({ id }) => new Blob([id]))
+  const entries = unzipSync(new Uint8Array(await blob.arrayBuffer()))
+  assert.doesNotMatch(Object.keys(entries).join(' '), /private/)
+  assert.doesNotMatch(new TextDecoder().decode(entries['canvas.json']), /private/)
+  const read = await readPackage(blob, (m) => m.id)
+  const { graph: copy, restored } = restoreProject(read, media)
+  assert.doesNotMatch(JSON.stringify(portableProject(copy, media, restored)), /private/)
 })
 test('旧包仍能导入为 V0，拒绝漏掉原片或历史参考的包', async () => {
   const { graph, assets, runs } = setup()
@@ -288,7 +318,7 @@ test('工程包重映射定稿和备注 ID，跨镜头注入拒绝导入，复�
   )
   assert.equal(saves, 0)
 })
-test('导入后保存、快照恢复和重启保留定稿，拒绝其他镜头或不存在的版本', (t) => {
+test('导入后保存、快照恢复和重启保留定稿，拒绝其他镜头或不存在的版本', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'approved-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const { graph, result, runs, assets } = setup()
@@ -308,7 +338,7 @@ test('导入后保存、快照恢复和重启保留定稿，拒绝其他镜头�
   Object.assign(changed.nodes[2].data, finalizeVersion(ORIGINAL, false), { takeNotes: undefined })
   store.saveProject(changed, 2)
   const restarted = createStore(dir)
-  restarted.snapshots.restore({ projectId: saved.id, revision: 3, id: snap.id })
+  await restarted.snapshots.restore({ projectId: saved.id, revision: 3, id: snap.id })
   const current = restarted.projects.rows.find((g) => g.id === saved.id)
   assert.equal(current.nodes[2].data.runId, selected)
   assert.equal(current.nodes[2].data.finalized, true)

@@ -95,7 +95,19 @@ export type Input = {
   steps: number
   seed: number
 }
+export type TrialCell = {
+  index: number
+  promptIndex: number
+  imageIndex: number
+  seedIndex: number
+  prompt: string
+  imageId?: string
+  imageLabel?: string
+}
 export type Run = {
+  cell?: TrialCell
+  startedAt?: number
+  remoteCompletedAt?: number
   id: string
   nodeId: string
   created: number
@@ -106,6 +118,7 @@ export type Run = {
   profileId?: string
   protocol?: string
   videoId?: string
+  retryAfter?: number
   assetId?: string
   error?: string
   status: string
@@ -114,6 +127,7 @@ export type Run = {
   model?: string
 }
 export type BatchItem = {
+  cell?: TrialCell
   seed?: number
   nodeId: string
   title: string
@@ -126,7 +140,13 @@ export type BatchItem = {
   progress?: number
   retryable?: boolean
 }
-export type Variants = { seeds: number[]; parallel: number }
+export type Variants = {
+  seeds: number[]
+  parallel: number
+  prompts?: string[]
+  images?: string[]
+  imageLabel?: string
+}
 export type Batch = {
   created: number
   variants?: Variants
@@ -159,6 +179,7 @@ export type CatalogVersion = {
 }
 export type CatalogEntry = CatalogVersion & { id: string; history?: CatalogVersion[] }
 export type Initial = Activity & {
+  storageIssues?: string[]
   videoAdapters?: unknown[]
   imageSettings?: import('./imageSettings').ImageSettings
   connection: Connection
@@ -177,6 +198,7 @@ export type Connection = {
 }
 export type VideoLimits = ReturnType<typeof import('../shared/protocols.mjs').videoLimits>
 export type Health = {
+  modelListUnsupported?: boolean
   limits?: VideoLimits
   models?: string[]
   modelListed?: boolean
@@ -191,6 +213,7 @@ export type Panel =
   | 'marker'
   | 'presets'
   | 'impact'
+  | 'storyboard'
   | 'episode'
   | 'paint'
   | 'catalog'
@@ -439,13 +462,20 @@ export async function unpack(file: File, assets: Asset[], progress: Progress) {
   return { ...(await api<Graph>('import-project', doc)), repaired }
 }
 
-export async function uploadBundle(file: File, assets: Asset[], progress: Progress, template = false) {
+export async function uploadBundle(
+  file: File,
+  assets: Asset[],
+  progress: Progress,
+  template = false,
+  only?: Set<string>,
+) {
   const { readPackage } = await import('../shared/package.mjs')
   const indexed = new Set(assets.map((a) => a.id))
   let repaired = 0
   const doc = await readPackage(
     file,
     async (entry: Asset, read: () => Promise<Blob>) => {
+      if (only && !only.has(entry.id)) return entry.id
       const data = new File([await read()], entry.name)
       const hash = /^[a-f0-9]{64}$/.test(entry.id)
       const path = entry.generated ? 'import-result' : 'assets'
@@ -457,7 +487,11 @@ export async function uploadBundle(file: File, assets: Asset[], progress: Progre
       return asset.id
     },
     progress,
-    async (ids: string[]) => (ids.length ? api<string[]>('assets/verify', { ids }) : []),
+    async (ids: string[]) => {
+      const requested = only ? ids.filter((id) => only.has(id)) : ids
+      if (only && !requested.length) throw Error('该工程包不包含待补回的素材，请选择其他工程包。')
+      return requested.length ? api<string[]>('assets/verify', { ids: requested }) : []
+    },
     template,
   )
   return { doc, repaired }

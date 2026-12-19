@@ -35,6 +35,7 @@ import { Button, Studio, Thumb } from './Nodes'
 import { clock } from './Scenes'
 import './queue.css'
 import { BatchEdit } from './BatchEdit'
+import { trialEstimate } from '../shared/trials.mjs'
 import { batchEstimate } from '../shared/batch-edit.mjs'
 import type { Graph } from './model'
 
@@ -197,6 +198,20 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
             .map((i) => shots.find((s) => s.id === i.nodeId) || {}),
         )
       : undefined
+  const trialInput =
+    same && queue?.variants && queue.status === 'running'
+      ? runs.find((r) => r.queueId === queue.id)?.input
+      : undefined
+  const trialWait =
+    trialInput && queue?.variants && config?.base === queue.endpoint && config.model === queue.model
+      ? trialEstimate(
+          runs,
+          config.connection,
+          trialInput,
+          queue.items.filter((i) => i.status === 'waiting').length,
+          queue.variants.parallel,
+        )
+      : undefined
   function preflight() {
     if (!config || !chosen.length) return
     try {
@@ -265,6 +280,7 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
         nodeId: item?.nodeId,
         jobId: item?.jobId,
         seed: item?.seed,
+        cellIndex: item?.cell?.index,
       })
       showLast(true)
       await refresh()
@@ -322,7 +338,7 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                 onClick={() => open({ type: 'variants', id: chosen.length === 1 ? chosen[0].id : undefined })}
               >
                 <Dices />
-                {t('多种子试片', 'Seed trials')}
+                {t('组合试片', 'Trial matrix')}
               </button>
             )}
             {tracking && same && queue?.variants && (
@@ -371,6 +387,15 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                   {t('，不含正在执行的镜头', ' excluding the current shot')}
                 </small>
               )}
+              {!!trialWait?.waitSeconds && !!trialWait.serialSeconds && (
+                <small>
+                  {t('待提交试片预计还需 ', 'Estimated time for waiting trials ')}
+                  {clock(trialWait.waitSeconds)}
+                  {trialWait.waitSeconds !== trialWait.serialSeconds &&
+                    ' – ' + clock(trialWait.serialSeconds)}
+                  {t('，不含执行中的任务', ' excluding running jobs')}
+                </small>
+              )}
               {!same && (
                 <button className="q-link" onClick={() => changeProject(queue.projectId)}>
                   {t('切换到该项目', 'Switch to this project')}
@@ -397,6 +422,7 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                     <div className="q-description">
                       <strong>{item.title}</strong>
                       <small>
+                        {item.cell && `P${item.cell.promptIndex + 1} · I${item.cell.imageIndex + 1} · `}
                         {item.seed !== undefined ? t('种子 ', 'Seed ') + item.seed + ' · ' : ''}
                         {item.duration} {t('秒', 's')}{' '}
                         {item.dependsOn.length > 0

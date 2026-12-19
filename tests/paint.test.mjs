@@ -116,7 +116,7 @@ test('校验七种尺寸、长度、版本上限、当前文件、任务与字�
   assert.throws(() => validateGraph(g), /同一个图像任务/)
 })
 
-test('图卡任务只保存在原画布，模板和快照保留所有候选但不复制轮询任务', (t) => {
+test('图卡任务只保存在原画布，模板和快照保留所有候选但不复制轮询任务', async (t) => {
   const { root, store, lib } = workspace(t)
   const g = drawing('boat', 'canal')
   g.nodes[0].data.paint.job = job
@@ -136,11 +136,11 @@ test('图卡任务只保存在原画布，模板和快照保留所有候选但�
   assert.equal(image.paint.job, undefined)
   assert.equal(image.paint.versions.length, 2)
   assert.equal(saved.nodes[0].data.paint.job.id, job.id)
-  assert.throws(() => store.snapshots.restore({ ...params, id: snap.id }), { status: 409 })
+  await assert.rejects(() => store.snapshots.restore({ ...params, id: snap.id }), { status: 409 })
   assert.equal(store.snapshots.rows.length, 1)
 })
 
-test('图像修改与候选会进入快照对比，恢复保留旧选版，后续结果可从恢复前快照找回', (t) => {
+test('图像修改与候选会进入快照对比，恢复保留旧选版，后续结果可从恢复前快照找回', async (t) => {
   const { store } = workspace(t)
   const g = drawing('boat')
   const current = store.saveProject(g, 0)
@@ -160,12 +160,12 @@ test('图像修改与候选会进入快照对比，恢复保留旧选版，后�
   assert.match(diff.rows[0].fields[1].after, /改稿/)
   copy.nodes[0].data.assetId = 'canal'
   store.saveProject(copy, 2)
-  store.snapshots.restore({ ...params, id: a.id, revision: 3 })
+  await store.snapshots.restore({ ...params, id: a.id, revision: 3 })
   const restored = store.projects.rows.find((p) => p.id === g.id).nodes[0].data
   assert.equal(restored.assetId, 'boat')
   const backup = store.snapshots.rows.find((s) => s.source === 'restore')
   assert.equal(backup.graph.nodes[0].data.paint.versions[1].assetId, 'canal')
-  store.snapshots.restore({ ...params, id: backup.id, revision: 4 })
+  await store.snapshots.restore({ ...params, id: backup.id, revision: 4 })
   assert.equal(store.projects.rows.find((p) => p.id === g.id).nodes[0].data.assetId, 'canal')
 })
 
@@ -179,7 +179,7 @@ test('工程 ZIP 收集并重映射全部历史，拒绝缺失候选且不导入
   )
   assert.equal(JSON.stringify(doc).includes(job.id), false)
   assert.equal(g.nodes[0].data.paint.job.id, job.id)
-  const blob = ({ name }) => new Blob([readFileSync('public/samples/' + name)])
+  const blob = ({ id }) => new Blob([readFileSync('public/samples/' + samples.find((s) => s.id === id).name)])
   // Even a crafted archive cannot introduce a live job.
   doc.graph.nodes[0].data.paint.job = job
   const zip = await writePackage(doc, blob)

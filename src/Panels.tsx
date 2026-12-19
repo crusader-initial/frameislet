@@ -27,6 +27,7 @@ import {
 } from '../shared/graph.mjs'
 import cases from '../shared/cases.json'
 import {
+  api,
   download,
   downloadTake,
   getAsset,
@@ -57,13 +58,14 @@ import { Guide, EnglishGuide } from './Guide'
 import { changeLabels, language, statusLabel, t, takeLabel } from './language'
 import { Library } from './Workspace'
 const titles = {
+  storyboard: t('分镜表', 'Storyboard'),
   marker: t('颜色标签', 'Color label'),
   impact: t('引用与影响', 'Dependencies'),
   episode: t('制作进度', 'Production'),
   paint: t('图像生成', 'Image generator'),
   catalog: t('项目资产', 'Project assets'),
   frame: t('视频取帧', 'Extract frame'),
-  variants: t('多种子试片', 'Seed trials'),
+  variants: t('组合试片', 'Trial matrix'),
   snapshots: t('整集快照', 'Snapshots'),
   storage: t('素材空间', 'Media storage'),
   repeat: t('这组输入已经生成过', 'These inputs have been rendered before'),
@@ -422,15 +424,38 @@ function Version({
   run,
   take,
   resume,
+  refreshAssets,
   locate,
   close,
   notify,
-}: Pick<Props, 'resume' | 'locate' | 'close' | 'notify'> & { run: Run; take?: ShotVersion }) {
+}: Pick<Props, 'resume' | 'locate' | 'close' | 'notify' | 'refreshAssets'> & {
+  run: Run
+  take?: ShotVersion
+}) {
   const { assets, graph, edit, open, restoreShot, offline, generate, busy, runs } = useContext(Studio)
   const info = describeRun(run, offline)
   const latest = nodeRun(runs, run.nodeId)?.id === run.id
   const shot = graph.nodes.find((n) => n.id === run.nodeId)
   const [videoId, set] = useState('')
+  const [ending, end] = useState(false)
+  async function endTracking() {
+    if (ending) return
+    end(true)
+    try {
+      await api('jobs/end-tracking', { id: run.id, projectId: graph.id, confirmed: true })
+      await refreshAssets()
+      notify(
+        t(
+          '已结束本机跟踪。历史记录保留，远端任务未取消。',
+          'Tracking ended. History kept. No remote job was cancelled.',
+        ),
+      )
+    } catch (e) {
+      notify(statusLabel((e as Error).message))
+    } finally {
+      end(false)
+    }
+  }
   const node = graph.nodes.find((n) => n.data.owner === run.nodeId)
   const asset = getAsset(assets, run.assetId)
   const p = run.input
@@ -484,6 +509,24 @@ function Version({
               ? t('重新下载成片', 'Retry download')
               : t('恢复查询', 'Resume tracking')}
           </button>
+          {run.status === 'uncertain' && !run.videoId && (
+            <details>
+              <summary>{t('结束本机跟踪', 'End local tracking')}</summary>
+              <p>
+                {t(
+                  '请先在服务端确认未受理，或确认不再追踪。结束后保留本机历史，不会取消远端任务或自动重提。此记录将不能再恢复查询。',
+                  'Check the service first. This keeps the history but ends recovery for this record. It does not cancel or resubmit a remote job.',
+                )}
+              </p>
+              <button
+                className="minor"
+                disabled={ending || !!videoId.trim()}
+                onClick={() => void endTracking()}
+              >
+                {t('已核对，结束跟踪', 'Confirmed, end tracking')}
+              </button>
+            </details>
+          )}
           {shot && !busy && unresolvedRun(runs, run.nodeId)?.id === run.id && (
             <details>
               <summary>{t('需要重新生成？', 'Render again?')}</summary>
@@ -851,7 +894,11 @@ export function Panel({
             </p>
           )}
           {history.map((run) => (
-            <Version key={run.id} take={numbered.get(run.id)} {...{ run, resume, locate, close, notify }} />
+            <Version
+              key={run.id}
+              take={numbered.get(run.id)}
+              {...{ run, resume, locate, close, notify, refreshAssets }}
+            />
           ))}
           {originals.map(({ node: result, asset: clip, current }) => (
             <section className="version" key={result.id}>
@@ -1155,10 +1202,10 @@ export function Panel({
                 按 I 创建图像生成卡。先在「模型连接 →
                 图像服务」配置独立的文生图接口。生成第一版后点「接入新镜头」，也可拖动卡片右侧连线。再次生成会追加候选，主动选用后再更新引用。
               </p>
-              <h4>取帧和多种子试片</h4>
+              <h4>取帧和组合试片</h4>
               <p>
                 在成片卡点相机图标，截取首帧、尾帧或指定画面，接到下一镜。在生成卡点骰子图标，或打开「批量生成
-                → 多种子试片」为同一镜头生成多条候选。
+                → 组合试片」对照提示词、参考图和种子，预检用量后确认提交，已有成片仍保持选中。
               </p>
               <h4>分镜批量制作</h4>
               <p>

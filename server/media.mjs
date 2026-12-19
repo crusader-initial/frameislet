@@ -37,8 +37,10 @@ export function storageReport(store, templates, catalog = []) {
   for (const t of templates.list()) graph(templates.get(t.id), '模板 · ' + t.name)
   for (const queue of store.queues.rows) {
     if (['running', 'paused', 'stopping'].includes(queue.status))
-      for (const item of queue.items)
+      for (const item of queue.items) {
         for (const f of item.expected.files) add(f.id, '队列 · ' + queue.projectName)
+        add(item.cell?.imageId, '队列 · ' + queue.projectName)
+      }
   }
   const items = store
     .allAssets()

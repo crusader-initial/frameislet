@@ -1168,7 +1168,7 @@ export function StudioNode({ data, id, selected }: NodeProps<Card>) {
           </Button>
         )}
         {data.kind === 'generate' && (
-          <Button title={t('多种子试片', 'Seed trials')} onClick={() => open({ type: 'variants', id })}>
+          <Button title={t('组合试片', 'Trial matrix')} onClick={() => open({ type: 'variants', id })}>
             <Dices />
           </Button>
         )}

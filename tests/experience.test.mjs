@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { reviewScope, activeShot, focusGroup, openTool, afterSubmission } from '../shared/experience.mjs'
+import {
+  renderSelection,
+  saveProblem,
+  reviewScope,
+  activeShot,
+  focusGroup,
+  openTool,
+  afterSubmission,
+} from '../shared/experience.mjs'
 
 test('continuous review respects the original search set in timeline order and never widens an empty selection', () => {
   const items = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
@@ -92,4 +100,25 @@ test('editing a shot from the timeline keeps both the player and its review orig
   assert.deepEqual(editing, [review, timeline, shot])
   assert.equal(editing[1], timeline)
   assert.deepEqual(openTool(editing, timeline), stack)
+})
+
+test('A multi-selection must preflight all explicitly selected generators without submitting the first one', () => {
+  const nodes = ['image', 'generate', 'result', 'generate'].map((kind, i) => ({
+    id: String(i),
+    selected: true,
+    data: { kind },
+  }))
+  assert.deepEqual(renderSelection(nodes), { action: 'preflight', ids: ['1', '3'] })
+  assert.deepEqual(renderSelection(nodes.slice(0, 3)), { action: 'render', ids: ['1'] })
+  nodes[1].selected = false
+  assert.equal(renderSelection(nodes.slice(0, 3)).action, 'select')
+})
+test('Save conflicts keep a separate recovery path from retryable or invalid saves', () => {
+  assert.equal(
+    saveProblem(Object.assign(Error('另一窗口已更新这个画布。请先导出备份，再刷新页面。'), { status: 409 }))
+      .conflict,
+    true,
+  )
+  assert.equal(saveProblem(Object.assign(Error('素材已更新'), { status: 409 })).conflict, false)
+  assert.equal(saveProblem(Error('Failed to fetch')).conflict, false)
 })

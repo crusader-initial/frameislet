@@ -1,0 +1,60 @@
+.storage-issues,
+.repair-files {
+  color: #e4d9cc;
+  border: 1px solid #725635;
+  border-radius: 10px;
+  background: #302920;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.storage-issues {
+  position: absolute;
+  bottom: 76px;
+  left: 16px;
+  z-index: 13;
+  width: fit-content;
+  max-width: min(420px, calc(100% - 32px));
+  max-height: 55%;
+  overflow: auto;
+  box-shadow: 0 4px 20px #1116;
+}
+.storage-issues summary {
+  padding: 8px 12px;
+  cursor: pointer;
+}
+.storage-issues summary svg {
+  vertical-align: middle;
+  margin-right: 6px;
+}
+.storage-issues p {
+  margin: 2px 12px 8px;
+}
+.storage-issues ul {
+  padding: 0 12px 0 28px;
+  margin: 5px 0 12px;
+}
+.repair-files {
+  padding: 12px;
+  margin: 10px 0;
+}
+.repair-files strong,
+.storage-issues summary {
+  color: #f9ce98;
+}
+.repair-files ul {
+  padding-left: 16px;
+  margin: 8px 0;
+  max-height: 25dvh;
+  overflow: auto;
+}
+.repair-files > .row {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.repair-files input[hidden] {
+  display: none;
+}
+.repair-files li small {
+  color: #b8ab9b;
+}

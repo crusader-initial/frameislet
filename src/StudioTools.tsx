@@ -1,10 +1,8 @@
-import { t, statusLabel, takeLabel } from './language'
+import { t, statusLabel } from './language'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArchiveRestore,
   Camera,
-  Check,
-  Dices,
   Download,
   HardDrive,
   History,
@@ -13,17 +11,16 @@ import {
   RefreshCw,
   X,
   Layers,
-  ArrowRight,
   Image as Photo,
   Video,
   Music,
   ListVideo,
 } from 'lucide-react'
 import { Studio, Button, Thumb } from './Nodes'
-import { videoProblem } from '../shared/protocols.mjs'
-import { assemble, uid, inputs } from '../shared/graph.mjs'
-import { unresolvedRun } from '../shared/generation.mjs'
-import { inputChanges, sameModel } from '../shared/takes.mjs'
+import { TrialSetup } from './TrialSetup'
+import { TrialMatrix } from './TrialMatrix'
+import { assemble, inputs } from '../shared/graph.mjs'
+import { inputChanges } from '../shared/takes.mjs'
 import { timeline } from '../shared/timeline.mjs'
 import {
   api,
@@ -33,6 +30,7 @@ import {
   upload,
   type Asset,
   type BatchRequest,
+  type BatchItem,
   type Connection,
   type Health,
   type Info,
@@ -42,6 +40,7 @@ import {
 import './studio-tools.css'
 import { SnapshotDiff } from './SnapshotDiff'
 import RestoreShot from './RestoreShot'
+import { RepairFiles, type MissingFile } from './StorageWarnings'
 
 type Props = {
   panel: Overlay
@@ -94,6 +93,7 @@ function useAction() {
 type Snapshot = { id: string; name: string; created: number; shots: number; clips: number; source: string }
 type RestoreImpact = {
   revision: number
+  missing?: MissingFile[]
   images: { title: string; kind: '新增' | '移除' | '修改'; removed: number }[]
 }
 function Snapshots({ load }: Props) {
@@ -128,7 +128,7 @@ function Snapshots({ load }: Props) {
     })
   }
   function restore() {
-    if (!confirm) return
+    if (!confirm || confirm.missing?.length) return
     void action.run(async () => {
       const params = await body()
       if (params.revision !== confirm.revision) {
@@ -196,11 +196,18 @@ function Snapshots({ load }: Props) {
               </ul>
             </details>
           )}
+          {!!confirm.missing?.length && (
+            <RepairFiles missing={confirm.missing} recheck={() => preview(confirm)} />
+          )}
           <div className="row">
             <button className="minor" disabled={action.working} onClick={() => ask(undefined)}>
               {t('取消', 'Cancel')}
             </button>
-            <button className="primary" disabled={!!busy || action.working} onClick={restore}>
+            <button
+              className="primary"
+              disabled={!!busy || action.working || !!confirm.missing?.length}
+              onClick={restore}
+            >
               <ArchiveRestore />
               {t('确认恢复', 'Restore snapshot')}
             </button>
@@ -266,8 +273,8 @@ function Snapshots({ load }: Props) {
         <div className="studio-empty">
           <History />
           {t(
-            '尚无快照。批量生成和多种子试片前会自动保存。',
-            'No snapshots yet. One is saved automatically before batch renders and seed trials.',
+            '尚无快照。批量生成和组合试片前会自动保存。',
+            'No snapshots yet. One is saved automatically before batch renders and trials.',
           )}
         </div>
       )}
@@ -700,16 +707,6 @@ function Frames({ panel, add }: Props) {
   )
 }
 
-function randomSeeds(count: number, used: Set<number>) {
-  const seeds: string[] = []
-  for (let i = 0; i < count; i++) {
-    let n = Math.floor(Math.random() * 2147483647)
-    while (used.has(n)) n = (n + 1) % 2147483647
-    seeds.push(String(n))
-    used.add(n)
-  }
-  return seeds
-}
 function Variants({ panel, start, adopt, health, refresh }: Props) {
   const { graph, assets, runs, takes, busy, queue, open } = useContext(Studio)
   const shots = timeline(graph, assets, runs, loadOrder(graph), 'all').shots
@@ -720,10 +717,6 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
   const shot = shots.find((s) => s.id === id)
   const take = takes.get(id)
   const input = shot && assemble(graph, id, assets, runs)
-  const used = () =>
-    new Set([input?.seed ?? 0, ...runs.filter((r) => r.nodeId === id).map((r) => r.input.seed)])
-  const [seeds, setSeeds] = useState(() => randomSeeds(3, used()))
-  const [parallel, limit] = useState(1)
   const [config, connection] = useState<{ base: string; model: string; connection: Connection }>()
   const [group, select] = useState(last?.items[0].nodeId === id ? last.id : '')
   const [preview, review] = useState<BatchRequest>()
@@ -739,65 +732,35 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
       .then(connection)
       .catch((e) => action.error(message(e)))
   }, [])
+  const historyItems = new Map<number, BatchItem>()
+  for (const run of runs.filter((r) => r.nodeId === id && r.queueId === group && r.variant).reverse()) {
+    const status = run.status === 'completed' ? 'completed' : 'failed'
+    historyItems.set(run.cell?.index ?? run.input.seed, {
+      cell: run.cell,
+      nodeId: id,
+      title: shot?.title || '',
+      duration: run.input.duration,
+      dependsOn: [],
+      seed: run.input.seed,
+      jobId: run.id,
+      status,
+      jobStatus: run.status,
+      progress: run.progress,
+      error: run.error,
+    })
+  }
   const candidates =
     current?.items ||
-    runs
-      .filter((r) => r.nodeId === id && r.queueId === group && r.variant)
-      .reverse()
-      .map((r) => ({
-        seed: r.input.seed,
-        jobId: r.id,
-        status: r.status,
-        progress: r.progress,
-        error: r.error,
-      }))
+    Array.from(historyItems.values()).sort((a, b) => (a.cell?.index || 0) - (b.cell?.index || 0))
   if (!input || !shot)
     return <p>{t('请先在画布添加视频生成镜头。', 'Add a video shot to the canvas first.')}</p>
-  const numbers = seeds.map(Number)
-  const issue =
-    videoProblem(
-      input,
-      assets,
-      config?.connection?.protocol,
-      config?.connection?.revision === health?.connection?.revision ? health?.limits : undefined,
-    ) ||
-    (!seeds.every((v, i) => /^\d+$/.test(v) && Number.isSafeInteger(numbers[i]))
-      ? t('种子需为非负安全整数', 'Use a nonnegative safe integer for each seed.')
-      : new Set(numbers).size !== numbers.length
-        ? t('请为每条候选填写不同的种子', 'Use a different seed for each candidate.')
-        : '')
-  const repeated = numbers.filter((seed) =>
-    take?.versions.some(
-      (v) =>
-        v.run &&
-        sameModel(v.run, config?.connection) &&
-        !inputChanges(v.run.input, { ...input, seed }).length,
-    ),
-  )
-  const unresolved = unresolvedRun(runs, id)
-  const ready =
-    config &&
-    health?.ok &&
-    !health.changed &&
-    config.base === health.endpoint &&
-    config.connection?.revision === health.connection?.revision
-  function resize(n: number) {
-    setSeeds([
-      ...seeds.slice(0, n),
-      ...randomSeeds(Math.max(0, n - seeds.length), new Set([...used(), ...numbers])),
-    ])
-    limit(Math.min(n, parallel))
-  }
   function changeOwner(next: string) {
     pick(next)
     review(undefined)
     select(next === last?.items[0].nodeId ? last.id : '')
-    setSeeds(
-      randomSeeds(seeds.length, new Set(runs.filter((r) => r.nodeId === next).map((r) => r.input.seed))),
-    )
   }
   function submit() {
-    if (!preview || !ready || issue) return
+    if (!preview) return
     if (inputChanges(preview.items[0].expected, input!).length) {
       review(undefined)
       action.error(t('镜头输入有变化，请重新预检', 'Shot inputs changed. Run preflight again.'))
@@ -868,7 +831,6 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
                   className="minor"
                   onClick={() => {
                     select('')
-                    setSeeds(randomSeeds(seeds.length, used()))
                   }}
                 >
                   <Plus />
@@ -882,69 +844,13 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
               {t('刷新状态', 'Refresh')}
             </button>
           )}
-          <div className="candidate-grid">
-            {candidates.map((c, i) => {
-              const v = take?.versions.find((v) => v.id === c.jobId)
-              const same =
-                v &&
-                candidates
-                  .slice(0, i)
-                  .findIndex((t) => take?.versions.find((x) => x.id === t.jobId)?.asset.id === v.asset.id)
-              const label =
-                c.status === 'waiting'
-                  ? t('等待提交', 'Waiting')
-                  : c.status === 'skipped'
-                    ? t('已跳过', 'Skipped')
-                    : c.status === 'failed'
-                      ? t('未完成', 'Incomplete')
-                      : c.status === 'completed'
-                        ? t('正在加载成片', 'Loading video')
-                        : c.status === 'running'
-                          ? t('正在生成', 'Rendering')
-                          : c.status === 'download_failed'
-                            ? t('成片待下载', 'Download pending')
-                            : c.status === 'paused' || c.status === 'uncertain'
-                              ? t('请核对任务', 'Check job')
-                              : t('正在提交', 'Submitting')
-              return (
-                <section className="studio-card candidate" key={i}>
-                  <div className="studio-line">
-                    <strong>
-                      {t('候选', 'Candidate')} {i + 1}
-                    </strong>
-                    <small>
-                      {takeLabel(v?.label)}
-                      {v?.current ? t(' · 使用中', ' · In use') : ''}
-                    </small>
-                  </div>
-                  {v ? (
-                    <video controls playsInline muted preload="metadata" src={v.asset.url + '#t=0.1'} />
-                  ) : (
-                    <div className="candidate-pending">
-                      {c.status === 'running' && <LoaderCircle className="spin" />}
-                      {label}
-                      {c.status === 'running' && c.progress ? ' ' + c.progress + '%' : ''}
-                    </div>
-                  )}
-                  <small>
-                    {t('种子', 'Seed')} {c.seed}
-                  </small>
-                  {same !== undefined && same >= 0 && (
-                    <small className="studio-note">
-                      {t('与候选 ' + (same + 1) + ' 文件相同', 'Same file as candidate ' + (same + 1))}
-                    </small>
-                  )}
-                  {c.error && <p className="studio-error">{statusLabel(c.error)}</p>}
-                  {v?.run && (
-                    <button className="minor block" disabled={!!busy} onClick={() => adopt(id, v.run!)}>
-                      <Check />
-                      {t('采用画面和种子', 'Use take and seed')}
-                    </button>
-                  )}
-                </section>
-              )
-            })}
-          </div>
+          <TrialMatrix
+            key={id + '-' + group}
+            items={candidates}
+            variants={current?.variants}
+            nodeId={id}
+            adopt={adopt}
+          />
           <div className="studio-line">
             <p>
               {t(
@@ -985,156 +891,17 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
               </details>
             </section>
           </div>
-          {!preview ? (
-            <>
-              <div className="variant-settings">
-                <label>
-                  {t('候选数量', 'Candidates')}
-                  <select
-                    aria-label={t('候选数量', 'Number of candidates')}
-                    value={seeds.length}
-                    onChange={(e) => resize(Number(e.target.value))}
-                  >
-                    {[2, 3, 4, 5, 6].map((n) => (
-                      <option key={n} value={n}>
-                        {n} {t('条', 'candidates')}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  {t('同时提交', 'Concurrency')}
-                  <select
-                    aria-label={t('同时提交', 'Concurrency')}
-                    value={parallel}
-                    onChange={(e) => limit(Number(e.target.value))}
-                  >
-                    {[1, 2, 3].slice(0, seeds.length).map((n) => (
-                      <option key={n} value={n}>
-                        {n === 1 ? t('1 条 · 串行', '1 · Sequential') : n + t(' 条 · 并发', ' · Parallel')}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <button
-                  className="minor"
-                  onClick={() => setSeeds(randomSeeds(seeds.length, new Set([...used(), ...numbers])))}
-                >
-                  <Dices />
-                  {t('随机换一组', 'Randomize seeds')}
-                </button>
-              </div>
-              <div className="seed-grid">
-                {seeds.map((s, i) => (
-                  <label key={i}>
-                    {t('候选', 'Candidate')} {i + 1}
-                    <input
-                      aria-label={t('种子 ', 'Seed ') + (i + 1)}
-                      value={s}
-                      inputMode="numeric"
-                      maxLength={16}
-                      onChange={(e) => setSeeds(seeds.map((v, j) => (j === i ? e.target.value : v)))}
-                    />
-                  </label>
-                ))}
-              </div>
-              <p>
-                {t(
-                  '仅改变种子。建议单卡使用串行。并发会同时提交多条任务，模型服务决定实际并行数量。',
-                  'Only the seed changes. For one GPU, start with sequential jobs. The model service controls how many requests run at once.',
-                )}
-              </p>
-            </>
-          ) : (
-            <div className="studio-card variant-confirm">
-              <strong>
-                {t('将向', 'Send to')} {config?.model || health?.model || t('默认模型', 'Default model')}{' '}
-                {t('提交', '·')} {seeds.length} {t('条任务', 'jobs')}
-              </strong>
-              <p>
-                {config?.base} ·{' '}
-                {parallel === 1 ? t('逐条生成', 'Sequential') : parallel + t(' 路并发', ' in parallel')} ·{' '}
-                {t('合计', 'Total')} {seeds.length * input.duration} {t('秒视频', 's of video')}
-              </p>
-              <p>
-                {t('种子', 'Seeds')}　{seeds.join(' · ')}
-              </p>
-              <p>
-                {t(
-                  '每条都会占用算力。提交前自动保存整集快照。已有成片会保持选中，完成后可在这里选版。',
-                  'Each job uses compute. A snapshot is saved before submission. The current take stays selected until you choose a candidate.',
-                )}
-              </p>
-            </div>
-          )}
-          {!!repeated.length && (
-            <p className="studio-note">
-              {t('种子', 'Seeds')} {repeated.join(t('、', ', '))}{' '}
-              {t(
-                '已用相同输入生成过，可返回换种子。',
-                'already rendered with these inputs. Go back to change them.',
-              )}
-            </p>
-          )}
-          {issue && <p className="studio-error">{statusLabel(issue)}</p>}
-          {unresolved && (
-            <button className="minor" onClick={() => open({ type: 'history', id })}>
-              {unresolved.status === 'download_failed'
-                ? t('请到生成记录重新下载成片', 'Retry download in render history')
-                : t('有未确认的任务，先查看生成记录', 'Check the previous job in render history first')}
-            </button>
-          )}
-          {busy && !action.working && (
-            <p className="studio-note">
-              {t('工作区有进行中的任务，请等队列结束后再试。', 'Wait for the active queue to finish.')}
-            </p>
-          )}
-          {!ready && (
-            <button className="minor" onClick={() => open({ type: 'settings' })}>
-              {t('请先检查模型连接', 'Check the model connection first')}
-            </button>
-          )}
-          <div className="studio-line">
-            <small>
-              {action.working
-                ? t('正在提交，请稍候…', 'Submitting…')
-                : seeds.length +
-                  t(' 条候选 · 共 ', ' candidates · ') +
-                  seeds.length * input.duration +
-                  t(' 秒', ' s')}
-            </small>
-            <div className="row">
-              {preview && (
-                <button className="minor" disabled={action.working} onClick={() => review(undefined)}>
-                  {t('返回调整', 'Back to settings')}
-                </button>
-              )}
-              <button
-                disabled={
-                  !!issue || !!busy || action.working || !!unresolved || !config || (!!preview && !ready)
-                }
-                className="primary"
-                onClick={() =>
-                  preview
-                    ? submit()
-                    : config &&
-                      review({
-                        id: uid(),
-                        endpoint: config.base,
-                        connection: config.connection,
-                        model: config.model,
-                        items: [{ nodeId: id, expected: input }],
-                        variants: { seeds: numbers, parallel },
-                      })
-                }
-              >
-                {preview
-                  ? t('确认生成 ', 'Render ') + seeds.length + t(' 条', ' candidates')
-                  : t('预检试片', 'Run preflight')}
-                <ArrowRight />
-              </button>
-            </div>
-          </div>
+          <TrialSetup
+            key={id}
+            id={id}
+            input={input}
+            config={config}
+            health={health}
+            preview={preview}
+            review={review}
+            working={action.working}
+            submit={submit}
+          />
         </>
       )}
     </>
@@ -1145,7 +912,7 @@ const tools = {
   snapshots: { title: t('整集快照', 'Snapshots'), icon: History, component: Snapshots },
   storage: { title: t('素材空间', 'Storage'), icon: HardDrive, component: Storage },
   frame: { title: t('视频取帧', 'Capture frame'), icon: Camera, component: Frames },
-  variants: { title: t('多种子试片', 'Seed trials'), icon: Layers, component: Variants },
+  variants: { title: t('组合试片', 'Trial matrix'), icon: Layers, component: Variants },
 }
 export default function StudioTools(props: Props) {
   const type = props.panel.type as keyof typeof tools

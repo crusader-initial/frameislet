@@ -5,15 +5,16 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
-import { timeline, exportProblem } from '../shared/timeline.mjs'
-import { validId } from '../shared/graph.mjs'
+import { timeline, exportProblem, clipRange } from '../shared/timeline.mjs'
+import { compareRange, rangeSignature, validSignature } from '../shared/delivery.mjs'
+import { validId, shotVersions } from '../shared/graph.mjs'
 import { fail } from './store.mjs'
 import { exportRequest, resolveMix, mixArguments } from './finishing.mjs'
 import { fps, frameCount, frameRange } from '../shared/finishing.mjs'
 
 const exec = promisify(execFile)
 
-// Only accept videos already bound to visible results in this exact project.
+// Only accept videos bound to the requested shot in this exact project.
 // Paths and durations always come from the local store.
 export function resolveClips(store, request) {
   const { projectId, revision, clips } = request || {}
@@ -23,11 +24,46 @@ export function resolveClips(store, request) {
   if (!Number.isInteger(revision) || graph.revision !== revision) fail('画布已更新，请重新打开时间线', 409)
   const limit = exportProblem(clips.length, 0)
   if (limit) fail(limit)
-  const { shots } = timeline(graph, store.allAssets(), store.projectRuns(projectId))
-  const available = new Map(shots.map((s) => [s.id, s]))
+  const assets = store.allAssets()
+  const runs = store.projectRuns(projectId)
+  const { shots } = timeline(graph, assets, runs)
+  const results = new Map(
+    graph.nodes.filter((n) => n.data.kind === 'result').map((n) => [n.data.owner, n.data]),
+  )
+  const available = new Map(
+    shots.filter((s) => !request.finalOnly || results.get(s.id)?.finalized).map((s) => [s.id, s]),
+  )
+  // A render can finish after the last poll or while uploading the audio.
+  // Compare the live selection including its gaps, not only submitted clips.
+  const { expected } = request
+  if (expected !== undefined) {
+    if (!validSignature(expected) || !expected.every((s) => validId(s.id))) fail('导出选段无效')
+    const ids = new Set(expected.map((s) => s.id))
+    if (clips.some((c) => !ids.has(c?.nodeId))) fail('镜头不在导出选段内')
+    const current = expected.map((s) => available.get(s.id) || { id: s.id, duration: 0 })
+    if (compareRange(expected, rangeSignature(current)))
+      fail('导出选段的成片已更新，请核对最新清单后再导出', 409)
+  }
   let total = 0
   const files = clips.map((clip) => {
-    const shot = available.get(clip?.nodeId)
+    let shot = available.get(clip?.nodeId)
+    if (
+      shot &&
+      request.keepOriginal === true &&
+      expected &&
+      !request.finalOnly &&
+      shot.video?.id !== clip.assetId
+    ) {
+      // Keeping a reviewed cut may select an earlier take. Only that shot's own
+      // completed versions qualify, using the trim stored for that exact file.
+      const data = results.get(shot.id)
+      const old = data && shotVersions(data, runs, assets).find((v) => v.asset.id === clip.assetId)?.asset
+      if (old && Number.isFinite(old.duration) && old.duration > 0) {
+        const cuts = graph.nodes.find((n) => n.id === shot.id)?.data.cuts
+        const cut = clipRange(cuts, old.id, old.duration)
+        shot = { ...shot, video: old, cut, duration: cut ? cut.end - cut.start : old.duration }
+      }
+    }
     const video = shot?.video
     if (!video || video.id !== clip.assetId) fail('镜头已更新或不可用，请重新确认时间线', 409)
     if (shot.cut?.start !== clip.start || shot.cut?.end !== clip.end) {

@@ -10,7 +10,7 @@ const active = new Set([
   'downloading',
 ])
 const checkFirst = new Set(['uncertain', 'paused', 'unconfirmed', 'download_failed'])
-/** @typedef {{status:string, progress?:number, videoId?:string, error?:string}} State */
+/** @typedef {{status:string, progress?:number, videoId?:string, error?:string, retryAfter?:number}} State */
 /** @param {State} [run] */
 export const isPending = (run) => !!run && active.has(run.status)
 /** @param {State} [run] */
@@ -61,7 +61,16 @@ function failure(run) {
     return ['生成失败', '本次生成失败', '模型报告任务失败。查看错误详情，调整设置后再试。', 'history']
   if (/HTTP (401|403)\b/.test(error))
     return ['未能提交', '模型服务拒绝了请求', '检查模型连接中的 API 密钥和访问权限。', 'settings']
-  if (/HTTP (400|413|422)\b/.test(error))
+  if (/HTTP 413\b/.test(error))
+    return ['未能提交', '请求体过大', '请减少或压缩参考素材，再检查网关上传大小限制。', 'context']
+  if (/HTTP 429\b/.test(error))
+    return [
+      '未能提交',
+      '模型服务触发限流',
+      run.retryAfter ? '服务建议等待 ' + run.retryAfter + ' 秒后手动重试。' : '请等待限流解除后手动重试。',
+      'history',
+    ]
+  if (/HTTP (400|422)\b/.test(error))
     return ['未能提交', '模型未接受这组参数', '请检查参考文件、时长和画幅，再提交一次。', 'context']
   if (/连接超时/.test(error))
     return ['未能提交', '连接模型服务超时', '尚未发出生成请求。请测试模型连接，恢复后再试。', 'settings']
@@ -121,6 +130,13 @@ export function describeRun(run, offline = false) {
           run.videoId
             ? '请用已有任务 ID 恢复查询，避免重复生成。'
             : '请先在模型服务核对任务，找到任务 ID 后可恢复查询。',
+        ]
+      case 'tracking_ended':
+        return [
+          '已结束跟踪',
+          '已结束本机跟踪',
+          '记录已保留。此操作不会取消远端任务，也不会再次提交。',
+          'history',
         ]
       case 'unconfirmed':
         return ['请核对', '尚未确认提交结果', '正在核对本机记录，请勿重复提交。']

@@ -73,6 +73,18 @@ export function timelineOrder(graph, ids) {
   return ids.filter((id) => typeof id === 'string' && valid.delete(id))
 }
 
+// Replace only the visible slots involved in a move. Hidden trials, muted
+// shots and shots outside a filtered view keep their original positions.
+/** @param {import('../src/model').Graph} graph @param {string[]} ids */
+export function reorderEpisode(graph, ids) {
+  const all = timeline(graph, [], [], graph.shotOrder, 'all').shots
+  const eligible = new Set(all.filter((s) => !s.usage).map((s) => s.id))
+  const next = ids.filter((id) => eligible.delete(id))
+  const moved = new Set(next)
+  let cursor = 0
+  return all.map((s) => (moved.has(s.id) ? next[cursor++] : s.id))
+}
+
 /**
  * @param {import('../src/model').Graph} graph
  * @param {import('../src/model').Asset[]} assets

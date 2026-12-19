@@ -175,7 +175,7 @@ export function GenerationNotice({
         ? t('试片已暂停', 'Trials paused')
         : batch.status === 'stopping'
           ? t('正在停止试片', 'Stopping trials')
-          : t('多种子试片中', 'Rendering seed trials')
+          : t('组合试片中', 'Rendering trials')
       : version
         ? version +
           (fixed && fixed.id !== run?.id
