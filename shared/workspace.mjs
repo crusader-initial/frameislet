@@ -1,4 +1,36 @@
-import { edge, node, inputs, output, pinned, uid, validateGraph } from './graph.mjs'
+import { edge, node, inputs, output, pinned, uid, validateGraph, detachedPaint } from './graph.mjs'
+import { reusableCaptions } from './cues.mjs'
+
+// Freeze the visible take before assigning new node IDs. Only the selected
+// file's edits travel to the copy. Its render and review history stay here.
+/** @param {import('../src/model').Card[]} nodes @param {import('../src/model').Run[]} runs */
+export function reusableCards(nodes, runs) {
+  const chosen = new Map()
+  for (const { data } of nodes) {
+    if (data.kind === 'result') chosen.set(data.owner, output(data, runs)?.assetId || data.assetId)
+  }
+  return nodes.map((n) => {
+    let data = { ...n.data }
+    if (data.paint) data.paint = detachedPaint(data.paint)
+    if (data.kind === 'result') {
+      data.assetId = chosen.get(data.owner)
+      if (data.assetId !== n.data.assetId) delete data.originalReference
+      delete data.runId
+      delete data.keepUntilNext
+      delete data.finalized
+      delete data.takeNotes
+      delete data.timeNotes
+    }
+    if (data.kind === 'generate') {
+      const file = chosen.get(n.id)
+      data = reusableCaptions(data, file)
+      const cuts = data.cuts?.filter((c) => c.assetId === file)
+      if (cuts?.length) data.cuts = cuts
+      else delete data.cuts
+    }
+    return { ...n, data }
+  })
+}
 
 // Preserve both ends of a generation, then include dependencies, never consumers.
 export function snapshot(graph, chosen, runs, name) {
@@ -14,19 +46,13 @@ export function snapshot(graph, chosen, runs, name) {
     if (partners.has(id)) ids.add(partners.get(id))
     for (const source of upstream.get(id) || []) ids.add(source)
   }
-  const nodes = graph.nodes
-    .filter((n) => ids.has(n.id))
-    .map(({ id, position, data: d }) => {
-      const data = { ...d }
-      if (d.kind === 'result') data.assetId = output(d, runs)?.assetId || d.assetId
-      // A reusable shot has no episode position or remote run handle.
-      delete data.runId
-      delete data.keepUntilNext
-      delete data.finalized
-      delete data.takeNotes
-      delete data.scene
-      return { id, position: { ...position }, data }
-    })
+  const nodes = reusableCards(
+    graph.nodes.filter((n) => ids.has(n.id)),
+    runs,
+  ).map(({ id, position, data }) => {
+    delete data.scene
+    return { id, position: { ...position }, data }
+  })
   if (!nodes.length) throw Error('请选择要保存的节点')
   const result = {
     id: uid(),

@@ -40,6 +40,30 @@ function setup() {
   return { graph, assets, boat, gen, result, run, inspect, input, linkNext }
 }
 
+test('重复提示优先匹配当前协议、模型和连接，来源缺失时降为参考', () => {
+  const { graph, assets, gen, run } = setup()
+  const conn = { base: 'https://video.example.org', id: 'studio', model: 'v1', protocol: 'h3' }
+  const original = { ...run('original'), model: 'v1', endpoint: conn.base, profileId: conn.id }
+  const view = (...runs) => inspectTakes(graph, assets, runs, conn).get(gen.id)
+  for (const patch of [
+    { protocol: 'frameislet-json' },
+    { model: 'v2' },
+    { endpoint: undefined },
+    { profileId: 'second' },
+    { endpoint: conn.base + '/other' },
+  ]) {
+    const changed = { ...original, id: 'changed', ...patch }
+    const take = view(changed)
+    assert.equal(take.matches.length, 0)
+    assert.equal(take.otherModel, true)
+    assert.equal(take.repeat.id, 'changed')
+    const both = view(changed, original)
+    assert.equal(both.matches.length, 1)
+    assert.equal(both.otherModel, false)
+    assert.equal(both.repeat.id, 'original')
+  }
+  assert.equal(view({ ...original, input: { ...original.input, seed: 0 } }).repeat, undefined)
+})
 test('only usable successes match, and independent renders of the same file retain both labels', () => {
   const { run, inspect, boat, gen } = setup()
   const runs = [

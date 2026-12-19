@@ -66,6 +66,51 @@ test('each shot comparison covers effective prompt, renamed shot, references, pa
   assert.equal(byLabel['步数'].after, '30')
   assert.equal(byLabel['种子'].after, '9')
 })
+test('候选版本的收藏、备注与独立文件裁切可见，关联同一文件的裁切只显示一次', () => {
+  const a = example()
+  a.result.data.finalized = true
+  const b = structuredClone(a)
+  const runs = ['second', 'first'].map((id) => ({
+    id,
+    status: 'completed',
+    nodeId: a.shot.id,
+    assetId: 'alt',
+  }))
+  const assets = [...samples, { ...samples.find((s) => s.id === 'motion'), id: 'alt' }]
+  b.result.data.takeNotes = { first: { favorite: true }, second: { note: '要重拍' } }
+  b.shot.data.cuts = [{ assetId: 'alt', start: 1, end: 3 }]
+  const report = snapshotDiff(a, b, assets, runs)
+  assert.equal(report.unchanged, 1)
+  const { fields } = report.rows[0]
+  assert.deepEqual(
+    fields.filter((f) => f.label === '选版备注').map((f) => [f.version, f.after]),
+    [
+      ['V1', '已收藏'],
+      ['V2', '要重拍'],
+    ],
+  )
+  assert.deepEqual(
+    fields.filter((f) => f.label === '裁切'),
+    [{ label: '裁切', before: '原长', after: '1.000 – 3.000 秒', version: 'V1 / V2' }],
+  )
+  assert.ok(!fields.some((f) => f.label === '选版'))
+})
+
+test('默认对白、显式清空和手动写入相同字幕在快照里有区别', () => {
+  const a = example()
+  a.shot.data.shot = { line: '再见' }
+  const b = structuredClone(a)
+  b.shot.data.caption = ''
+  assert.deepEqual(compare(a, b).rows[0].fields, [
+    { label: '字幕', before: '再见', after: '' },
+    { label: '字幕来源', before: '默认对白', after: '留空跳过' },
+  ])
+  b.shot.data.caption = '再见'
+  assert.deepEqual(compare(a, b).rows[0].fields, [
+    { label: '字幕来源', before: '默认对白', after: '手动字幕' },
+  ])
+})
+
 test('different takes of the same video still have independent identities', () => {
   const a = example(),
     b = structuredClone(a)

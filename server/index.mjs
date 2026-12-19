@@ -1,5 +1,5 @@
 import express from 'express'
-import { createCatalog } from './catalog.mjs'
+import { createCatalog, createPresets } from './catalog.mjs'
 import { createQueue } from './queue.mjs'
 import { storageReport, extractFrame } from './media.mjs'
 import { registerTimeline } from './timeline.mjs'
@@ -8,10 +8,12 @@ import { resolve } from 'node:path'
 import { createStore, fail } from './store.mjs'
 import { createClient, createH3 } from './h3.mjs'
 import { createSettings } from './settings.mjs'
+import { createImages } from './images.mjs'
 const port = Number(process.env.PORT || 4318)
 const root = resolve(process.env.H3_DATA || 'data')
 const store = createStore(root)
-const settings = createSettings(root)
+const settings = createSettings(root, process.env, () => store.jobs.rows)
+const images = createImages(root, store)
 let h3 = createH3(store, settings.config())
 let queue = createQueue(store, h3)
 const app = express()
@@ -35,8 +37,12 @@ app.use('/api', express.json({ limit: '8mb' }), (req, res, next) => {
   res.set('Cache-Control', 'no-store')
   next()
 })
-app.get('/api/health', async (req, res) => res.json(await h3.health()))
-app.get('/api/settings', (req, res) => res.json(settings.get()))
+app.get('/api/health', async (req, res) => {
+  // Capture the connection before awaiting an in-flight probe on this client.
+  const connection = settings.connection()
+  res.json({ ...(await h3.health()), connection })
+})
+app.get('/api/settings', (req, res) => res.json({ ...settings.get(), connection: settings.connection() }))
 app.post('/api/settings/test', async (req, res) => {
   const client = createClient(settings.config(req.body))
   res.json(await client.health())
@@ -54,13 +60,22 @@ function changeSettings(update) {
 app.post('/api/settings', changeSettings(settings.save))
 app.post('/api/settings/reset', changeSettings(settings.reset))
 app.get('/api/settings/profiles', (req, res) => res.json(settings.profiles()))
+app.post('/api/settings/adapters', changeSettings(settings.changeAdapter))
 app.post('/api/settings/profiles/save', changeSettings(settings.saveProfile))
 app.post('/api/settings/profiles/activate', changeSettings(settings.activate))
 app.post('/api/settings/profiles/remove', changeSettings(settings.remove))
+app.get('/api/settings/image', (_, res) => res.json(images.settings()))
+app.post('/api/settings/image', (req, res) => res.json(images.save(req.body)))
+app.post('/api/images', async (req, res) => res.json(await images.submit(req.body)))
+app.get('/api/images/:id', (req, res) => res.json(images.status(req.params.id)))
 const catalog = createCatalog(root, store.allAssets)
 app.get('/api/catalog', (_req, res) => res.json(catalog.list()))
 app.post('/api/catalog', (req, res) => res.json(catalog.save(req.body)))
 app.post('/api/catalog/remove', (req, res) => res.json(catalog.remove(req.body)))
+const presets = createPresets(root)
+app.get('/api/presets', (_req, res) => res.json(presets.list()))
+app.post('/api/presets', (req, res) => res.json(presets.save(req.body)))
+app.post('/api/presets/remove', (req, res) => res.json(presets.remove(req.body)))
 const templates = library(root, store.allAssets)
 app.get('/api/storage', (req, res) => res.json(storageReport(store, templates, catalog.list())))
 app.post('/api/frame', async (req, res) => {
@@ -77,6 +92,14 @@ app.get('/api/snapshots/compare', (req, res) =>
   res.json(store.snapshots.compare(req.query, store.allAssets())),
 )
 app.post('/api/snapshots', (req, res) => res.json(store.snapshots.capture(req.body)))
+app.post('/api/snapshots/preview', (req, res) => res.json(store.snapshots.preview(req.body)))
+app.post('/api/snapshots/shot-plan', (req, res) =>
+  res.json(store.snapshots.shotPlan(req.body, store.allAssets())),
+)
+app.post('/api/snapshots/restore-shot', (req, res) => {
+  if (queue.busy()) fail('请先等生成任务结束，再恢复镜头', 409)
+  res.json(store.snapshots.shotPlan(req.body, store.allAssets(), true))
+})
 app.post('/api/snapshots/restore', (req, res) => {
   if (queue.busy()) fail('请先等生成任务结束，再恢复快照', 409)
   res.json(store.snapshots.restore(req.body))
@@ -94,6 +117,9 @@ app.get('/api/state', (req, res) => {
   if (!graph) fail('找不到画布', 404)
   res.json({
     projects,
+    videoAdapters: settings.adapters(),
+    imageSettings: images.settings(),
+    connection: settings.connection(),
     catalog: catalog.list(),
     graph: store.publicGraph(graph),
     assets: store.allAssets(),
@@ -110,13 +136,16 @@ app.get('/api/jobs', (req, res) =>
     queue: queue.current(),
   }),
 )
-app.post('/api/projects', (req, res) => res.json(store.saveProject(req.body.graph, req.body.revision)))
+app.post('/api/projects', (req, res) => res.json(store.saveEdit(req.body.graph, req.body.revision)))
 app.post('/api/import-project', (req, res) => res.json(store.importProject(req.body)))
+app.post('/api/assets/verify', async (req, res) => res.json(await store.verifyAssets(req.body?.ids)))
 app.get('/api/queue', (req, res) => res.json(queue.current()))
 app.post('/api/queue', (req, res) => res.json(queue.start(req.body)))
 app.post('/api/queue/control', (req, res) => res.json(queue.control(req.body)))
 app.post('/api/jobs', (req, res) => res.json(queue.manual(req.body)))
-app.post('/api/resume', (req, res) => res.json(queue.resumeJob(req.body.id, req.body.videoId)))
+app.post('/api/resume', (req, res) =>
+  res.json(queue.resumeJob(req.body.id, req.body.videoId, req.body.connection)),
+)
 app.post(
   ['/api/assets', '/api/import-result'],
   (req, res, next) => {
@@ -135,7 +164,7 @@ app.post(
       fail('无效文件')
     const result = req.path === '/api/import-result'
     if (result && !name.toLowerCase().endsWith('.mp4')) fail('工程包的成片应为 MP4')
-    res.json(await store.addAsset(req.body, name, result))
+    res.json(await store.addAsset(req.body, name, result, req.query.expected))
   },
 )
 registerTimeline(app, store)
@@ -154,6 +183,8 @@ if (process.argv.includes('--dev')) {
     '**/.npmrc',
     '**/*.{crt,pem,key,p12}',
     '**/.h3-settings.json*',
+    '**/.image-settings.json*',
+    '**/image-jobs/**',
     '**/data/**',
     '**/docs/LOCAL.md',
     '**/output/**',

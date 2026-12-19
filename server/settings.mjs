@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fail } from './store.mjs'
+import { videoAdapter } from './adapters.mjs'
+import { needsReview } from '../shared/generation.mjs'
+import { configureAdapters } from '../shared/protocols.mjs'
+import { parseAdapter } from '../shared/videoLimits.mjs'
 
 export const defaultBase = 'http://127.0.0.1:18802'
 
@@ -19,14 +23,15 @@ export function normalizeBase(value) {
   return url.href.replace(/\/+$/, '')
 }
 
-function parse({ base, model = '', pollSeconds = 5, key = '' }) {
+function parse({ base, model = '', pollSeconds = 5, key = '', protocol = 'h3' }) {
+  videoAdapter(protocol)
   if (typeof model !== 'string' || model.length > 256 || /[\x00-\x1f\x7f]/.test(model))
     fail('模型名最多 256 个字符，不能包含控制字符')
   if (!Number.isInteger(pollSeconds) || pollSeconds < 1 || pollSeconds > 60)
     fail('轮询间隔应为 1 到 60 的整数秒')
   if (typeof key !== 'string' || key.length > 4096 || /[^\x21-\x7e]/.test(key))
     fail('请仅填写密钥本身，不含 Bearer 前缀、空格或换行')
-  return { base: normalizeBase(base), model: model.trim(), pollSeconds, key }
+  return { base: normalizeBase(base), model: model.trim(), pollSeconds, key, protocol }
 }
 
 const DEFAULT = 'default'
@@ -44,7 +49,7 @@ function storedConfig(input) {
   return config
 }
 
-export function createSettings(root, env = process.env) {
+export function createSettings(root, env = process.env, jobs = () => []) {
   const file = join(root, '.h3-settings.json')
   const defaults = () =>
     storedConfig({
@@ -53,7 +58,8 @@ export function createSettings(root, env = process.env) {
       pollSeconds: Number(env.H3_POLL_SECONDS || 5),
     })
   function load() {
-    const initial = { activeId: DEFAULT, entries: [] }
+    configureAdapters()
+    const initial = { activeId: DEFAULT, entries: [], adapters: [] }
     if (!existsSync(file)) return initial
     let saved
     try {
@@ -63,6 +69,9 @@ export function createSettings(root, env = process.env) {
     }
     if (saved?.version !== 2) return { ...initial, manual: storedConfig(saved) }
     const { activeId, manual } = saved
+    if (saved.adapters !== undefined && !Array.isArray(saved.adapters)) fail('本地连接列表无效')
+    const adapters = (saved.adapters ?? []).map(parseAdapter)
+    configureAdapters(adapters)
     if (!Array.isArray(saved.entries)) fail('本地连接列表无效')
     const seen = new Set([DEFAULT, NEW])
     const entries = saved.entries.map((item) => {
@@ -73,7 +82,7 @@ export function createSettings(root, env = process.env) {
     })
     if (activeId !== DEFAULT && !entries.some((entry) => entry.id === activeId))
       fail('已启用的模型连接不存在')
-    return { activeId, entries, manual: manual ? storedConfig(manual) : undefined }
+    return { activeId, entries, adapters, manual: manual ? storedConfig(manual) : undefined }
   }
   let state = load()
   let revision = randomUUID()
@@ -85,22 +94,24 @@ export function createSettings(root, env = process.env) {
   }
   function draft(input, source) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) fail('请输入模型配置')
-    const next = parse(input)
+    const next = parse({ protocol: source?.protocol, ...input })
     if ((input.clearKey !== undefined && typeof input.clearKey !== 'boolean') || (input.clearKey && next.key))
       fail('请选择保留、替换或清除密钥')
     // Never search across profiles for a key. This also isolates accounts at
     // the same gateway, and guards against forwarding credentials to a new path.
-    if (!next.key && !input.clearKey && next.base === source?.base) next.key = source.key
+    if (!next.key && !input.clearKey && next.base === source?.base && next.protocol === source.protocol)
+      next.key = source.key
     return next
   }
-  function resolve({ base, model, pollSeconds, key }) {
+  function resolve({ base, model, pollSeconds, key, protocol }) {
     const inherited =
-      key === undefined && env.H3_API_KEY
+      protocol === 'h3' && key === undefined && env.H3_API_KEY
         ? parse({ base: env.H3_BASE || defaultBase, key: env.H3_API_KEY })
         : null
     return {
       base,
       model,
+      protocol,
       interval: pollSeconds * 1000,
       key: key ?? (inherited?.base === base ? inherited.key : ''),
     }
@@ -109,8 +120,19 @@ export function createSettings(root, env = process.env) {
     if (input?.revision !== undefined && input.revision !== revision)
       fail('连接列表已更新，请重新打开模型连接后再操作', 409)
   }
+  function connection() {
+    const id = state.activeId
+    return {
+      id,
+      revision,
+      base: getEntry(id).base,
+      protocol: getEntry(id).protocol,
+      model: getEntry(id).model,
+      name: id === DEFAULT ? (state.manual ? '本机配置' : '启动默认') : getEntry(id).name,
+    }
+  }
   function config(input) {
-    if (input === undefined) return resolve(getEntry(state.activeId))
+    if (input === undefined) return { ...resolve(getEntry(state.activeId)), connection: connection() }
     checkRevision(input)
     const id = input?.profileId ?? state.activeId
     const source = id === NEW ? undefined : getEntry(id)
@@ -122,18 +144,46 @@ export function createSettings(root, env = process.env) {
   }
   function summary(entry) {
     const { base, model, pollSeconds } = entry
-    return { base, model, pollSeconds, hasKey: Boolean(resolve(entry).key) }
+    return {
+      base,
+      model,
+      pollSeconds,
+      ...(entry.protocol === 'h3' ? {} : { protocol: entry.protocol }),
+      hasKey: Boolean(resolve(entry).key),
+    }
   }
   function get() {
     return summary(getEntry(state.activeId))
+  }
+  // A retry must go to the original server and account. A newly created
+  // connection at the same address intentionally receives a different ID.
+  function recoveries(id) {
+    return jobs().filter((job) => job.profileId === id && needsReview(job))
   }
   function profiles() {
     return {
       revision,
       activeId: state.activeId,
+      adapters: state.adapters,
       items: [
         { id: DEFAULT, name: state.manual ? '本机配置' : '启动默认', ...summary(getEntry(DEFAULT)) },
-        ...state.entries.map((entry) => ({ id: entry.id, name: entry.name, ...summary(entry) })),
+        ...state.entries.map((entry) => {
+          const held = recoveries(entry.id)
+          return {
+            id: entry.id,
+            name: entry.name,
+            ...summary(entry),
+            ...(held.length
+              ? {
+                  recoveries: held.map((job) => ({
+                    id: job.videoId || job.id,
+                    status: job.status,
+                    projectId: job.projectId,
+                  })),
+                }
+              : {}),
+          }
+        }),
       ],
     }
   }
@@ -142,7 +192,7 @@ export function createSettings(root, env = process.env) {
     // flat format until a named connection is actually saved.
     resolve(getEntry(DEFAULT, next))
     resolve(getEntry(next.activeId, next))
-    const contents = next.entries.length ? { version: 2, ...next } : next.manual
+    const contents = next.entries.length || next.adapters.length ? { version: 2, ...next } : next.manual
     if (contents) {
       const temp = file + '.' + randomUUID()
       try {
@@ -156,6 +206,7 @@ export function createSettings(root, env = process.env) {
     revision = randomUUID()
   }
   function save(input) {
+    checkRevision(input)
     // Older clients edit the active connection. Never copy its credential
     // into the default connection when the selected entry happens to be named.
     const selected = getEntry(state.activeId)
@@ -204,6 +255,9 @@ export function createSettings(root, env = process.env) {
     const id = input?.id
     if (id === DEFAULT) fail('启动配置不能移除，请使用恢复默认')
     getEntry(id)
+    const pending = recoveries(id).length
+    if (pending)
+      fail('此连接仍有 ' + pending + ' 个任务待核对或下载。请先在生成记录中恢复，或保留连接并清除密钥。', 409)
     persist({
       ...state,
       activeId: id === state.activeId ? DEFAULT : state.activeId,
@@ -211,5 +265,42 @@ export function createSettings(root, env = process.env) {
     })
     return profiles()
   }
-  return { get, config, save, reset, profiles, saveProfile, activate, remove }
+  function changeAdapter(input) {
+    if (input?.revision !== revision) fail('连接列表已更新，请重新打开后再操作', 409)
+    let next
+    if (input.action === 'add') {
+      const manifest = parseAdapter(input.manifest)
+      if (state.adapters.length >= 32) fail('最多安装 32 个本地视频适配器')
+      if (
+        state.adapters.some(
+          (p) => p.id === manifest.id || p.name.toLowerCase() === manifest.name.toLowerCase(),
+        )
+      )
+        fail('适配器名称或 ID 已被使用', 409)
+      next = [...state.adapters, manifest]
+    } else if (input.action === 'remove') {
+      if (!state.adapters.some((p) => p.id === input.id)) fail('没有找到适配器', 404)
+      if ([state.manual, ...state.entries].some((p) => p?.protocol === input.id))
+        fail('已有连接使用该适配器，请先切换这些连接的协议', 409)
+      if (jobs().some((job) => job.protocol === input.id && needsReview(job)))
+        fail('请先处理依赖该适配器的生成任务', 409)
+      next = state.adapters.filter((p) => p.id !== input.id)
+    } else fail('无效的适配器操作')
+    persist({ ...state, adapters: next })
+    configureAdapters(next)
+    return profiles()
+  }
+  return {
+    get,
+    config,
+    connection,
+    save,
+    reset,
+    profiles,
+    saveProfile,
+    activate,
+    remove,
+    changeAdapter,
+    adapters: () => state.adapters,
+  }
 }

@@ -14,6 +14,8 @@ import {
   CopyPlus,
   CornerDownLeft,
   Group,
+  Maximize2,
+  Tag,
   LockKeyhole,
   LockKeyholeOpen,
   History,
@@ -155,7 +157,7 @@ export function Navigator({
           aria-activedescendant={index >= 0 ? listId + '-' + index : undefined}
           autoComplete="off"
           spellCheck={false}
-          placeholder={t('节点名称、分镜号、剧本或提示词', 'Name, shot number, script or prompt')}
+          placeholder={t('名称、镜号、剧本、字幕或提示词', 'Name, shot, script, caption or prompt')}
           value={query}
           onChange={(e) => search(e.target.value)}
         />
@@ -253,7 +255,12 @@ export function Navigator({
                   </small>
                   {preview && (
                     <small className="nav-hit">
-                      {source} · <Highlight text={preview} terms={terms} />
+                      {source === '字幕'
+                        ? t('字幕', 'Caption')
+                        : source === '图像提示词'
+                          ? t('图像提示词', 'Image prompt')
+                          : source}{' '}
+                      · <Highlight text={preview} terms={terms} />
                     </small>
                   )}
                 </span>
@@ -317,6 +324,8 @@ export function SelectionBar({
   duplicate,
   remove,
   group,
+  label,
+  enter,
   save,
 }: {
   graph: Graph
@@ -324,6 +333,8 @@ export function SelectionBar({
   duplicate: () => void
   remove: () => void
   group: () => void
+  label: () => void
+  enter?: () => void
   save: () => void
 }) {
   const { locked, toggleLock } = useContext(BoardContext)
@@ -377,9 +388,19 @@ export function SelectionBar({
       >
         {release ? <LockKeyhole /> : <LockKeyholeOpen />}
       </Button>
-      <Button title={t('成组', 'Group')} onClick={() => group()}>
-        <Group />
+      <Button title={t('颜色标签', 'Color label')} onClick={label}>
+        <Tag />
       </Button>
+      {enter && (
+        <Button title={t('子画布', 'Subcanvas')} onClick={enter}>
+          <Maximize2 />
+        </Button>
+      )}
+      {enter && (
+        <Button title={t('成组', 'Group')} onClick={() => group()}>
+          <Group />
+        </Button>
+      )}
       <Button title={t('保存为模板', 'Save as template')} onClick={() => save()}>
         <BookmarkPlus />
       </Button>

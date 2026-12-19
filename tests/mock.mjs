@@ -4,7 +4,7 @@ import { once } from 'node:events'
 
 export async function mockH3() {
   const requests = []
-  const state = { polls: 0, posts: 0, mode: 'normal' }
+  const state = { polls: 0, posts: 0, downloads: 0, mode: 'normal' }
   const server = createServer(async (req, res) => {
     const json = (data, status = 200) => {
       res.writeHead(status, { 'content-type': 'application/json' })
@@ -27,11 +27,16 @@ export async function mockH3() {
       return json({ id: 'mock_' + state.posts, status: 'queued', progress: 0 })
     }
     if (req.url.endsWith('/content')) {
+      state.downloads++
+      if (state.mode === 'missingContent') return json({ detail: 'No video available yet' }, 404)
       res.writeHead(200, { 'content-type': 'video/mp4' })
       return res.end(readFileSync('public/samples/motion.mp4'))
     }
     if (/^\/v1\/videos\/mock_\d+$/.test(req.url)) {
       state.polls++
+      if ((state.mode === 'delayedVisibility' && state.polls < 3) || state.mode === 'missingJob')
+        return json({ detail: 'not found yet' }, 404)
+      if (state.mode === 'failed404') return json({ status: 'failed', detail: 'remote failure' }, 404)
       if (state.mode === 'failure')
         return json({ status: 'failed', error: { message: 'sample failure' } }, 500)
       if (state.mode === 'unavailable') return json({ detail: 'temporary' }, 503)

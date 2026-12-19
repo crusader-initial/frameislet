@@ -299,7 +299,10 @@ test('HTTP 队列状态跨项目可见，暂停时依然禁止单任务和更换
   }
   assert.equal(await api('queue'), null)
   const g = await api('projects', { graph: project(), revision: 0 })
-  const { id } = await api('queue', request(g, ['a', 'b'], fake.base))
+  const { id } = await api('queue', {
+    ...request(g, ['a', 'b'], fake.base),
+    connection: (await api('state')).connection,
+  })
   const pause = await api('queue/control', { id, action: 'pause' })
   assert.equal(pause.status, 'paused')
   fake.state.mode = 'normal'
@@ -355,4 +358,88 @@ test('运行中将上游设为定稿，依赖变化时暂停，防止下游误�
   await until(() => queue.current().status === 'paused')
   assert.match(queue.current().error, /上游依赖已变化/)
   assert.equal(state.posts, 1)
+})
+
+test('查询暂停或提交结果未知时，单镜、队列和多种子试片均不得静默重新发送', async (t) => {
+  const { queue, store, graph, payload, state, base } = await fixture(t)
+  for (const status of ['paused', 'uncertain']) {
+    const old = { id: 'previous', nodeId: 'a', projectId: graph.id, created: 2, endpoint: base, status }
+    store.jobs.save(old)
+    const preflight = planQueue(graph, ['a', 'd'], samples, [old])
+    assert.match(preflight[0].error, /核对/)
+    assert.ok(!preflight[1].error)
+    assert.throws(() => queue.start(payload('a', 'd')), /核对/)
+    assert.throws(() => queue.start({ ...payload('a'), variants: { seeds: [80, 81], parallel: 1 } }), /核对/)
+    assert.throws(() => queue.manual({ id: 'single', nodeId: 'a', projectId: graph.id, revision: 1 }), /核对/)
+    assert.throws(
+      () => queue.manual({ id: 'single', nodeId: 'a', projectId: graph.id, revision: 1, reviewed: 'stale' }),
+      /核对/,
+    )
+  }
+  assert.equal(store.snapshots.rows.length, 0)
+  assert.equal(state.posts, 0)
+  queue.manual({ id: 'confirmed', nodeId: 'a', projectId: graph.id, revision: 1, reviewed: 'previous' })
+  await until(() => store.jobs.rows.find((r) => r.id === 'confirmed')?.status === 'completed')
+  assert.equal(state.posts, 1)
+})
+
+test('已接收任务在短暂 404 后自行恢复，只查询原 ID', async (t) => {
+  const { queue, state, payload } = await fixture(t, 'delayedVisibility')
+  queue.start(payload('a'))
+  await until(() => queue.current().status === 'completed')
+  assert.equal(state.posts, 1)
+  assert.equal(state.polls, 3)
+  assert.equal(state.downloads, 1)
+})
+
+test('持续查询 404 保留原任务，重启仍可恢复且不允许重发', async (t) => {
+  const { queue, state, payload, restart, store } = await fixture(t, 'missingJob')
+  const { id } = queue.start(payload('a'))
+  await until(() => queue.current().status === 'paused')
+  const { jobId, jobStatus, retryable } = queue.current().items[0]
+  assert.equal(jobStatus, 'paused')
+  assert.equal(retryable, false)
+  assert.equal(state.posts, 1)
+  assert.equal(state.polls, 5)
+  assert.equal(store.jobs.rows.find((j) => j.id === jobId).videoId, 'mock_1')
+  const restored = restart().queue
+  assert.throws(() => restored.control({ id, action: 'retry', nodeId: 'a', jobId }), { status: 409 })
+  state.mode = 'normal'
+  restored.resumeJob(jobId)
+  await until(() => restored.current().status === 'completed')
+  assert.equal(state.posts, 1)
+  assert.equal(state.downloads, 1)
+})
+
+test('服务明确返回任务失败时不反复查询', async (t) => {
+  const { queue, state, payload } = await fixture(t, 'failed404')
+  queue.start(payload('a'))
+  await until(() => queue.current().status === 'paused')
+  assert.equal(queue.current().items[0].jobStatus, 'failed')
+  assert.equal(queue.current().items[0].retryable, true)
+  assert.equal(state.polls, 1)
+  assert.equal(state.posts, 1)
+})
+test('已生成视频下载 404 仅重新下载，重启后保留任务 ID 和暂停的下游队列', async (t) => {
+  const { queue, state, store, payload, restart } = await fixture(t, 'missingContent')
+  const { id } = queue.start(payload('a', 'b'))
+  await until(() => queue.current().status === 'paused')
+  const { jobId, jobStatus, retryable } = queue.current().items[0]
+  assert.equal(jobStatus, 'download_failed')
+  assert.equal(retryable, false)
+  assert.equal(store.jobs.rows.find((j) => j.id === jobId).videoId, 'mock_1')
+  assert.equal(state.downloads, 1)
+  const restored = restart().queue
+  assert.throws(() => restored.control({ id, action: 'retry', nodeId: 'a', jobId }), { status: 409 })
+  const polls = state.polls
+  state.mode = 'normal'
+  restored.resumeJob(jobId)
+  await until(() => restored.current().items[0].status === 'completed')
+  assert.equal(restored.current().status, 'paused')
+  assert.equal(state.posts, 1)
+  assert.equal(state.polls, polls)
+  assert.equal(state.downloads, 2)
+  restored.control({ id, action: 'resume' })
+  await until(() => restored.current().status === 'completed')
+  assert.equal(state.posts, 2)
 })

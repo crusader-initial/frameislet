@@ -1,3 +1,44 @@
+.shot-restore-select {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 10px;
+  margin: 16px 0;
+}
+.shot-restore .row {
+  justify-content: flex-end;
+}
+.shot-restore .snap-diff-head strong {
+  min-width: 0;
+  max-width: 100%;
+}
+@media (max-width: 580px) {
+  .shot-restore-select {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .snapshot-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .snapshot-row > div {
+    flex-basis: calc(100% - 50px);
+  }
+  .snapshot-row > button.minor {
+    flex: 1;
+    padding: 0 6px;
+  }
+}
+.restore-images ul {
+  margin: 6px 0 14px;
+  padding: 0 0 0 20px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+  max-height: min(180px, 25dvh);
+  overflow: auto;
+}
+.restore-images strong {
+  color: #ffc28c;
+  font-weight: 500;
+}
 .dialog.studio-snapshots:has(.snap-diff) {
   width: min(880px, 95vw);
 }

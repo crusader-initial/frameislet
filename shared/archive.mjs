@@ -1,5 +1,16 @@
-import { EMPTY, ORIGINAL, pinned, uid, validId, validateGraph, check } from './graph.mjs'
+import {
+  EMPTY,
+  ORIGINAL,
+  pinned,
+  uid,
+  validId,
+  validateGraph,
+  check,
+  detachedPaint,
+  checkPaintMedia,
+} from './graph.mjs'
 import { timelineOrder } from './timeline.mjs'
+import { changeToken, recordOriginals } from './takes.mjs'
 
 // The package contains completed takes in newest-first order. Remote job IDs,
 // endpoints, errors and resumable state never cross the package boundary.
@@ -23,18 +34,23 @@ function mapTakes(data, ids) {
     return version.id
   }
   if (data.runId) data.runId = resolve(data.runId)
+  if (data.timeNotes)
+    data.timeNotes = Object.fromEntries(
+      Object.entries(data.timeNotes).map(([key, entries]) => [resolve(key), entries]),
+    )
   if (data.takeNotes)
     data.takeNotes = Object.fromEntries(
       Object.entries(data.takeNotes).map(([key, info]) => [resolve(key), info]),
     )
 }
 
-export function portableProject(source, assets, runs, order = []) {
+export function portableProject(source, assets, runs, order = source.shotOrder || []) {
   const { id, name, nodes, edges } = source
   const graph = structuredClone({ id, name, nodes, edges })
   validateGraph(graph)
   const media = new Map()
   const byId = new Map(assets.map((a) => [a.id, a]))
+  const kinds = new Map(assets.map((a) => [a.id, a.kind]))
   const include = (id) => {
     const a = byId.get(id)
     if (!a) throw Error('找不到版本或参考素材，无法完整导出')
@@ -62,6 +78,11 @@ export function portableProject(source, assets, runs, order = []) {
       }
     })
   for (const { data } of graph.nodes) {
+    if (data.paint) {
+      checkPaintMedia(data.paint, kinds)
+      data.paint = detachedPaint(data.paint)
+      for (const v of data.paint.versions) include(v.assetId)
+    }
     if (data.assetId) include(data.assetId)
     if (data.extracted) include(data.extracted.assetId)
     if (data.kind !== 'result') continue
@@ -88,17 +109,39 @@ export function remapPackage(doc, ids) {
     return ids.get(id)
   }
   const takes = doc.version === 2 ? new Map(doc.versions.map((v) => [v.id, v])) : undefined
+  const remapped = new Map()
+  for (const [from, to] of ids) if (from !== to) remapped.set(changeToken(from), changeToken(to))
   for (const { data } of doc.graph.nodes) {
     if (data.assetId) data.assetId = resolve(data.assetId)
+    if (data.paint) {
+      data.paint = detachedPaint(data.paint)
+      for (const v of data.paint.versions) v.assetId = resolve(v.assetId)
+    }
     if (data.extracted) data.extracted.assetId = resolve(data.extracted.assetId)
+    // An older version used to time captions may no longer be in this package.
+    // Never require an extra file solely to restore its frame coordinates.
+    if (data.cues && ids.has(data.cues.assetId)) data.cues.assetId = resolve(data.cues.assetId)
+    if (data.cueVariants) {
+      data.cueVariants = data.cueVariants
+        .filter((v) => ids.has(v.assetId))
+        .map((v) => {
+          const assetId = resolve(v.assetId)
+          return { ...v, assetId, ...(v.cues ? { cues: { ...v.cues, assetId } } : {}) }
+        })
+    }
     if (doc.version === 1) {
       delete data.runId
       delete data.keepUntilNext
       delete data.finalized
       delete data.takeNotes
+      delete data.timeNotes
       delete data.cuts
+      delete data.originalReference
     } else {
       if (data.kind === 'result') mapTakes(data, takes)
+      // Historic file fingerprints do not add dependencies to the archive.
+      if (data.originalReference)
+        for (const f of data.originalReference.files) f.id = remapped.get(f.id) || f.id
       if (data.cuts)
         data.cuts = data.cuts
           .filter((c) => ids.has(c.assetId))
@@ -125,15 +168,17 @@ export function remapPackage(doc, ids) {
 
 // Re-key imported snapshots and bind them to a fresh project. Imported takes
 // are read-only history, never live jobs, even if the file contains extra fields.
-export function restoreProject({ graph: source, versions }, assets) {
+export function restoreProject({ graph: source, versions, timelineOrder: order }, assets) {
   validateGraph(source)
   if (!Array.isArray(versions)) throw Error('缺少版本清单')
   const graph = structuredClone(source)
+  graph.shotOrder = timelineOrder(graph, order ?? source.shotOrder)
   graph.id = uid()
   graph.name = graph.name.slice(0, 95) + ' · 导入'
   const owners = new Set(graph.nodes.filter((n) => n.data.kind === 'result').map((n) => n.data.owner))
   const ids = new Map()
   const videos = new Set(assets.filter((a) => a.kind === 'video').map((a) => a.id))
+  const kinds = new Map(assets.map((a) => [a.id, a.kind]))
   const restored = versions.map((v) => {
     if (
       !validId(v.id) ||
@@ -164,8 +209,12 @@ export function restoreProject({ graph: source, versions }, assets) {
     return run
   })
   for (const { data } of graph.nodes) {
+    if (data.paint) {
+      checkPaintMedia(data.paint, kinds)
+      data.paint = detachedPaint(data.paint)
+    }
     delete data.keepUntilNext
     if (data.kind === 'result') mapTakes(data, ids)
   }
-  return { graph, restored }
+  return { graph: recordOriginals(graph, assets, restored, 'import'), restored }
 }

@@ -9,12 +9,24 @@ const active = new Set([
   'retrying',
   'downloading',
 ])
-const checkFirst = new Set(['uncertain', 'paused', 'unconfirmed'])
+const checkFirst = new Set(['uncertain', 'paused', 'unconfirmed', 'download_failed'])
 /** @typedef {{status:string, progress?:number, videoId?:string, error?:string}} State */
 /** @param {State} [run] */
 export const isPending = (run) => !!run && active.has(run.status)
 /** @param {State} [run] */
 export const needsReview = (run) => !!run && checkFirst.has(run.status)
+
+// Runs are newest first. A sibling that finished successfully must not hide
+// an unresolved variant in the latest group.
+/** @param {import('../src/model').Run[]} runs @param {string} nodeId */
+export function unresolvedRun(runs, nodeId) {
+  const latest = runs.find((r) => r.nodeId === nodeId)
+  if (!latest) return
+  if (needsReview(latest)) return latest
+  if (latest.variant && latest.queueId) {
+    return runs.find((r) => r.nodeId === nodeId && r.queueId === latest.queueId && needsReview(r))
+  }
+}
 
 // Imported versions have no local update time. Opening an archive should
 // never present an old render as a newly finished task.
@@ -94,6 +106,12 @@ export function describeRun(run, offline = false) {
         return ['保存成片', '生成完成 · 正在保存', '正在下载视频并写入本机，保存后即可播放。']
       case 'retrying':
         return ['正在重连', '进度查询中断', '正在自动重连模型服务，只查询原任务，不会重新生成。']
+      case 'download_failed':
+        return [
+          '下载待恢复',
+          '生成完成 · 成片未保存',
+          '模型已完成生成。请重新下载成片，仅获取原任务的视频，不会再次占用推理资源。',
+        ]
       case 'paused':
         return ['查询暂停', '进度查询已暂停', '任务可能仍在运行。恢复查询可继续跟踪原任务，不会再次生成。']
       case 'uncertain':

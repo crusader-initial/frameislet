@@ -10,6 +10,7 @@ import { dirname, join, resolve } from 'node:path'
 import { createH3 } from '../server/h3.mjs'
 import { createSettings, defaultBase } from '../server/settings.mjs'
 import { createStore } from '../server/store.mjs'
+import { planQueue } from '../shared/queue.mjs'
 import { mockH3 } from './mock.mjs'
 
 function temporary() {
@@ -122,6 +123,8 @@ async function fixture(t, dev = false) {
     'data/job.json',
     'custom/job.json',
     '.h3-settings.json',
+    '.image-settings.json',
+    'image-jobs/record.json',
   ]
   const marker = randomUUID()
   cpSync('shared/cases.json', join(root, 'shared/cases.json'))
@@ -144,6 +147,14 @@ async function fixture(t, dev = false) {
     if (req.url.startsWith('/echo/')) {
       res.writeHead(401)
       return res.end(JSON.stringify({ detail: authorization }))
+    }
+    if (req.url === '/v1/images/generations') {
+      const chunks = []
+      for await (const chunk of req) chunks.push(chunk)
+      calls.at(-1).body = JSON.parse(Buffer.concat(chunks).toString())
+      return res.end(
+        JSON.stringify({ data: [{ b64_json: readFileSync('public/samples/boat.png', 'base64') }] }),
+      )
     }
     if (req.method === 'POST') {
       forms.push(
@@ -219,11 +230,29 @@ async function fixture(t, dev = false) {
 test('API 隔离测试与保存，保护跨源访问，禁止重定向，隐藏回显的凭据', async (t) => {
   const { api, base, key, calls, address } = await fixture(t)
   const initial = await api('settings')
-  assert.deepEqual(initial, { base, model: '', pollSeconds: 5, hasKey: true })
-  assert.deepEqual(await api('health'), { ok: true, endpoint: base, model: 'default' })
+  const { connection, ...settings } = initial
+  assert.equal(connection.id, 'default')
+  assert.ok(connection.revision)
+  assert.deepEqual(settings, { base, model: '', pollSeconds: 5, hasKey: true })
+  assert.deepEqual(await api('health'), {
+    ok: true,
+    endpoint: base,
+    model: 'default',
+    models: ['demo/default'],
+    connection,
+  })
   assert.equal(calls.at(-1).authorization, 'Bearer ' + key)
   const next = { base: base + '/new/', model: 'custom', pollSeconds: 2 }
-  assert.deepEqual(await api('settings/test', next), { ok: true, endpoint: base + '/new', model: 'custom' })
+  assert.deepEqual(await api('settings/test', next), {
+    ok: true,
+    endpoint: base + '/new',
+    model: 'custom',
+    models: ['demo/default'],
+    modelListed: false,
+  })
+  assert.equal((await api('settings/test', { ...next, model: 'demo/default' })).modelListed, true)
+  assert.equal((await api('settings/test', { ...next, model: 'default' })).modelListed, false)
+  assert.equal(calls.filter((c) => c.url.includes('/videos')).length, 0)
   assert.equal(calls.at(-1).url, '/new/v1/models')
   assert.equal(calls.at(-1).authorization, undefined)
   assert.deepEqual(await api('settings'), initial)
@@ -236,7 +265,7 @@ test('API 隔离测试与保存，保护跨源访问，禁止重定向，隐藏�
   assert.equal((await api('settings', { ...next, key })).hasKey, true)
   assert.equal((await api('health')).model, 'custom')
   assert.equal(calls.at(-1).authorization, 'Bearer ' + key)
-  assert.deepEqual(await api('settings/reset', {}), initial)
+  assert.deepEqual(await api('settings/reset', {}), settings)
   const url = address + '/api/settings'
   assert.equal((await fetch(url, { headers: { origin: base } })).status, 403)
   assert.equal((await fetch(url, { method: 'POST' })).status, 403)
@@ -256,6 +285,7 @@ for (const model of ['', 'custom'])
     for (const asset of assets) assert.equal(asset.size, statSync(join('public/samples', asset.name)).size)
     await api('settings', { base, model })
     const job = await api('jobs', {
+      connection: (await api('settings')).connection,
       id: 'run',
       projectId: graph.id,
       revision: graph.revision,
@@ -412,10 +442,11 @@ test('HTTP 命名连接测试不切换，切换与移除更新实际客户端，
   await checked('settings/profiles/activate', { id }, 404)
 })
 test('任务提交后禁止增删切换命名连接，仍允许只读检查', async (t) => {
-  const { api, base } = await fixture(t)
+  const { api, base, forms } = await fixture(t)
   const saved = await api('settings/profiles/save', { name: '当前配置', base })
   const { graph } = await api('state')
   await api('jobs', {
+    connection: (await api('state')).connection,
     id: 'test_busy',
     projectId: graph.id,
     revision: graph.revision,
@@ -425,4 +456,113 @@ test('任务提交后禁止增删切换命名连接，仍允许只读检查', as
   await api('settings/profiles/activate', { id: 'default' }, 409)
   await api('settings/profiles/remove', { id: saved.activeId }, 409)
   assert.deepEqual(await api('settings/profiles'), saved)
+  // Wait for the local test server to finish reading the multipart upload before closing it.
+  for (let i = 0; i < 200 && !forms.length; i++) await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(forms.length, 1)
+})
+
+test('连接发生变化后，拒绝其他窗口按旧连接提交的单镜、队列、试片和恢复请求', async (t) => {
+  const { api, base, forms } = await fixture(t)
+  const { graph, assets, connection } = await api('state')
+  const nodeId = graph.nodes.find((n) => n.data.kind === 'generate').id
+  const common = { id: 'old', projectId: graph.id, revision: graph.revision }
+  const single = { ...common, nodeId }
+  const plan = planQueue(graph, [nodeId], assets, [])
+  const queue = { ...common, items: plan, endpoint: base, model: '' }
+  const noSubmit = async (stamp) => {
+    await api('jobs', { ...single, connection: stamp }, 409)
+    await api('queue', { ...queue, connection: stamp }, 409)
+    await api('queue', { ...queue, connection: stamp, variants: { seeds: [1, 2], parallel: 1 } }, 409)
+    await api('resume', { ...single, connection: stamp }, 409)
+    assert.equal((await api('state')).runs.length, 0)
+    assert.equal((await api('state')).queue, null)
+    assert.equal(forms.length, 0)
+  }
+  await noSubmit(undefined)
+  await api('settings/profiles/save', { name: '另一账号', base, key: randomUUID() })
+  const current = (await api('health')).connection
+  assert.notEqual(current.id, connection.id)
+  assert.notEqual(current.revision, connection.revision)
+  await noSubmit(connection)
+  await noSubmit({ ...current, id: connection.id })
+  await api('settings', { base, key: randomUUID() })
+  await noSubmit(current)
+  const next = (await api('settings')).connection
+  assert.equal(next.id, current.id)
+  assert.notEqual(next.revision, current.revision)
+  await api('settings', { base: base + '/other' })
+  await noSubmit(next)
+  const active = (await api('settings')).connection
+  const job = await api('jobs', { ...single, connection: active })
+  assert.equal(job.endpoint, base + '/other')
+  assert.equal(job.profileId, active.id)
+})
+
+test('待处理任务保护原命名连接，允许切换、清密钥和恢复后移除', (t) => {
+  const root = temporary()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const jobs = []
+  const settings = createSettings(root, {}, () => jobs)
+  const { activeId: id } = settings.saveProfile({ base: defaultBase, name: 'studio', key: randomUUID() })
+  for (const status of ['uncertain', 'download_failed', 'paused']) {
+    jobs.push({ id: 'job-' + status, videoId: 'v-' + status, status, projectId: 'board', profileId: id })
+  }
+  const profiles = settings.activate({ id: 'default' })
+  assert.equal(profiles.items.find((p) => p.id === id).recoveries.length, 3)
+  assert.equal(profiles.items[0].recoveries, undefined)
+  assert.throws(() => settings.remove({ id }), { status: 409 })
+  assert.equal(settings.profiles().revision, profiles.revision)
+  settings.saveProfile({ id, name: 'studio', base: defaultBase, clearKey: true })
+  assert.equal(settings.get().hasKey, false)
+  assert.throws(() => settings.remove({ id }), { status: 409 })
+  for (const job of jobs) job.status = 'completed'
+  assert.equal(settings.remove({ id }).items.length, 1)
+})
+
+test('视频运行中可单独保存和使用图像连接，重放请求返回原本机素材', async (t) => {
+  const { api, base, calls } = await fixture(t)
+  const { connection, graph, imageSettings } = await api('state')
+  const nodeId = graph.nodes.find((n) => n.data.kind === 'generate').id
+  const run = await api('jobs', {
+    id: 'activeVideo',
+    connection,
+    nodeId,
+    projectId: graph.id,
+    revision: graph.revision,
+  })
+  assert.equal(run.id, 'activeVideo')
+  assert.equal(imageSettings.enabled, false)
+  assert.deepEqual(await api('settings/image'), imageSettings)
+  const key = randomUUID()
+  const options = {
+    enabled: true,
+    model: 'test-image',
+    base: base + '/v1',
+    revision: imageSettings.revision,
+    key,
+  }
+  const saved = await api('settings/image', options)
+  assert.equal(saved.hasKey, true)
+  assert.equal(JSON.stringify(saved).includes(key), false)
+  assert.equal((await api('settings')).connection.revision, connection.revision)
+  const payload = { id: 'preview', revision: saved.revision, size: '1024x1024', prompt: '小船' }
+  await api('images', { ...payload, revision: imageSettings.revision }, 409)
+  const result = await api('images', payload)
+  assert.equal(result.asset.kind, 'image')
+  assert.equal(result.asset.mime, 'image/png')
+  assert.equal(result.asset.generated, false)
+  assert.equal(result.asset.url.startsWith('/media/'), true)
+  assert.deepEqual((await api('images/' + payload.id)).asset, result.asset)
+  assert.deepEqual(await api('images', payload), result)
+  const matching = calls.filter((call) => call.url === '/v1/images/generations')
+  assert.equal(matching.length, 1)
+  assert.equal(matching[0].authorization, 'Bearer ' + key)
+  assert.deepEqual(matching[0].body, {
+    model: options.model,
+    prompt: payload.prompt,
+    size: payload.size,
+    n: 1,
+  })
+  assert.equal((await api('state')).busy, run.id)
+  await api('settings/image', options, 409)
 })

@@ -36,6 +36,10 @@ const en: Record<string, string> = {
   音频需要搭配图片或视频: 'Add an image or video with audio references.',
   '最多 9 张图、3 段视频和 3 段音频': 'Use up to 9 images, 3 videos and 3 audio clips.',
   '视频、音频各自的总时长不能超过 15 秒': 'Use up to 15 seconds each of video and audio.',
+  'FrameIslet JSON 仅支持 1 到 4 张 PNG、JPEG 或 WebP 图片':
+    'FrameIslet JSON accepts 1–4 PNG, JPEG or WebP images.',
+  'FrameIslet JSON 参考图总大小不能超过 16 MiB': 'FrameIslet JSON accepts up to 16 MiB of images in total.',
+  未识别的视频协议: 'Unknown video protocol.',
   队列中: 'Queued',
   '队列暂停，请核对该镜头': 'Queue paused. Review this shot.',
   '找不到所选成片，请核对生成记录': 'Take missing. Check render history.',
@@ -46,6 +50,12 @@ const en: Record<string, string> = {
   排队中: 'Queued',
   生成中: 'Rendering',
   保存成片: 'Downloading',
+  下载待恢复: 'Download paused',
+  '生成完成 · 成片未保存': 'Rendered · Download failed',
+  '模型已完成生成。请重新下载成片，仅获取原任务的视频，不会再次占用推理资源。':
+    'The video is ready on the model service. Retry the download without starting a new render.',
+  '成片尚未保存，请先重新下载': 'Retry downloading the finished video first.',
+  '请先核对上次任务，避免重复生成': 'Check the previous job before rendering again.',
   正在重连: 'Reconnecting',
   查询暂停: 'Checks paused',
   请核对: 'Check job',
@@ -100,13 +110,232 @@ const en: Record<string, string> = {
   '请检查画布并重试。': 'Check the canvas and retry.',
   '视频已保存到本机，可在成片卡切换版本。': 'Video saved locally. Switch versions on the output card.',
   '请先查看生成记录，避免重复提交。': 'Check history before submitting again.',
+  '上游依赖已变化，请恢复原引用或重新建队':
+    'Upstream dependencies changed. Restore the references or build a new queue.',
+  上游镜头已跳过: 'Upstream shot skipped.',
+  '仅接受 data[0].b64_json 中的一张 PNG 或 JPEG。不会访问返回的图片链接。':
+    'The service must return one PNG or JPEG in data[0].b64_json. Image URLs are ignored.',
+  '任务可能已提交，请先到生成记录核对并恢复查询':
+    'This job may already be submitted. Check History and resume tracking.',
+  任务当前无法恢复: 'This job cannot be resumed right now.',
+  '参考素材发生变化，请再次确认': 'References changed. Check them again.',
+  '另一个任务正在运行，请稍后再生成': 'Another job is running. Wait for it to finish.',
+  '只允许站内路径，例如 /video/jobs': 'Use a path on the configured service, such as /video/jobs.',
+  '只支持 h3 或 frameislet-json 请求格式': 'Choose h3 or frameislet-json.',
+  '启动配置不能移除，请使用恢复默认': 'Use Restore defaults for the startup profile.',
+  启动默认: 'Startup defaults',
+  '图像任务 ID 已使用，输入有变化': 'This image job ID is already in use with different inputs.',
+  '图像任务中断，无法确认服务是否已生成。请先检查服务记录，避免重复提交。':
+    'Image request interrupted. Check the service before sending another request.',
+  '图像响应过大，请调低尺寸后重试': 'Image response too large. Try a smaller size.',
+  '图像数据无效或大于 16 MiB': 'Invalid image data or file larger than 16 MiB.',
+  '图像服务未返回有效 JSON': 'The image service did not return valid JSON.',
+  图像服务返回空响应: 'Empty image response.',
+  '图像生成中，请在完成后更改图像连接': 'Wait for image generation to finish before changing connections.',
+  '图像编码无效或大于 16 MiB': 'Invalid image encoding or file larger than 16 MiB.',
+  '图像连接已变化，请确认新的接收方。提示词未发送。':
+    'Image connection changed. Confirm the new destination. No prompt sent.',
+  '图像连接已变化，请重新读取后再保存': 'Image connection changed. Reload it before saving.',
+  图像连接选项无效: 'Invalid image connection settings.',
+  '图像配置文件无法读取，图像生成已停用。请检查 .image-settings.json，保存将覆盖原配置。':
+    'Could not read .image-settings.json. Image generation is off. Saving will replace the file.',
+  '图片内容无效，仅支持 PNG 或 JPEG': 'Only valid PNG or JPEG images are supported.',
+  '图片宽高必须在 1 到 4096 像素内': 'Image width and height must each be 1–4096 pixels.',
+  '图片文件已移除，请检查本地素材库': 'Image file removed. Check the local library.',
+  '图片无法解码，请检查图像服务': 'Could not decode the image. Check your image service.',
+  '图片未能保存，请检查本机素材目录或 FFmpeg': 'Could not save the image. Check the media folder or FFmpeg.',
+  '已停止后续任务，正在等待当前镜头完成': 'Remaining jobs stopped. Waiting for the current shot to finish.',
+  已启用的模型连接不存在: 'Active connection missing.',
+  已有任务或队列运行中: 'A job or queue is already running.',
+  '已有图片生成中，请等待当前任务完成': 'Wait for the current image request to finish.',
+  '已有连接使用该适配器，请先切换这些连接的协议':
+    'A saved connection uses this adapter. Change its protocol before removing the adapter.',
+  '已有队列，请先结束当前队列': 'Finish the current queue first.',
+  '并发数应为 1 到 3，且不能超过候选数': 'Choose 1–3 concurrent jobs, up to the number of candidates.',
+  '找不到图像任务，请核对本机记录': 'Image job not found. Check local history.',
+  '无效的图像任务 ID': 'Invalid image job ID.',
+  '无效的运行 ID': 'Invalid run ID.',
+  无效的适配器操作: 'Unknown adapter action.',
+  无效的队列操作: 'Invalid queue action.',
+  '无法读取本地模型配置，请检查 .h3-settings.json': 'Could not read .h3-settings.json.',
+  '无法连接模型，请检查服务地址、网络和重定向设置':
+    'Could not connect to the model. Check the URL, network and redirect settings.',
+  '最多安装 32 个本地视频适配器': 'You can install up to 32 local video adapters.',
+  '有镜头已移除，请重新选择': 'A shot was removed. Select your shots again.',
+  '服务在提交时中断，请核对远端任务 ID 后恢复。':
+    'Submission interrupted. Verify the remote job ID before resuming.',
+  服务地址中不能包含账号或密钥: 'Keep credentials out of the service URL.',
+  服务地址无效: 'Invalid service URL.',
+  '服务声明的模型能力无效或与协议冲突，请核对 /v1/models':
+    'The advertised limits are invalid or incompatible with this protocol. Check /v1/models.',
+  '服务没有返回有效的任务 ID': 'The service did not return a valid job ID.',
+  未知的适配器类型: 'Unknown adapter format.',
+  '本地连接 ID 无效': 'Invalid connection ID.',
+  本地连接列表无效: 'Invalid connection list.',
+  本机配置: 'Local settings',
+  模型列表格式不正确: 'Invalid model list.',
+  '模型名最多 256 个字符，不能包含控制字符':
+    'Model IDs allow up to 256 characters and no control characters.',
+  '模型服务已变化，请停止剩余队列并检查连接':
+    'Model service changed. Stop the remaining jobs and check your connection.',
+  '模型服务已变更，请停止剩余队列并检查连接':
+    'Model service changed. Stop the remaining jobs and check your connection.',
+  '模型未返回 JSON': 'The model did not return JSON.',
+  '模型未返回有效的 MP4': 'The model did not return a valid MP4.',
+  模型能力设置互相冲突: 'Incompatible model limits.',
+  '模型连接已变化，未发送素材。请到模型连接核对接收方后再试。':
+    'Model connection changed. No media sent. Verify the destination before retrying.',
+  '模型连接已变化，请重新确认': 'Model connection changed. Confirm it again.',
+  模型连接超时: 'Model connection timed out.',
+  '步数须为至少 2 的整数': 'Use an integer of 2 or more for steps.',
+  没有找到适配器: 'Adapter not found.',
+  '生成中断，请检查记录': 'Render interrupted. Check History.',
+  '生成或结果节点已移除，请恢复或重新建队': 'Render or output card removed. Restore it or rebuild the queue.',
+  '画布已变化，请保存后再试': 'Canvas changed. Save it before retrying.',
+  '画布已变化，请重新确认队列': 'Canvas changed. Check the queue again.',
+  画幅无效: 'Invalid aspect ratio.',
+  种子策略无效: 'Invalid seed strategy.',
+  '缺少本批次的上游成片，请检查生成记录': 'Upstream video missing from this batch. Check History.',
+  '试片需要单个镜头和 2 到 6 个不同的非负整数种子':
+    'Select one shot and 2–6 distinct nonnegative integer seeds.',
+  '请仅填写密钥本身，不含 Bearer 前缀、空格或换行':
+    'Enter just the key, without Bearer, spaces or line breaks.',
+  请先在模型连接中启用图像服务: 'Enable the image service in Connections first.',
+  请先处理依赖该适配器的生成任务: 'Resolve jobs that need this adapter first.',
+  请先处理失败的镜头: 'Resolve the failed shot first.',
+  请先核对图像连接: 'Confirm the image connection first.',
+  请先选择镜头: 'Select a shot first.',
+  '请填写 1 到 40 个字符的连接名称': 'Use 1–40 characters for the connection name.',
+  '请填写 HTTP(S) 服务根地址，不含查询参数或片段': 'Enter the HTTP(S) base URL without a query or fragment.',
+  '请填写不超过 4000 字的图像提示词': 'Enter an image prompt of up to 4,000 characters.',
+  '请填写有效的任务 ID': 'Enter a valid job ID.',
+  '请填写有效的图像模型 ID，最多 256 个字符': 'Enter an image model ID of up to 256 characters.',
+  请填写有效的非负整数种子: 'Enter a nonnegative integer seed.',
+  '请安装 FFmpeg 或配置 FFMPEG 路径': 'Install FFmpeg or set the FFMPEG path.',
+  '请检查图像密钥和服务地址。密钥不应包含 Bearer 前缀、空格或换行。':
+    'Check the image API key and URL. Omit Bearer, spaces and line breaks from the key.',
+  请输入模型配置: 'Enter model settings.',
+  '请选择保留、替换或清除密钥': 'Choose whether to keep, replace or remove the key.',
+  请选择待生成的镜头: 'Select shots to render.',
+  请选择支持的图片尺寸: 'Select a supported image size.',
+  请选择生成节点: 'Select a render card.',
+  '轮询间隔应为 1 到 60 的整数秒': 'Use a whole polling interval from 1 to 60 seconds.',
+  '运行记录缺失，请先核对模型服务中的任务，避免重复提交':
+    'Local job missing. Check the model service before submitting again.',
+  '连接列表已更新，请重新打开后再操作': 'Connections changed. Reopen settings before retrying.',
+  '连接列表已更新，请重新打开模型连接后再操作': 'Connections changed. Reopen settings before retrying.',
+  '连接名称已存在，请换个名称': 'That connection name is already in use.',
+  '连接已移除，请重新打开模型连接': 'Connection removed. Reopen settings.',
+  '适配器 ID 应为 local- 开头的小写英文、数字或短横线':
+    'Use local- followed by lowercase letters, digits or hyphens.',
+  '适配器名称或 ID 已被使用': 'This adapter name or ID is already in use.',
+  适配器名称无效: 'Invalid adapter name.',
+  适配器字段名无效或重复: 'Invalid or duplicate adapter field.',
+  配置含未知字段或格式错误: 'Unknown field or invalid adapter format.',
+  '镜头 ID 无效或重复': 'Invalid or duplicate shot ID.',
+  镜头之间存在循环引用: 'Circular shot references.',
+  镜头状态已变化: 'Shot status changed.',
+  '队列 ID 已使用，请重新确认': 'Queue ID already used. Review the queue again.',
+  队列中存在重复镜头: 'The queue includes duplicate shots.',
+  队列只能包含现有生成节点: 'Only existing render cards can be queued.',
+  队列已更新或结束: 'Queue changed or finished.',
+  '缩短视频时长或减少参考素材，等显存空闲后再试。':
+    'Try a shorter video or fewer references when GPU memory is available.',
+  '请核对任务 ID 和服务地址，确认原任务状态后再试。':
+    'Check the job ID, service URL and original job status before retrying.',
+  '模型报告任务失败。查看错误详情，调整设置后再试。':
+    'The model reported a failure. Review the error and adjust the settings.',
+  '检查模型连接中的 API 密钥和访问权限。': 'Check the API key and access permissions in Connections.',
+  '请检查参考文件、时长和画幅，再提交一次。':
+    'Review the reference files, duration and aspect ratio before retrying.',
+  '尚未发出生成请求。请测试模型连接，恢复后再试。':
+    'No render request sent. Test the connection before retrying.',
+  '请检查服务地址和网络，测试连接后再试。': 'Check the URL and network, then test the connection.',
+  '请查看错误详情，检查模型连接和生成参数。': 'Review the error details, connection and render settings.',
+  '任务执行中，请等任务结束后再更改模型配置':
+    'Wait for the current job to finish before changing the model settings.',
+  缺少结果节点: 'Output card missing.',
+  '参考素材或参数已变化，请重新确认': 'References or settings changed. Review them again.',
+  请选择本机视频: 'Choose a local video.',
+  取帧位置无效: 'Invalid frame position.',
+  无法读取视频时间码: 'Could not read video timecodes.',
+  '当前帧不可用，请换一个位置': 'Frame unavailable. Choose another position.',
+  '请安装 FFmpeg 和 ffprobe': 'Install FFmpeg and ffprobe.',
+  '取帧失败，请检查视频文件、编码或 FFmpeg 配置':
+    'Frame capture failed. Check the video, codec and FFmpeg settings.',
+  文件过大: 'File too large.',
+  'JSON 格式错误': 'Invalid JSON.',
+  本镜头: 'This shot',
+  画布成片: 'Canvas renders',
+  画布视频: 'Canvas videos',
+  本机视频素材: 'Local videos',
+  项目资产: 'Project assets',
+  画布: 'Canvas',
+  生成记录: 'History',
+  快照: 'Snapshot',
+  模板: 'Template',
+  队列: 'Queue',
+  当前模型不支持图片参考: 'This model does not support image references.',
+  当前模型不支持视频参考: 'This model does not support video references.',
+  当前模型不支持音频参考: 'This model does not support audio references.',
 }
 
-export function statusLabel(value = '') {
-  if (language !== 'en') return value
+// Only translate known system messages. Keep prompts, filenames and server
+// diagnostics untouched, even when they contain words that match UI labels.
+const patterns: [RegExp, string][] = [
+  [/^生成中 (\d+%)$/, 'Rendering $1'],
+  [/^当前模型支持画幅 ([\d:、]+)$/, 'Supported aspect ratios · $1'],
+  [/^当前模型支持时长 ([\d、]+) 秒$/, 'Supported durations · $1 s'],
+  [/^当前模型至少需要 (\d+) 步$/, 'Minimum steps · $1'],
+  [/^当前模型最多支持 (\d+) 步$/, 'Maximum steps · $1'],
+  [/^当前模型提示词最多 (\d+) 字$/, 'Prompt limit · $1 characters'],
+  [/^当前模型最多支持 (\d+) 份参考素材$/, 'Maximum references · $1'],
+  [/^当前模型最多支持 (\d+) 张图片$/, 'Maximum image references · $1'],
+  [/^当前模型最多支持 (\d+) 段视频$/, 'Maximum video references · $1'],
+  [/^当前模型最多支持 (\d+) 段音频$/, 'Maximum audio references · $1'],
+  [/^((?:图|视频|音频)\d+) 尚无可用素材$/, '$1 has no media yet.'],
+  [/^((?:图|视频|音频)\d+) 超过大小限制，请先压缩$/, '$1 is too large. Compress it before retrying.'],
+  [/^((?:图|视频|音频)\d+) 需要 2 到 15 秒$/, '$1 must be 2–15 s long.'],
+  [/^([a-zA-Z]+) 超出当前协议支持的选项$/, 'Unsupported protocol options for $1.'],
+  [/^([a-zA-Z]+) 超出有效范围$/, '$1 is out of range.'],
+  [
+    /^图像服务返回 HTTP (\d+)，请核对服务地址、模型、密钥及尺寸$/,
+    'Image service returned HTTP $1. Check the URL, model, credentials and size.',
+  ],
+  [
+    /^此连接仍有 (\d+) 个任务待核对或下载。请先在生成记录中恢复，或保留连接并清除密钥。$/,
+    'Pending jobs · $1. Resume in History or keep this connection and clear its key.',
+  ],
+  [/^请先切回原模型连接 (.*)$/, 'Switch back to the original model connection $1 first.'],
+  [/^模型服务已变更，请切回 (.*) 再恢复任务$/, 'Switch back to $1 before resuming.'],
+  [/^未知任务状态 (.*)$/, 'Unknown job status · $1'],
+  [/^服务错误 (\d+)$/, 'Service error $1'],
+]
+function translate(value: string) {
   if (Object.hasOwn(en, value)) return en[value]
-  const progress = value.match(/^生成中 (\d+%)$/)
-  return progress ? 'Rendering ' + progress[1] : value
+  for (const [pattern, result] of patterns) {
+    if (pattern.test(value)) {
+      const translated = value.replace(pattern, result)
+      return value.startsWith('当前模型') ? translated.replaceAll('、', ', ') : translated
+    }
+  }
+}
+export function statusLabel(value = '') {
+  if (language !== 'en' || !value) return value
+  const exact = translate(value)
+  if (exact) return exact
+  const unknown = '。提交结果未知，请先核对远端任务，勿重复生成。'
+  if (value.endsWith(unknown)) {
+    const detail = value.slice(0, -unknown.length)
+    return (translate(detail) || detail) + ' · Submission unconfirmed. Check the remote job before retrying.'
+  }
+  // Queue errors may be prefixed with the author's shot title.
+  const at = value.lastIndexOf(' · ')
+  if (at >= 0) {
+    const message = translate(value.slice(at + 3))
+    if (message) return value.slice(0, at + 3) + message
+  }
+  return value
 }
 
 export const changeLabels = (changes: string[] = []) => changes.map(statusLabel).join(t('、', ', '))

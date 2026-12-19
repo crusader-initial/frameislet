@@ -34,6 +34,14 @@ node -e "console.log(require('node:crypto').createHash('sha256').update(JSON.str
 
 源码包不捆绑 npm 依赖或 FFmpeg。第三方软件保留各自的许可。可在 `package-lock.json` 查看依赖元数据，在 `npm ci` 后检查各包自带的许可和声明文件。例如 `node_modules/lucide-react/LICENSE` 同时列出了 Lucide 和 Feather 的声明。分发编译产物前，请核对其中包含的第三方组件和适用声明。
 
+## 自动验证和发布
+
+[GitHub Actions 工作流](.github/workflows/verify.yml) 在推送到 main、创建或更新合并请求、手动运行和推送 `v*` 标签时，用 Node.js 22 和 FFmpeg 验证安装、Compose 配置、构建、测试、源码包清单和 SHA-256 摘要。
+
+仅推送与 `package.json` 完全一致的版本标签（例如 `v1.14.0`）并通过所有检查后，发布任务才会使用仓库写权限创建 GitHub Release。该任务只下载已校验的源码包与摘要，不执行源码。分支推送、合并请求与手动运行均不会发布。确保仓库允许 Actions 创建 Release，不需要设置模型密钥。
+
+GitHub 自动提供的仓库源码归档包含该标签下的所有跟踪文件。请只在公开源码仓库打标签，提交前先核对文件，不能依赖打包脚本替你筛选 Git 历史。
+
 ## 版本号
 
 版本号采用 `主版本.次版本.修订版本`。按这次对外发布包含的最高级别改动决定，只升一次。日常提交、改文档和内部测试无需逐次改号。

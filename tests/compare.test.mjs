@@ -3,11 +3,66 @@ import assert from 'node:assert/strict'
 import {
   comparisonVersions,
   comparisonPair,
+  comparisonDelta,
   promptChanges,
   stepTime,
   reviewTime,
 } from '../shared/compare.mjs'
 import { generator, node, samples, output } from '../shared/graph.mjs'
+
+test('compare the submitted model, parameters, ordered references and elapsed job times', () => {
+  const file = { id: 'abc', label: '图1', title: '山' }
+  const input = { prompt: '甲', duration: 5, seed: 9, steps: 12, ratio: '16:9', files: [file] }
+  const a = { run: { model: 'm', created: 100, updated: 2300, input } }
+  const b = {
+    run: {
+      model: 'n',
+      created: 80,
+      updated: 8080,
+      input: {
+        ...input,
+        seed: 0,
+        steps: 16,
+        prompt: '乙',
+        files: [
+          { ...file, id: 'def' },
+          { ...file, label: '图2' },
+        ],
+      },
+    },
+  }
+  assert.deepEqual(comparisonDelta([a, b]), {
+    available: true,
+    fields: ['steps', 'seed'],
+    files: [0, 1],
+    references: [0, 1],
+    model: true,
+    prompt: true,
+    elapsed: [2200, 8000],
+  })
+  const renamed = { run: { ...a.run, input: { ...input, files: [{ ...file, title: '雨山' }] } } }
+  assert.deepEqual(comparisonDelta([a, renamed]).references, [])
+  assert.deepEqual(
+    comparisonDelta([a, { run: { input: { ...input, files: [{ ...file, label: '图2' }] } } }]).references,
+    [0],
+  )
+})
+
+test('imports and missing metadata do not invent parameter differences or generation times', () => {
+  const a = { run: { model: 'm', created: 100, input: { files: [{ id: 'asset' }], prompt: '甲', seed: 0 } } }
+  for (const peer of [undefined, { asset: { id: 'imported' } }]) {
+    const delta = comparisonDelta([a, peer])
+    assert.equal(delta.available, false)
+    assert.equal(delta.prompt, false)
+    assert.equal(delta.model, false)
+    assert.deepEqual(delta.fields, [])
+    assert.deepEqual(delta.references, [])
+    assert.deepEqual(delta.elapsed, [undefined, undefined])
+  }
+  const unknown = comparisonDelta([a, { run: { ...a.run, model: undefined, updated: 90 } }])
+  assert.equal(unknown.model, false)
+  assert.deepEqual(unknown.elapsed, [undefined, undefined])
+})
 
 function fixture() {
   const a = generator('shot-a', 'out-a', 0, 0)

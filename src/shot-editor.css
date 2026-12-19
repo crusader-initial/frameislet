@@ -377,3 +377,33 @@
     display: none;
   }
 }
+.editor-receipt {
+  margin-top: 9px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  color: #d3c0ff;
+  background: #b49dff10;
+  border-radius: 9px;
+  line-height: 1.6;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.editor-receipt[data-tone='bad'],
+.editor-receipt[data-tone='warn'] {
+  color: #ffc698;
+  background: #f9ae6c0f;
+}
+.editor-receipt[data-tone='ok'] {
+  color: var(--green);
+  background: #5fdb8f0d;
+}
+.editor-receipt button {
+  flex: none;
+  color: inherit;
+  margin-left: auto;
+  padding: 5px 6px;
+  border: 1px solid #ffffff24;
+  border-radius: 6px;
+}

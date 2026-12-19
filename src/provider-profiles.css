@@ -13,11 +13,39 @@
 .provider .provider-current span {
   flex: none;
 }
+.profile-hold {
+  margin: 0 0 12px;
+  padding: 10px;
+  background: #f6bd5510;
+  border-radius: 8px;
+  font-size: 13px;
+  color: #ffcd98;
+}
+.profile-hold small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.profile-form .profile-models {
+  display: block;
+  margin: 4px 0 10px;
+}
+.profile-models select {
+  min-width: 0;
+  max-width: 100%;
+}
 .profile-choices {
   display: flex;
   gap: 8px;
   align-items: center;
   margin-bottom: 14px;
+}
+.provider .profile-form select {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  height: 36px;
+  padding: 5px 10px;
+  font-size: 14px;
 }
 .profile-choices select {
   flex: 1;
@@ -86,4 +114,36 @@
   .provider .modal-actions button svg {
     display: none;
   }
+}
+.connection-tabs {
+  display: flex;
+  gap: 4px;
+  border: 1px solid #383740;
+  background: #16161b;
+  padding: 4px;
+  border-radius: 10px;
+  margin: 0 0 12px;
+}
+.connection-tabs button {
+  flex: 1;
+  height: 32px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: #aaa9b8;
+}
+.connection-tabs button[aria-pressed='true'] {
+  background: #353043;
+  color: #d9c7ff;
+}
+.connection-tabs button:hover {
+  color: #f6f3ff;
+}
+.provider .image-toggle {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 2px 0 16px;
+}
+.image-provider .profile-form small + label {
+  margin-top: 12px;
 }

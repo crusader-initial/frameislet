@@ -1,8 +1,17 @@
-import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import {
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type CSSProperties,
+} from 'react'
 import {
   ArrowLeftRight,
   Check,
   Columns2,
+  SplitSquareHorizontal,
   Film,
   Pause,
   Pin,
@@ -16,17 +25,25 @@ import {
 } from 'lucide-react'
 import {
   comparisonPair,
+  comparisonDelta,
   comparisonVersions,
   promptChanges,
   reviewTime,
   stepTime,
 } from '../shared/compare.mjs'
-import { Button, Studio } from './Nodes'
+import { Button, Studio, Thumb } from './Nodes'
+import { elapsedTime } from '../shared/generation.mjs'
+import { t, statusLabel } from './language'
 import { selectVersion } from '../shared/graph.mjs'
 import { sizeText } from './model'
 import './compare.css'
 
 type Version = ReturnType<typeof comparisonVersions>[number]
+function optionName(version: Version) {
+  return version.owner && !version.run
+    ? version.title.replace(/ · V0 原版$/, t(' · V0 原版', ' · V0 Original'))
+    : version.title
+}
 const sides = ['A', 'B']
 const clock = (time: number) => {
   const f = Math.floor(time * 24 + 0.0001)
@@ -36,76 +53,166 @@ const clock = (time: number) => {
 }
 
 function Differences({ pair }: { pair: Version[] }) {
+  const { assets } = useContext(Studio)
   const [a, b] = pair.map((v) => v?.run?.input)
   const text = useMemo(() => (a && b ? promptChanges(a.prompt, b.prompt) : null), [a?.prompt, b?.prompt])
-  const changed = Boolean(a && b && a.prompt !== b.prompt)
+  const [only, setOnly] = useState(false)
+  const delta = comparisonDelta(pair)
+  const labels = {
+    ratio: t('画幅', 'Ratio'),
+    duration: t('时长', 'Duration'),
+    steps: t('步数', 'Steps'),
+    seed: t('种子', 'Seed'),
+  }
+  const changes = [
+    delta.model && t('模型', 'Model'),
+    ...delta.fields.map((key) => labels[key as keyof typeof labels]),
+    delta.references.length > 0 && t('参考素材', 'References'),
+    delta.prompt && t('提示词', 'Prompt'),
+  ].filter(Boolean)
+  const filter = only && delta.available && changes.length > 0
+  const slots = filter ? delta.references : delta.files
   return (
-    <div className="compare-details">
-      {pair.map((v, i) => {
-        const run = v?.run,
-          input = run?.input
-        const other = pair[1 - i]?.run,
-          peer = other?.input
-        return (
-          <section className="compare-data" key={i}>
-            <strong>
-              {sides[i]} · {run ? '生成参数' : '视频信息'}
-            </strong>
-            {run && <time>{new Date(run.created).toLocaleString('zh-CN', { hour12: false })}</time>}
-            {input ? (
-              <>
-                <div className="compare-values">
-                  {run?.model && (
-                    <span className={other && run.model !== other.model ? 'diff' : ''}>{run.model}</span>
-                  )}
-                  {(['ratio', 'duration', 'steps', 'seed'] as const).map((key, j) => (
-                    <span key={key} className={peer && peer[key] !== input[key] ? 'diff' : ''}>
-                      {['画幅', '时长', '步数', '种子'][j]} {input[key]}
-                      {key === 'duration' ? ' 秒' : ''}
+    <>
+      <div className="compare-summary">
+        <strong>{t('生成输入', 'Generation inputs')}</strong>
+        <span>
+          {!delta.available
+            ? t('部分视频没有生成记录', 'Missing generation history')
+            : changes.length
+              ? t('差异项 · ', 'Differences · ') + changes.join(' / ')
+              : t('已记录的输入相同', 'No differences in recorded inputs')}
+        </span>
+        {delta.available && changes.length > 0 && (
+          <button aria-pressed={filter} onClick={() => setOnly(!only)}>
+            {filter ? t('显示全部', 'Show all') : t('只看差异', 'Differences only')}
+          </button>
+        )}
+      </div>
+      <div className="compare-details">
+        {pair.map((v, i) => {
+          const run = v?.run,
+            input = run?.input
+          const elapsed = delta.elapsed[i]
+          return (
+            <section className="compare-data" key={i}>
+              <strong>
+                {sides[i]} · {run ? t('生成参数', 'Settings') : t('视频信息', 'Video')}
+              </strong>
+              {run && (
+                <time>{new Date(run.created).toLocaleString(t('zh-CN', 'en-US'), { hour12: false })}</time>
+              )}
+              {input ? (
+                <>
+                  <div className="compare-values">
+                    {(!filter || delta.model) && (
+                      <span className={delta.model ? 'diff' : ''}>
+                        {t('模型', 'Model')} {run.model || t('未记录', 'Unknown')}
+                      </span>
+                    )}
+                    <span
+                      title={t(
+                        '从任务创建到完成，包含等待时间',
+                        'From job creation to completion, including wait time',
+                      )}
+                    >
+                      {t('用时', 'Elapsed')}{' '}
+                      {elapsed !== undefined ? elapsedTime(elapsed) : t('未记录', 'Unknown')}
                     </span>
-                  ))}
-                </div>
-                {input.files.length > 0 && (
-                  <div className="compare-values compare-files">
-                    {input.files.map((f, j) => {
-                      const ref = peer?.files[j]
+                    {(['ratio', 'duration', 'steps', 'seed'] as const).map((key) => {
+                      const diff = delta.fields.includes(key)
                       return (
-                        <span
-                          title={f.title}
-                          key={j}
-                          className={peer && (f.id !== ref?.id || f.label !== ref?.label) ? 'diff' : ''}
-                        >
-                          {f.label} · {f.title}
-                        </span>
+                        (!filter || diff) && (
+                          <span key={key} className={diff ? 'diff' : ''}>
+                            {labels[key]} {input[key]}
+                            {key === 'duration' ? t(' 秒', ' s') : ''}
+                          </span>
+                        )
                       )
                     })}
                   </div>
-                )}
-                <h4>提示词 {text && <small>{changed ? '不同处已高亮' : '内容相同'}</small>}</h4>
+                  {slots.length > 0 && (
+                    <div className="compare-values compare-files">
+                      {slots.map((j) => {
+                        const f = input.files[j]
+                        const asset = f && assets.find((a) => a.id === f.id)
+                        return (
+                          <span
+                            title={f && f.title + ' · ' + f.id}
+                            key={j}
+                            className={delta.references.includes(j) ? 'diff' : ''}
+                          >
+                            {f ? (
+                              <>
+                                <Thumb asset={asset} />
+                                <em>
+                                  {f.label} · {f.title}
+                                </em>
+                              </>
+                            ) : (
+                              t('无对应参考', 'No reference')
+                            )}
+                          </span>
+                        )
+                      })}
+                    </div>
+                  )}
+                  {(!filter || delta.prompt) && (
+                    <>
+                      <h4>
+                        {t('提示词', 'Prompt')}{' '}
+                        {text && (
+                          <small>
+                            {delta.prompt
+                              ? t('不同处已高亮', 'Changes highlighted')
+                              : t('内容相同', 'Identical')}
+                          </small>
+                        )}
+                      </h4>
+                      <p>
+                        {text
+                          ? text[i].map((s, j) => (s.changed ? <mark key={j}>{s.text}</mark> : s.text))
+                          : input.prompt}
+                      </p>
+                    </>
+                  )}
+                </>
+              ) : (
                 <p>
-                  {text
-                    ? text[i].map((s, j) => (s.changed ? <mark key={j}>{s.text}</mark> : s.text))
-                    : input.prompt}
+                  {v
+                    ? t('此视频没有生成参数和提示词记录。', 'No recorded settings or prompt for this video.')
+                    : t('还没有可对比的视频。', 'No video to compare yet.')}
                 </p>
-              </>
-            ) : (
-              <p>{v ? '此视频没有生成参数和提示词记录。' : '还没有可对比的视频。'}</p>
-            )}
-          </section>
-        )
-      })}
-    </div>
+              )}
+            </section>
+          )
+        })}
+      </div>
+    </>
   )
 }
 
 // Both players use the same absolute time. For clips of unequal length, the
 // longer player drives the clock and the shorter player holds its final frame.
-function Players({ pair }: { pair: Version[] }) {
+function Players({
+  pair,
+  wipe,
+  split,
+  setSplit,
+}: {
+  pair: Version[]
+  wipe: boolean
+  split: number
+  setSplit: (n: number) => void
+}) {
   const { edit, busy, open, graph } = useContext(Studio)
   const videos = useRef<(HTMLVideoElement | null)[]>([])
   // The player can mount after an already-cached video's metadata event.
   // Start with ffprobe's values, then use the actual player durations.
   const [lengths, setLengths] = useState(() => pair.map((v) => v?.asset.duration || 0))
+  const [ratios, setRatios] = useState(() =>
+    pair.map((v) => (v?.asset.width && v.asset.height ? v.asset.width / v.asset.height : 16 / 9)),
+  )
   const [sound, setSound] = useState(-1)
   const [time, setTime] = useState(0)
   const [playing, setPlaying] = useState(false)
@@ -184,14 +291,27 @@ function Players({ pair }: { pair: Version[] }) {
       .catch(() => {
         if (token.current !== current) return
         stop()
-        fail('无法同步播放，请重试或更换浏览器支持的视频。')
+        fail(
+          t(
+            '无法同步播放，请重试或更换浏览器支持的视频。',
+            'Synced playback failed. Retry or choose a supported video format.',
+          ),
+        )
       })
   }
   function step(direction: number) {
     seek(stepTime(playing ? (master()?.currentTime ?? time) : time, direction, end))
   }
   function keys(e: KeyboardEvent) {
-    if (!ready || e.metaKey || e.ctrlKey || e.altKey || e.target instanceof HTMLSelectElement) return
+    if (
+      !ready ||
+      e.metaKey ||
+      e.ctrlKey ||
+      e.altKey ||
+      e.target instanceof HTMLSelectElement ||
+      (e.target instanceof HTMLInputElement && e.target.classList.contains('compare-wipe-handle'))
+    )
+      return
     if (e.code === 'Space' && !(e.target instanceof HTMLButtonElement)) toggle()
     else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') step(e.key === 'ArrowLeft' ? -1 : 1)
     else return
@@ -202,31 +322,40 @@ function Players({ pair }: { pair: Version[] }) {
   }, [])
   return (
     <div ref={wrap} tabIndex={-1} onKeyDown={keys} className="compare-players">
-      <div className="compare-pair">
+      <div
+        className={wipe ? 'compare-pair wipe' : 'compare-pair'}
+        style={{ '--split': split + '%', '--ratio': Math.max(...ratios) } as CSSProperties}
+      >
         {pair.map((v, i) => {
           const fixed = v?.resultId && graph.nodes.find((n) => n.id === v.resultId)?.data.finalized
           const resultId = v?.resultId,
             runId = v?.versionId
-          const status = v?.pinned ? '已固定' : v?.current ? '使用中' : ''
+          const status = v?.pinned ? t('已固定', 'Pinned') : v?.current ? t('使用中', 'In use') : ''
           return (
             <div key={i} className="compare-clip">
               {v ? (
                 <>
                   <div className="compare-screen" onClick={toggle}>
                     {broken.includes(i) ? (
-                      <p>无法解码 {sides[i]}，请换用 H.264 视频。</p>
+                      <p>
+                        {t('无法解码', 'Can’t decode')} {sides[i]}
+                        {t('，请换用 H.264 视频。', '. Try H.264 video.')}
+                      </p>
                     ) : (
                       <video
                         className="compare-video"
                         ref={(el) => {
                           videos.current[i] = el
                         }}
-                        aria-label={sides[i] + ' 预览'}
+                        aria-label={sides[i] + t(' 预览', ' preview')}
                         src={v.asset.url}
                         playsInline
                         muted={sound !== i}
                         preload="auto"
                         onLoadedMetadata={(e) => {
+                          const { videoWidth, videoHeight } = e.currentTarget
+                          if (videoWidth && videoHeight)
+                            setRatios((rs) => rs.map((r, k) => (i === k ? videoWidth / videoHeight : r)))
                           const len = e.currentTarget.duration
                           setLengths((ls) =>
                             ls.map((value, k) =>
@@ -246,12 +375,12 @@ function Players({ pair }: { pair: Version[] }) {
                       />
                     )}
                     {time >= lengths[i] && lengths[i] > 0 && lengths[i] < end && (
-                      <span className="compare-hold">停留在尾帧</span>
+                      <span className="compare-hold">{t('停留在尾帧', 'Holding last frame')}</span>
                     )}
                   </div>
                   <div className="compare-clip-info">
                     <span>
-                      {sizeText(v.asset)} · {(lengths[i] || v.asset.duration || 0).toFixed(2)} 秒
+                      {sizeText(v.asset)} · {(lengths[i] || v.asset.duration || 0).toFixed(2)} {t('秒', 's')}
                     </span>
                     {status && (
                       <small>
@@ -272,7 +401,7 @@ function Players({ pair }: { pair: Version[] }) {
                         })
                       }}
                     >
-                      取帧
+                      {t('取帧', 'Capture frame')}
                     </button>
                     {resultId && runId && (
                       <button
@@ -280,10 +409,16 @@ function Players({ pair }: { pair: Version[] }) {
                         disabled={!!busy || broken.includes(i)}
                         title={
                           busy
-                            ? '任务结束后可选用版本'
+                            ? t('任务结束后可选用版本', 'Choose a version when rendering finishes')
                             : v.pinned
-                              ? '取消固定，跟随最近成功的版本'
-                              : '用于对应镜头的结果卡和下游引用'
+                              ? t(
+                                  '取消固定，跟随最近成功的版本',
+                                  'Unpin and follow the latest successful render',
+                                )
+                              : t(
+                                  '用于对应镜头的结果卡和下游引用',
+                                  'Use this version for the output and all downstream references',
+                                )
                         }
                         onClick={() =>
                           fixed
@@ -292,7 +427,13 @@ function Players({ pair }: { pair: Version[] }) {
                         }
                       >
                         {v.pinned ? <RotateCcw /> : <Pin />}
-                        {fixed ? '管理定稿' : v.pinned ? '跟随最新' : v.current ? '固定此版' : '采用此版'}
+                        {fixed
+                          ? t('管理定稿', 'Manage final')
+                          : v.pinned
+                            ? t('跟随最新', 'Follow latest')
+                            : v.current
+                              ? t('固定此版', 'Pin version')
+                              : t('采用此版', 'Use version')}
                       </button>
                     )}
                   </div>
@@ -300,28 +441,56 @@ function Players({ pair }: { pair: Version[] }) {
               ) : (
                 <div className="compare-screen compare-placeholder">
                   <Film />
-                  <strong>还差一个版本</strong>
-                  <p>生成同一镜头的另一版，或从素材库导入一段视频。</p>
+                  <strong>{t('还差一个版本', 'Add a second version')}</strong>
+                  <p>
+                    {t(
+                      '生成同一镜头的另一版，或从素材库导入一段视频。',
+                      'Render this shot again or import a video from your library.',
+                    )}
+                  </p>
                 </div>
               )}
             </div>
           )
         })}
+        {wipe && (
+          <div className="compare-wipe">
+            <b>A</b>
+            <b>B</b>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={split}
+              aria-label={t('分屏位置', 'Wipe position')}
+              className="compare-wipe-handle"
+              onChange={(e) => setSplit(Number(e.target.value))}
+              onDoubleClick={() => setSplit(50)}
+            />
+            <div className="compare-divider">
+              <ArrowLeftRight />
+            </div>
+          </div>
+        )}
       </div>
       <div className="compare-transport">
         <div className="compare-buttons">
-          <Button title="前一帧" onClick={() => step(-1)} disabled={!ready || time <= 0}>
+          <Button
+            title={t('前一帧', 'Previous frame')}
+            onClick={() => step(-1)}
+            disabled={!ready || time <= 0}
+          >
             <StepBack />
           </Button>
           <Button
             className="compare-play"
-            title={playing ? '同步暂停' : '同步播放'}
+            title={playing ? t('同步暂停', 'Pause both') : t('同步播放', 'Play both')}
             onClick={toggle}
             disabled={!ready}
           >
             {playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
           </Button>
-          <Button title="后一帧" onClick={() => step(1)} disabled={!ready || time >= end}>
+          <Button title={t('后一帧', 'Next frame')} onClick={() => step(1)} disabled={!ready || time >= end}>
             <StepForward />
           </Button>
         </div>
@@ -330,7 +499,7 @@ function Players({ pair }: { pair: Version[] }) {
           <input
             className="compare-seek"
             type="range"
-            aria-label="对比进度"
+            aria-label={t('对比进度', 'Compare position')}
             min={0}
             max={end || 1}
             step="any"
@@ -340,12 +509,12 @@ function Players({ pair }: { pair: Version[] }) {
           />
           <time>{clock(end)}</time>
         </div>
-        <div className="compare-sound" role="group" aria-label="监听声道">
+        <div className="compare-sound" role="group" aria-label={t('监听声道', 'Audio source')}>
           {[-1, 0, 1].map((i) => (
             <button
               key={i}
-              title={i < 0 ? '静音' : '监听 ' + sides[i]}
-              aria-label={i < 0 ? '静音' : '监听 ' + sides[i]}
+              title={i < 0 ? t('静音', 'Mute') : t('监听 ', 'Listen to ') + sides[i]}
+              aria-label={i < 0 ? t('静音', 'Mute') : t('监听 ', 'Listen to ') + sides[i]}
               aria-pressed={sound === i}
               onClick={() => setSound(i)}
               disabled={i >= 0 && !lengths[i]}
@@ -368,8 +537,14 @@ function Players({ pair }: { pair: Version[] }) {
         </div>
       )}
       <div className="compare-help">
-        按 24 fps 对齐 · 空格播放或暂停 · ← → 逐帧查看
-        {ready && pair[1] && Math.abs(lengths[0] - lengths[1]) > 0.01 ? ' · 较短视频在结尾保持最后一帧' : ''}
+        {wipe && t('拖动分隔线，双击回中 · ', 'Drag the divider, double-click to center · ')}
+        {t(
+          '按 24 fps 对齐 · 空格播放或暂停 · ← → 逐帧查看',
+          '24 fps · Space plays or pauses · ← → step by frame',
+        )}
+        {ready && pair[1] && Math.abs(lengths[0] - lengths[1]) > 0.01
+          ? t(' · 较短视频在结尾保持最后一帧', ' · Shorter videos hold their last frame')
+          : ''}
       </div>
     </div>
   )
@@ -380,6 +555,8 @@ export function Compare({ id, close }: { id?: string; close: () => void }) {
   const versions = useMemo(() => comparisonVersions(graph, assets, runs, id), [graph, assets, runs, id])
   const [chosen, choose] = useState(() => comparisonPair(versions).map((v) => v?.key))
   const pair = comparisonPair(versions, chosen)
+  const [wipe, setWipe] = useState(false)
+  const [split, setSplit] = useState(50)
   const groups = [...new Set(versions.map((v) => v.group))]
   const keys = pair.map((v) => v?.key)
   function change(i: number, key: string) {
@@ -392,24 +569,29 @@ export function Compare({ id, close }: { id?: string; close: () => void }) {
         if (e.target === e.currentTarget) close()
       }}
     >
-      <section className="dialog compare-dialog" role="dialog" aria-modal="true" aria-label="双版本对比">
+      <section
+        className="dialog compare-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('双版本对比', 'Compare versions')}
+      >
         <header>
           <div className="row">
             <Columns2 />
-            <strong>双版本对比</strong>
+            <strong>{t('双版本对比', 'Compare versions')}</strong>
             {pair[1] && (
               <small>
                 {pair[0].asset.id === pair[1].asset.id
-                  ? '视频文件相同'
+                  ? t('视频文件相同', 'Identical files')
                   : pair[0].owner && pair[0].owner === pair[1].owner
-                    ? '同镜版本'
+                    ? t('同镜版本', 'Same shot')
                     : pair.every((v) => v.run)
-                      ? '跨镜对比'
-                      : '视频对比'}
+                      ? t('跨镜对比', 'Different shots')
+                      : t('视频对比', 'Video comparison')}
               </small>
             )}
           </div>
-          <Button title="关闭" onClick={close}>
+          <Button title={t('关闭', 'Close')} onClick={close}>
             <X />
           </Button>
         </header>
@@ -420,21 +602,21 @@ export function Compare({ id, close }: { id?: string; close: () => void }) {
                 <label key={i}>
                   <b>{sides[i]}</b>
                   <select
-                    aria-label={sides[i] + ' 版本'}
-                    title={v?.title}
+                    aria-label={sides[i] + t(' 版本', ' version')}
+                    title={v && optionName(v)}
                     value={v?.key || ''}
                     disabled={versions.length < 2}
                     onChange={(e) => change(i, e.target.value)}
                   >
-                    {!v && <option value="">等待另一段视频</option>}
+                    {!v && <option value="">{t('等待另一段视频', 'Waiting for a second video')}</option>}
                     {groups.map((group) => (
-                      <optgroup key={group} label={group}>
+                      <optgroup key={group} label={statusLabel(group)}>
                         {versions
                           .filter((x) => x.group === group)
                           .map((x) => (
                             <option key={x.key} value={x.key}>
-                              {x.title}
-                              {x.current ? ' · 当前' : ''}
+                              {optionName(x)}
+                              {x.current ? t(' · 当前', ' · Current') : ''}
                             </option>
                           ))}
                       </optgroup>
@@ -444,23 +626,46 @@ export function Compare({ id, close }: { id?: string; close: () => void }) {
               ))}
               <Button
                 className="compare-swap"
-                title="交换 A / B"
+                title={t('交换 A / B', 'Swap A / B')}
                 disabled={!pair[1]}
                 onClick={() => choose(keys.slice().reverse())}
               >
                 <ArrowLeftRight />
               </Button>
             </div>
-            <Players key={keys.join('|')} pair={pair} />
+            {pair[1] && (
+              <div className="compare-layout" role="group" aria-label={t('对比布局', 'Compare layout')}>
+                <button aria-pressed={!wipe} onClick={() => setWipe(false)}>
+                  <Columns2 />
+                  {t('并排', 'Side by side')}
+                </button>
+                <button aria-pressed={wipe} onClick={() => setWipe(true)}>
+                  <SplitSquareHorizontal />
+                  {t('滑动分屏', 'Wipe')}
+                </button>
+              </div>
+            )}
+            <Players
+              key={keys.join('|')}
+              pair={pair}
+              wipe={wipe && !!pair[1]}
+              split={split}
+              setSplit={setSplit}
+            />
             <Differences pair={pair} />
           </div>
         ) : (
           <div className="compare-empty">
             <Film />
-            <strong>暂无可对比的视频</strong>
-            <p>在画布中生成成片或添加视频素材后，再打开双版本对比。</p>
+            <strong>{t('暂无可对比的视频', 'No videos to compare')}</strong>
+            <p>
+              {t(
+                '在画布中生成成片或添加视频素材后，再打开双版本对比。',
+                'Render a shot or add a video to your canvas, then reopen Compare.',
+              )}
+            </p>
             <button autoFocus className="minor" onClick={close}>
-              返回画布
+              {t('返回画布', 'Back to canvas')}
             </button>
           </div>
         )}

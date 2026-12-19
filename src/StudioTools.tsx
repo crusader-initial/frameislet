@@ -1,4 +1,4 @@
-import { t } from './language'
+import { t, statusLabel, takeLabel } from './language'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArchiveRestore,
@@ -20,19 +20,20 @@ import {
   ListVideo,
 } from 'lucide-react'
 import { Studio, Button, Thumb } from './Nodes'
-import { assemble, check, uid, inputs } from '../shared/graph.mjs'
-import { needsReview } from '../shared/generation.mjs'
-import { inputChanges } from '../shared/takes.mjs'
+import { videoProblem } from '../shared/protocols.mjs'
+import { assemble, uid, inputs } from '../shared/graph.mjs'
+import { unresolvedRun } from '../shared/generation.mjs'
+import { inputChanges, sameModel } from '../shared/takes.mjs'
 import { timeline } from '../shared/timeline.mjs'
 import {
   api,
   batchActive,
   download,
   loadOrder,
-  saveOrder,
   upload,
   type Asset,
   type BatchRequest,
+  type Connection,
   type Health,
   type Info,
   type Overlay,
@@ -40,6 +41,7 @@ import {
 } from './model'
 import './studio-tools.css'
 import { SnapshotDiff } from './SnapshotDiff'
+import RestoreShot from './RestoreShot'
 
 type Props = {
   panel: Overlay
@@ -84,18 +86,23 @@ function useAction() {
     error,
     alert: err && (
       <p role="alert" className="studio-error">
-        {err}
+        {statusLabel(err)}
       </p>
     ),
   }
 }
 type Snapshot = { id: string; name: string; created: number; shots: number; clips: number; source: string }
+type RestoreImpact = {
+  revision: number
+  images: { title: string; kind: '新增' | '移除' | '修改'; removed: number }[]
+}
 function Snapshots({ load }: Props) {
   const { graph, flush, busy } = useContext(Studio)
   const [rows, list] = useState<Snapshot[]>()
   const [name, set] = useState('')
-  const [confirm, ask] = useState<Snapshot>()
+  const [confirm, ask] = useState<Snapshot & RestoreImpact>()
   const [compare, show] = useState(false)
+  const [single, selectSingle] = useState<Snapshot>()
   const action = useAction()
   const fetchRows = () => action.run(async () => list(await api<Snapshot[]>('snapshots?project=' + graph.id)))
   useEffect(() => {
@@ -114,28 +121,36 @@ function Snapshots({ load }: Props) {
       set('')
     })
   }
+  function preview(row: Snapshot) {
+    void action.run(async () => {
+      const impact = await api<RestoreImpact>('snapshots/preview', { ...(await body()), id: row.id })
+      ask({ ...row, ...impact })
+    })
+  }
   function restore() {
     if (!confirm) return
     void action.run(async () => {
+      const params = await body()
+      if (params.revision !== confirm.revision) {
+        ask(undefined)
+        throw Error(
+          t('画布已变化，请重新检查恢复范围。', 'The canvas has changed. Review the restore again.'),
+        )
+      }
       const res = await api<{ id: string; order: string[] }>('snapshots/restore', {
-        ...(await body()),
+        ...params,
         id: confirm.id,
       })
-      const ok = saveOrder(res.id, res.order)
       await load(
         res.id,
-        ok
-          ? t(
-              '已恢复「' + confirm.name + '」，恢复前的进度也已保存',
-              'Restored “' + confirm.name + '”. Earlier progress was saved.',
-            )
-          : t(
-              '已恢复画布，但浏览器未能保存时间线顺序',
-              'Canvas restored. This browser could not save the timeline order.',
-            ),
+        t(
+          '已恢复「' + confirm.name + '」，恢复前的进度也已保存',
+          'Restored “' + confirm.name + '”. Earlier progress was saved.',
+        ),
       )
     })
   }
+  if (single) return <RestoreShot entry={single} load={load} back={() => selectSingle(undefined)} />
   if (compare && rows && rows.length >= 2)
     return <SnapshotDiff history={rows} project={graph.id} back={() => show(false)} />
   return (
@@ -151,10 +166,36 @@ function Snapshots({ load }: Props) {
           <strong>{t('恢复「' + confirm.name + '」？', 'Restore “' + confirm.name + '”?')}</strong>
           <p>
             {t(
-              '当前画布会先自动保存一份快照。恢复后仍能切换到后来生成的版本，所有媒体都会保留。',
-              'The current canvas will be saved first. All media and newer takes will remain available.',
+              '系统会先备份整个画布。恢复后，保留的镜头仍能切换视频版本。图像卡会回到快照当时的状态，之后生成的图片可从恢复前的备份找回。',
+              'A backup is saved first. Retained shots keep their video takes. Image cards revert to the snapshot. Later images remain in the backup.',
             )}
           </p>
+          {confirm.images.length > 0 && (
+            <details open className="restore-images">
+              <summary>
+                {t(
+                  '将影响 ' + confirm.images.length + ' 张图像卡',
+                  'Affected image cards · ' + confirm.images.length,
+                )}
+              </summary>
+              <ul>
+                {confirm.images.map((card, i) => (
+                  <li key={i}>
+                    {t(card.kind, { 新增: 'Added', 移除: 'Removed', 修改: 'Modified' }[card.kind])} ·{' '}
+                    {card.title}
+                    {card.removed > 0 && (
+                      <strong>
+                        {t(
+                          ' · ' + card.removed + ' 版将移至备份',
+                          ' · ' + card.removed + ' versions moved to backup',
+                        )}
+                      </strong>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
           <div className="row">
             <button className="minor" disabled={action.working} onClick={() => ask(undefined)}>
               {t('取消', 'Cancel')}
@@ -215,6 +256,12 @@ function Snapshots({ load }: Props) {
           {t('生成任务结束后可恢复快照。', 'Restore snapshots once rendering finishes.')}
         </p>
       )}
+      <p className="studio-note">
+        {t(
+          '编辑时每 15 分钟至多备份一次，保留最近 10 份自动历史。手动快照和恢复前备份会单独保留。',
+          'Before editing, up to one backup every 15 minutes. The last 10 automatic copies are kept separately from named and recovery snapshots.',
+        )}
+      </p>
       {rows?.length === 0 && (
         <div className="studio-empty">
           <History />
@@ -230,20 +277,32 @@ function Snapshots({ load }: Props) {
             <History />
           </span>
           <div>
-            <strong>{r.name}</strong>
+            <strong>
+              {r.source === 'periodic' ? r.name.replace('自动历史', t('自动历史', 'Edit history')) : r.name}
+            </strong>
             <small>
               {when(r.created)} · {r.clips} / {r.shots} {t('镜有成片', 'ready')}
             </small>
           </div>
           <button
             className="minor"
-            disabled={action.working || !!busy || !!confirm}
+            disabled={!r.shots || action.working || !!busy || !!confirm}
             onClick={(e) => {
-              ask(r)
+              selectSingle(r)
               e.currentTarget.closest('.panel-body')?.scrollTo(0, 0)
             }}
           >
-            {t('恢复', 'Restore')}
+            {t('单镜恢复', 'One shot')}
+          </button>
+          <button
+            className="minor"
+            disabled={action.working || !!busy || !!confirm}
+            onClick={(e) => {
+              preview(r)
+              e.currentTarget.closest('.panel-body')?.scrollTo(0, 0)
+            }}
+          >
+            {t('恢复整集', 'Whole episode')}
           </button>
         </div>
       ))}
@@ -279,15 +338,22 @@ function Storage({ add, refresh }: Props) {
   useEffect(() => {
     void scan()
   }, [])
-  const items = report?.items || []
+  const items = useMemo(
+    () =>
+      report?.items.map((item) => ({
+        ...item,
+        refs: item.refs.map((ref) => ref.replace(/^[^·]+(?= · )/, (name) => statusLabel(name))),
+      })) || [],
+    [report],
+  )
   const index = new Map(assets.map((a) => [a.id, a]))
   const sum = (list: typeof items) => list.reduce((s, a) => s + a.bytes, 0)
   const total = sum(items)
   const unused = items.filter((a) => !a.refs.length && !a.missing)
   const kinds = [
-    { key: 'video', label: '视频', icon: Video },
-    { key: 'image', label: '图片', icon: Photo },
-    { key: 'audio', label: '音频', icon: Music },
+    { key: 'video', label: t('视频', 'Video'), icon: Video },
+    { key: 'image', label: t('图片', 'Images'), icon: Photo },
+    { key: 'audio', label: t('音频', 'Audio'), icon: Music },
   ].map((item) => ({ ...item, size: sum(items.filter((a) => index.get(a.id)?.kind === item.key)) }))
   const visible = (filter === 'unused' ? unused : items).filter((a) => {
     const file = index.get(a.id)
@@ -300,10 +366,12 @@ function Storage({ add, refresh }: Props) {
     <>
       <div className="disk-summary">
         <div className="studio-line">
-          <strong>本机媒体 · {bytes(total)}</strong>
+          <strong>
+            {t('本机媒体 ·', 'Local media ·')} {bytes(total)}
+          </strong>
           <button className="minor" disabled={action.working} onClick={scan}>
             <RefreshCw />
-            重新扫描
+            {t('重新扫描', 'Rescan')}
           </button>
         </div>
         <div className="disk-track">
@@ -321,39 +389,48 @@ function Storage({ add, refresh }: Props) {
         </div>
         {report && (
           <p>
-            磁盘可用 {bytes(report.available)} / {bytes(report.total)}　·　未引用 {unused.length} 份，共{' '}
-            {bytes(sum(unused))}
+            {t('磁盘可用', 'Available')} {bytes(report.available)} / {bytes(report.total)}　
+            {t('·　未引用', '· Unused')} {unused.length}{' '}
+            {t('份，共', unused.length === 1 ? 'file totaling' : 'files totaling')} {bytes(sum(unused))}
           </p>
         )}
         {!!report?.exports && (
-          <small>另有本机导出文件 {bytes(report.exports)}，单独存放在 data/exports 中。</small>
+          <small>
+            {t('另有本机导出文件', 'Local exports use another')} {bytes(report.exports)}
+            {t('，单独存放在 data/exports 中。', ', stored separately in data/exports.')}
+          </small>
         )}
       </div>
       <p>
-        统计所有画布的本地媒体，同一文件只计一次。已检查画布、生成记录、快照、模板和未结束的队列。未引用的素材仍留在库中。
+        {t(
+          '统计所有画布的本地媒体，同一文件只计一次。已检查画布、生成记录、快照、模板和未结束的队列。未引用的素材仍留在库中。',
+          'Each local file is counted once across all canvases. References include renders, snapshots, templates and unfinished queues. Unused files stay in your library.',
+        )}
       </p>
       {action.alert}
       <div className="disk-filters">
         <div className="studio-tabs">
-          {[['all', '全部'], ['unused', '未引用'], ...kinds.map((k) => [k.key, k.label])].map(
-            ([k, label]) => (
-              <button
-                key={k}
-                aria-pressed={filter === k}
-                onClick={() => {
-                  select(k)
-                  more(40)
-                }}
-              >
-                {label}
-              </button>
-            ),
-          )}
+          {[
+            ['all', t('全部', 'All')],
+            ['unused', t('未引用', 'Unused')],
+            ...kinds.map((k) => [k.key, k.label]),
+          ].map(([k, label]) => (
+            <button
+              key={k}
+              aria-pressed={filter === k}
+              onClick={() => {
+                select(k)
+                more(40)
+              }}
+            >
+              {label}
+            </button>
+          ))}
         </div>
         <input
           type="search"
-          placeholder="搜索名称或引用来源"
-          aria-label="搜索名称或引用来源"
+          placeholder={t('搜索名称或引用来源', 'Search names or references')}
+          aria-label={t('搜索名称或引用来源', 'Search names or references')}
           value={search}
           onChange={(e) => {
             query(e.target.value)
@@ -362,7 +439,12 @@ function Storage({ add, refresh }: Props) {
         />
       </div>
       <small>
-        {action.working ? '正在扫描…' : visible.length + ' 份 · ' + bytes(sum(visible)) + ' · 从大到小'}
+        {action.working
+          ? t('正在扫描…', 'Scanning…')
+          : visible.length +
+            t(' 份 · ', visible.length === 1 ? ' file · ' : ' files · ') +
+            bytes(sum(visible)) +
+            t(' · 从大到小', ' · Largest first')}
       </small>
       {visible.slice(0, limit).map((item) => {
         const a = index.get(item.id)
@@ -370,7 +452,7 @@ function Storage({ add, refresh }: Props) {
         return (
           <div className="disk-item" key={item.id}>
             <button
-              title="预览素材"
+              title={t('预览素材', 'Preview media')}
               className="disk-thumb"
               disabled={item.missing}
               onClick={() => open({ type: 'media', id: a.id })}
@@ -380,25 +462,34 @@ function Storage({ add, refresh }: Props) {
             <div>
               <strong title={a.name}>{a.name}</strong>
               {item.missing ? (
-                <small>文件缺失</small>
+                <small>{t('文件缺失', 'File missing')}</small>
               ) : item.refs.length ? (
                 <details>
                   <summary>
-                    {item.refs.length} 处引用 · {item.refs[0]}
+                    {item.refs.length}{' '}
+                    {t('处引用 ·', item.refs.length === 1 ? 'reference ·' : 'references ·')} {item.refs[0]}
                   </summary>
                   {item.refs.map((r) => (
                     <small key={r}>{r}</small>
                   ))}
                 </details>
               ) : (
-                <small>未引用</small>
+                <small>{t('未引用', 'Unused')}</small>
               )}
             </div>
             <b>{bytes(item.bytes)}</b>
-            <Button title="下载素材" disabled={item.missing} onClick={() => download(a.url, a.name)}>
+            <Button
+              title={t('下载素材', 'Download media')}
+              disabled={item.missing}
+              onClick={() => download(a.url, a.name)}
+            >
               <Download />
             </Button>
-            <Button title="加入当前画布" disabled={item.missing} onClick={() => add(a)}>
+            <Button
+              title={t('加入当前画布', 'Add to this canvas')}
+              disabled={item.missing}
+              onClick={() => add(a)}
+            >
               <Plus />
             </Button>
           </div>
@@ -406,20 +497,25 @@ function Storage({ add, refresh }: Props) {
       })}
       {visible.length > limit && (
         <button className="minor block" onClick={() => more(limit + 40)}>
-          显示更多
+          {t('显示更多', 'Show more')}
         </button>
       )}
-      {!action.working && !visible.length && report && <div className="studio-empty">没有符合条件的素材</div>}
+      {!action.working && !visible.length && report && (
+        <div className="studio-empty">{t('没有符合条件的素材', 'No matching media')}</div>
+      )}
     </>
   )
 }
 
 type Frame = { file: File; url: string; index: number; count: number; time: number; name: string }
 function Frames({ panel, add }: Props) {
-  const { graph, assets, runs } = useContext(Studio)
+  const { graph, assets, runs, limits } = useContext(Studio)
   const video = useRef<HTMLVideoElement>(null)
   const asset = assets.find((a) => a.id === panel.id && a.kind === 'video')
-  const shots = useMemo(() => timeline(graph, assets, runs, loadOrder(graph)).shots, [graph, assets, runs])
+  const shots = useMemo(
+    () => timeline(graph, assets, runs, loadOrder(graph), 'all').shots,
+    [graph, assets, runs],
+  )
   const from = shots.findIndex((s) => s.id === panel.owner)
   const [target, choose] = useState(from >= 0 ? shots[from + 1]?.id || '' : '')
   const [frame, show] = useState<Frame>()
@@ -428,15 +524,16 @@ function Frames({ panel, add }: Props) {
   const action = useAction()
   const refs = inputs(graph, target, assets, runs)
   const pictures = refs.filter((r) => r.kind === 'image').length
-  const full = pictures >= 9 || refs.filter((r) => r.kind !== 'text').length >= 12
-  const source = shots[from]?.title || asset?.title || '视频'
+  const full =
+    pictures >= limits.maxImages || refs.filter((r) => r.kind !== 'text').length >= limits.maxReferences
+  const source = shots[from]?.title || asset?.title || t('视频', 'Video')
   useEffect(
     () => () => {
       if (frame) URL.revokeObjectURL(frame.url)
     },
     [frame],
   )
-  function extract(pos: string, t = 0) {
+  function extract(pos: string, at = 0) {
     if (!asset) return
     video.current?.pause()
     select(pos)
@@ -445,16 +542,20 @@ function Frames({ panel, add }: Props) {
       const res = await fetch('/api/frame', {
         method: 'POST',
         headers: { 'X-Canvas': '1', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ assetId: asset.id, position: pos, time: t }),
+        body: JSON.stringify({ assetId: asset.id, position: pos, time: at }),
       })
-      if (!res.ok) throw Error((await res.json()).error || '取帧失败')
+      if (!res.ok) throw Error((await res.json()).error || t('取帧失败', 'Frame capture failed'))
       const index = Number(res.headers.get('x-frame-index')),
         count = Number(res.headers.get('x-frame-count')),
         time = Number(res.headers.get('x-frame-time'))
       const name =
         source.slice(0, 45) +
         ' · ' +
-        (pos === 'first' ? '首帧' : pos === 'last' ? '尾帧' : time.toFixed(3) + ' 秒')
+        (pos === 'first'
+          ? t('首帧', 'First frame')
+          : pos === 'last'
+            ? t('尾帧', 'Last frame')
+            : time.toFixed(3) + t(' 秒', ' s'))
       const file = new File(
         [await res.blob()],
         'frame-' + asset.id.slice(0, 12) + '-' + (index + 1) + '.png',
@@ -467,14 +568,14 @@ function Frames({ panel, add }: Props) {
   useEffect(() => {
     extract(position, time)
   }, [])
-  if (!asset) return <p>找不到当前视频。</p>
+  if (!asset) return <p>{t('找不到当前视频。', 'This video is unavailable.')}</p>
   const current = () => extract('time', video.current?.currentTime ?? time)
   return (
     <>
       <div className="studio-line">
         <strong>{source}</strong>
         <small>
-          {asset.width} × {asset.height} · {asset.duration?.toFixed(2)} 秒
+          {asset.width} × {asset.height} · {asset.duration?.toFixed(2)} {t('秒', 's')}
         </small>
       </div>
       <div className="frame-grid">
@@ -490,28 +591,31 @@ function Frames({ panel, add }: Props) {
               e.currentTarget.currentTime = frame?.time ?? panel.time ?? 0
             }}
           />
-          <small>拖动视频进度条定位 · {time.toFixed(3)} 秒</small>
+          <small>
+            {t('拖动视频进度条定位 ·', 'Drag the video seek bar to choose a frame ·')} {time.toFixed(3)}{' '}
+            {t('秒', 's')}
+          </small>
         </div>
         <div>
           <div className="frame-preview">
             {frame ? (
-              <img alt="取帧预览" src={frame.url} />
+              <img alt={t('取帧预览', 'Frame preview')} src={frame.url} />
             ) : action.working ? (
               <LoaderCircle className="spin" />
             ) : (
-              '等待取帧'
+              t('等待取帧', 'Waiting for frame')
             )}
           </div>
           <small>
             {frame
-              ? '第 ' +
+              ? t('第 ', 'Frame ') +
                 (frame.index + 1) +
                 ' / ' +
                 frame.count +
-                ' 帧 · ' +
+                t(' 帧 · ', ' · ') +
                 frame.time.toFixed(3) +
-                ' 秒 · PNG'
-              : '取帧预览'}
+                t(' 秒 · PNG', ' s · PNG')
+              : t('取帧预览', 'Frame preview')}
           </small>
         </div>
       </div>
@@ -524,7 +628,7 @@ function Frames({ panel, add }: Props) {
               aria-pressed={pos === position}
               onClick={() => (pos === 'time' ? current() : extract(pos))}
             >
-              {['首帧', '尾帧', '截取当前帧'][i]}
+              {[t('首帧', 'First frame'), t('尾帧', 'Last frame'), t('截取当前帧', 'Current frame')][i]}
             </button>
           ))}
         </div>
@@ -534,27 +638,43 @@ function Frames({ panel, add }: Props) {
           onClick={() => frame && download(frame.url, frame.name + '.png')}
         >
           <Download />
-          下载 PNG
+          {t('下载 PNG', 'Download PNG')}
         </button>
       </div>
       <label className="studio-label">
-        添加到
-        <select aria-label="取帧目标" value={target} onChange={(e) => choose(e.target.value)}>
-          <option value="">仅添加图片到画布</option>
+        {t('添加到', 'Add to')}
+        <select
+          aria-label={t('取帧目标', 'Frame destination')}
+          value={target}
+          onChange={(e) => choose(e.target.value)}
+        >
+          <option value="">{t('仅添加图片到画布', 'Add image to canvas only')}</option>
           {shots.map((s, i) => (
             <option value={s.id} key={s.id}>
               {s.title}
-              {from >= 0 && i === from + 1 ? ' · 下一镜' : ''}
+              {from >= 0 && i === from + 1 ? t(' · 下一镜', ' · Next shot') : ''}
             </option>
           ))}
         </select>
       </label>
       {full ? (
-        <p className="studio-error">目标镜头已达到参考数量上限，请换一镜或仅添加图片。</p>
+        <p className="studio-error">
+          {t(
+            '目标镜头已达到参考数量上限，请换一镜或仅添加图片。',
+            'This shot has reached its reference limit. Choose another shot or add the image to the canvas.',
+          )}
+        </p>
       ) : (
         <p>
-          {target ? '作为图' + (pictures + 1) + ' 接入，保留原有提示词和参考顺序。' : ''}
-          生成时作为普通图片参考。工程包会包含来源视频。
+          {target
+            ? t('作为图', 'Connect as 图') +
+              (pictures + 1) +
+              t(' 接入，保留原有提示词和参考顺序。', '. Keep the prompt and existing reference order. ')
+            : ''}
+          {t(
+            '生成时作为普通图片参考。工程包会包含来源视频。',
+            'This frame works like any image reference. Project exports include the source video.',
+          )}
         </p>
       )}
       {action.alert}
@@ -574,7 +694,7 @@ function Frames({ panel, add }: Props) {
         }
       >
         <Camera />
-        {target ? '添加并连接镜头' : '添加到画布'}
+        {target ? t('添加并连接镜头', 'Add and connect') : t('添加到画布', 'Add to canvas')}
       </button>
     </>
   )
@@ -592,7 +712,7 @@ function randomSeeds(count: number, used: Set<number>) {
 }
 function Variants({ panel, start, adopt, health, refresh }: Props) {
   const { graph, assets, runs, takes, busy, queue, open } = useContext(Studio)
-  const shots = timeline(graph, assets, runs, loadOrder(graph)).shots
+  const shots = timeline(graph, assets, runs, loadOrder(graph), 'all').shots
   const last = queue?.projectId === graph.id && queue.variants ? queue : undefined
   const [id, pick] = useState(
     () => shots.find((s) => s.id === (panel.id || last?.items[0].nodeId))?.id || shots[0]?.id || '',
@@ -604,7 +724,7 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
     new Set([input?.seed ?? 0, ...runs.filter((r) => r.nodeId === id).map((r) => r.input.seed)])
   const [seeds, setSeeds] = useState(() => randomSeeds(3, used()))
   const [parallel, limit] = useState(1)
-  const [config, connection] = useState<{ base: string; model: string }>()
+  const [config, connection] = useState<{ base: string; model: string; connection: Connection }>()
   const [group, select] = useState(last?.items[0].nodeId === id ? last.id : '')
   const [preview, review] = useState<BatchRequest>()
   const action = useAction()
@@ -615,7 +735,7 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
   )
   const groups = Array.from(new Set([...(last?.items[0].nodeId === id ? [last.id] : []), ...history]))
   useEffect(() => {
-    api<{ base: string; model: string }>('settings')
+    api<{ base: string; model: string; connection: Connection }>('settings')
       .then(connection)
       .catch((e) => action.error(message(e)))
   }, [])
@@ -631,20 +751,36 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
         progress: r.progress,
         error: r.error,
       }))
-  if (!input || !shot) return <p>请先在画布添加视频生成镜头。</p>
+  if (!input || !shot)
+    return <p>{t('请先在画布添加视频生成镜头。', 'Add a video shot to the canvas first.')}</p>
   const numbers = seeds.map(Number)
   const issue =
-    check(input, assets) ||
+    videoProblem(
+      input,
+      assets,
+      config?.connection?.protocol,
+      config?.connection?.revision === health?.connection?.revision ? health?.limits : undefined,
+    ) ||
     (!seeds.every((v, i) => /^\d+$/.test(v) && Number.isSafeInteger(numbers[i]))
-      ? '种子需为非负安全整数'
+      ? t('种子需为非负安全整数', 'Use a nonnegative safe integer for each seed.')
       : new Set(numbers).size !== numbers.length
-        ? '请为每条候选填写不同的种子'
+        ? t('请为每条候选填写不同的种子', 'Use a different seed for each candidate.')
         : '')
   const repeated = numbers.filter((seed) =>
-    take?.versions.some((v) => v.run && !inputChanges(v.run.input, { ...input, seed }).length),
+    take?.versions.some(
+      (v) =>
+        v.run &&
+        sameModel(v.run, config?.connection) &&
+        !inputChanges(v.run.input, { ...input, seed }).length,
+    ),
   )
-  const unresolved = needsReview(runs.find((r) => r.nodeId === id))
-  const ready = config && health?.ok && config.base === health.endpoint
+  const unresolved = unresolvedRun(runs, id)
+  const ready =
+    config &&
+    health?.ok &&
+    !health.changed &&
+    config.base === health.endpoint &&
+    config.connection?.revision === health.connection?.revision
   function resize(n: number) {
     setSeeds([
       ...seeds.slice(0, n),
@@ -664,7 +800,7 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
     if (!preview || !ready || issue) return
     if (inputChanges(preview.items[0].expected, input!).length) {
       review(undefined)
-      action.error('镜头输入有变化，请重新预检')
+      action.error(t('镜头输入有变化，请重新预检', 'Shot inputs changed. Run preflight again.'))
       return
     }
     void action.run(async () => {
@@ -678,7 +814,7 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
     <>
       <div className="variant-toolbar">
         <select
-          aria-label="试片镜头"
+          aria-label={t('试片镜头', 'Trial shot')}
           value={id}
           disabled={!!preview || action.working}
           onChange={(e) => changeOwner(e.target.value)}
@@ -691,15 +827,15 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
         </select>
         {!!groups.length && !preview && (
           <select
-            aria-label="试片批次"
+            aria-label={t('试片批次', 'Trial batch')}
             disabled={action.working}
             value={group}
             onChange={(e) => select(e.target.value)}
           >
-            <option value="">新建试片</option>
+            <option value="">{t('新建试片', 'New trials')}</option>
             {groups.map((k) => (
               <option key={k} value={k}>
-                {last?.id === k && batchActive(last) ? '进行中 · ' : ''}
+                {last?.id === k && batchActive(last) ? t('进行中 · ', 'Running · ') : ''}
                 {when(last?.id === k ? last.created : runs.find((r) => r.queueId === k)?.created || 0)}
               </option>
             ))}
@@ -713,18 +849,18 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
             <strong>
               {active
                 ? current?.status === 'paused'
-                  ? '试片已暂停'
-                  : '试片进行中'
+                  ? t('试片已暂停', 'Trials paused')
+                  : t('试片进行中', 'Rendering trials')
                 : waiting
-                  ? '正在核对提交结果'
-                  : '候选成片'}{' '}
+                  ? t('正在核对提交结果', 'Checking submission')
+                  : t('候选成片', 'Candidates')}{' '}
               · {candidates.filter((c) => c.status === 'completed').length} / {candidates.length}
             </strong>
             <div className="row">
               {current && active && (
                 <button className="minor" onClick={() => open({ type: 'queue' })}>
                   <ListVideo />
-                  管理队列
+                  {t('管理队列', 'Manage queue')}
                 </button>
               )}
               {!active && (
@@ -736,14 +872,14 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
                   }}
                 >
                   <Plus />
-                  新建试片
+                  {t('新建试片', 'New trials')}
                 </button>
               )}
             </div>
           </div>
           {waiting && (
             <button className="minor" onClick={() => void action.run(refresh)}>
-              刷新状态
+              {t('刷新状态', 'Refresh')}
             </button>
           )}
           <div className="candidate-grid">
@@ -756,25 +892,29 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
                   .findIndex((t) => take?.versions.find((x) => x.id === t.jobId)?.asset.id === v.asset.id)
               const label =
                 c.status === 'waiting'
-                  ? '等待提交'
+                  ? t('等待提交', 'Waiting')
                   : c.status === 'skipped'
-                    ? '已跳过'
+                    ? t('已跳过', 'Skipped')
                     : c.status === 'failed'
-                      ? '未完成'
+                      ? t('未完成', 'Incomplete')
                       : c.status === 'completed'
-                        ? '正在加载成片'
+                        ? t('正在加载成片', 'Loading video')
                         : c.status === 'running'
-                          ? '正在生成'
-                          : c.status === 'paused' || c.status === 'uncertain'
-                            ? '请核对任务'
-                            : '正在提交'
+                          ? t('正在生成', 'Rendering')
+                          : c.status === 'download_failed'
+                            ? t('成片待下载', 'Download pending')
+                            : c.status === 'paused' || c.status === 'uncertain'
+                              ? t('请核对任务', 'Check job')
+                              : t('正在提交', 'Submitting')
               return (
                 <section className="studio-card candidate" key={i}>
                   <div className="studio-line">
-                    <strong>候选 {i + 1}</strong>
+                    <strong>
+                      {t('候选', 'Candidate')} {i + 1}
+                    </strong>
                     <small>
-                      {v?.label}
-                      {v?.current ? ' · 使用中' : ''}
+                      {takeLabel(v?.label)}
+                      {v?.current ? t(' · 使用中', ' · In use') : ''}
                     </small>
                   </div>
                   {v ? (
@@ -786,15 +926,19 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
                       {c.status === 'running' && c.progress ? ' ' + c.progress + '%' : ''}
                     </div>
                   )}
-                  <small>种子 {c.seed}</small>
+                  <small>
+                    {t('种子', 'Seed')} {c.seed}
+                  </small>
                   {same !== undefined && same >= 0 && (
-                    <small className="studio-note">与候选 {same + 1} 文件相同</small>
+                    <small className="studio-note">
+                      {t('与候选 ' + (same + 1) + ' 文件相同', 'Same file as candidate ' + (same + 1))}
+                    </small>
                   )}
-                  {c.error && <p className="studio-error">{c.error}</p>}
+                  {c.error && <p className="studio-error">{statusLabel(c.error)}</p>}
                   {v?.run && (
                     <button className="minor block" disabled={!!busy} onClick={() => adopt(id, v.run!)}>
                       <Check />
-                      采用画面和种子
+                      {t('采用画面和种子', 'Use take and seed')}
                     </button>
                   )}
                 </section>
@@ -802,13 +946,18 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
             })}
           </div>
           <div className="studio-line">
-            <p>采用后更新当前成片和种子，保留其他输入和所有版本。</p>
+            <p>
+              {t(
+                '采用后更新当前成片和种子，保留其他输入和所有版本。',
+                'Choosing a candidate updates the selected take and seed. Other inputs and all versions stay intact.',
+              )}
+            </p>
             <button
               className="minor"
               disabled={(take?.versions.length || 0) < 2}
               onClick={() => open({ type: 'compare', id })}
             >
-              双版本对比
+              {t('双版本对比', 'Compare versions')}
             </button>
           </div>
         </>
@@ -822,10 +971,11 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
             )}
             <section>
               <strong>
-                {input.ratio}　·　{input.duration} 秒　·　{input.steps} 步　·　{input.files.length} 份参考
+                {input.ratio} · {input.duration} {t('秒', 's')} · {input.steps} {t('步', 'steps')} ·{' '}
+                {input.files.length} {t('份参考', input.files.length === 1 ? 'reference' : 'references')}
               </strong>
               <details>
-                <summary>核对提示词和参考素材</summary>
+                <summary>{t('核对提示词和参考素材', 'Check prompt and references')}</summary>
                 <p>{input.prompt}</p>
                 {input.files.map((f) => (
                   <small key={f.label}>
@@ -839,29 +989,29 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
             <>
               <div className="variant-settings">
                 <label>
-                  候选数量
+                  {t('候选数量', 'Candidates')}
                   <select
-                    aria-label="候选数量"
+                    aria-label={t('候选数量', 'Number of candidates')}
                     value={seeds.length}
                     onChange={(e) => resize(Number(e.target.value))}
                   >
                     {[2, 3, 4, 5, 6].map((n) => (
                       <option key={n} value={n}>
-                        {n} 条
+                        {n} {t('条', 'candidates')}
                       </option>
                     ))}
                   </select>
                 </label>
                 <label>
-                  同时提交
+                  {t('同时提交', 'Concurrency')}
                   <select
-                    aria-label="同时提交"
+                    aria-label={t('同时提交', 'Concurrency')}
                     value={parallel}
                     onChange={(e) => limit(Number(e.target.value))}
                   >
                     {[1, 2, 3].slice(0, seeds.length).map((n) => (
                       <option key={n} value={n}>
-                        {n === 1 ? '1 条 · 串行' : n + ' 条 · 并发'}
+                        {n === 1 ? t('1 条 · 串行', '1 · Sequential') : n + t(' 条 · 并发', ' · Parallel')}
                       </option>
                     ))}
                   </select>
@@ -871,15 +1021,15 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
                   onClick={() => setSeeds(randomSeeds(seeds.length, new Set([...used(), ...numbers])))}
                 >
                   <Dices />
-                  随机换一组
+                  {t('随机换一组', 'Randomize seeds')}
                 </button>
               </div>
               <div className="seed-grid">
                 {seeds.map((s, i) => (
                   <label key={i}>
-                    候选 {i + 1}
+                    {t('候选', 'Candidate')} {i + 1}
                     <input
-                      aria-label={'种子 ' + (i + 1)}
+                      aria-label={t('种子 ', 'Seed ') + (i + 1)}
                       value={s}
                       inputMode="numeric"
                       maxLength={16}
@@ -888,48 +1038,75 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
                   </label>
                 ))}
               </div>
-              <p>仅改变种子。建议单卡使用串行。并发会同时提交多条任务，模型服务决定实际并行数量。</p>
+              <p>
+                {t(
+                  '仅改变种子。建议单卡使用串行。并发会同时提交多条任务，模型服务决定实际并行数量。',
+                  'Only the seed changes. For one GPU, start with sequential jobs. The model service controls how many requests run at once.',
+                )}
+              </p>
             </>
           ) : (
             <div className="studio-card variant-confirm">
               <strong>
-                将向 {config?.model || health?.model || '默认模型'} 提交 {seeds.length} 条任务
+                {t('将向', 'Send to')} {config?.model || health?.model || t('默认模型', 'Default model')}{' '}
+                {t('提交', '·')} {seeds.length} {t('条任务', 'jobs')}
               </strong>
               <p>
-                {config?.base}　·　{parallel === 1 ? '逐条生成' : parallel + ' 路并发'}　·　合计{' '}
-                {seeds.length * input.duration} 秒视频
+                {config?.base} ·{' '}
+                {parallel === 1 ? t('逐条生成', 'Sequential') : parallel + t(' 路并发', ' in parallel')} ·{' '}
+                {t('合计', 'Total')} {seeds.length * input.duration} {t('秒视频', 's of video')}
               </p>
-              <p>种子　{seeds.join(' · ')}</p>
-              <p>每条都会占用算力。提交前自动保存整集快照。已有成片会保持选中，完成后可在这里选版。</p>
+              <p>
+                {t('种子', 'Seeds')}　{seeds.join(' · ')}
+              </p>
+              <p>
+                {t(
+                  '每条都会占用算力。提交前自动保存整集快照。已有成片会保持选中，完成后可在这里选版。',
+                  'Each job uses compute. A snapshot is saved before submission. The current take stays selected until you choose a candidate.',
+                )}
+              </p>
             </div>
           )}
           {!!repeated.length && (
-            <p className="studio-note">种子 {repeated.join('、')} 已用相同输入生成过，可返回换种子。</p>
+            <p className="studio-note">
+              {t('种子', 'Seeds')} {repeated.join(t('、', ', '))}{' '}
+              {t(
+                '已用相同输入生成过，可返回换种子。',
+                'already rendered with these inputs. Go back to change them.',
+              )}
+            </p>
           )}
-          {issue && <p className="studio-error">{issue}</p>}
+          {issue && <p className="studio-error">{statusLabel(issue)}</p>}
           {unresolved && (
             <button className="minor" onClick={() => open({ type: 'history', id })}>
-              有未确认的任务，先查看生成记录
+              {unresolved.status === 'download_failed'
+                ? t('请到生成记录重新下载成片', 'Retry download in render history')
+                : t('有未确认的任务，先查看生成记录', 'Check the previous job in render history first')}
             </button>
           )}
           {busy && !action.working && (
-            <p className="studio-note">工作区有进行中的任务，请等队列结束后再试。</p>
+            <p className="studio-note">
+              {t('工作区有进行中的任务，请等队列结束后再试。', 'Wait for the active queue to finish.')}
+            </p>
           )}
           {!ready && (
             <button className="minor" onClick={() => open({ type: 'settings' })}>
-              请先检查模型连接
+              {t('请先检查模型连接', 'Check the model connection first')}
             </button>
           )}
           <div className="studio-line">
             <small>
               {action.working
-                ? '正在提交，请稍候…'
-                : seeds.length + ' 条候选 · 共 ' + seeds.length * input.duration + ' 秒'}
+                ? t('正在提交，请稍候…', 'Submitting…')
+                : seeds.length +
+                  t(' 条候选 · 共 ', ' candidates · ') +
+                  seeds.length * input.duration +
+                  t(' 秒', ' s')}
             </small>
             <div className="row">
               {preview && (
                 <button className="minor" disabled={action.working} onClick={() => review(undefined)}>
-                  返回调整
+                  {t('返回调整', 'Back to settings')}
                 </button>
               )}
               <button
@@ -944,13 +1121,16 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
                       review({
                         id: uid(),
                         endpoint: config.base,
+                        connection: config.connection,
                         model: config.model,
                         items: [{ nodeId: id, expected: input }],
                         variants: { seeds: numbers, parallel },
                       })
                 }
               >
-                {preview ? '确认生成 ' + seeds.length + ' 条' : '预检试片'}
+                {preview
+                  ? t('确认生成 ', 'Render ') + seeds.length + t(' 条', ' candidates')
+                  : t('预检试片', 'Run preflight')}
                 <ArrowRight />
               </button>
             </div>
@@ -963,9 +1143,9 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
 
 const tools = {
   snapshots: { title: t('整集快照', 'Snapshots'), icon: History, component: Snapshots },
-  storage: { title: '素材空间', icon: HardDrive, component: Storage },
-  frame: { title: '视频取帧', icon: Camera, component: Frames },
-  variants: { title: '多种子试片', icon: Layers, component: Variants },
+  storage: { title: t('素材空间', 'Storage'), icon: HardDrive, component: Storage },
+  frame: { title: t('视频取帧', 'Capture frame'), icon: Camera, component: Frames },
+  variants: { title: t('多种子试片', 'Seed trials'), icon: Layers, component: Variants },
 }
 export default function StudioTools(props: Props) {
   const type = props.panel.type as keyof typeof tools

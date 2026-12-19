@@ -1,6 +1,7 @@
 import { BlobReader, BlobWriter, ZipReader, ZipWriter } from '@zip.js/zip.js/index-native.js'
 import { validId, validateGraph } from './graph.mjs'
 import { remapPackage } from './archive.mjs'
+import { templateKind, templateSummary, validateTemplatePackage } from './templatePackage.mjs'
 
 const MiB = 1024 ** 2
 const limit = 2 * 1024 * MiB
@@ -28,7 +29,7 @@ export async function writePackage(doc, read, progress = (_current, _total) => {
   return blob
 }
 
-export async function readPackage(file, save, progress = (_current, _total) => {}) {
+async function withPackage(file, template, use) {
   if (file.size > limit) throw Error(tooLarge)
   const zip = new ZipReader(new BlobReader(file), options)
   try {
@@ -50,6 +51,9 @@ export async function readPackage(file, save, progress = (_current, _total) => {
     const metadata = entries.get('canvas.json')
     if (!metadata || metadata.uncompressedSize > manifestLimit) throw Error('工程清单不存在或过大')
     const doc = JSON.parse(await (await metadata.getData(new BlobWriter(), options)).text())
+    if (template && doc.kind !== templateKind)
+      throw Error('请选择模板包（.frameislet-template.zip）。工程包请从画布菜单导入。')
+    if (!template && doc.kind === templateKind) throw Error('这是模板包，请在「模板库」中选择「导入模板」。')
     if (
       ![1, 2].includes(doc.version) ||
       !Array.isArray(doc.media) ||
@@ -72,10 +76,34 @@ export async function readPackage(file, save, progress = (_current, _total) => {
       if (entry.uncompressedSize > (m.generated ? 512 : 30) * MiB) throw Error('工程包单个素材过大')
       ids.set(m.id, m.id)
     }
+    if (template) {
+      if (entries.size !== doc.media.length + 1) throw Error('模板包包含清单之外的文件')
+      doc.graph = validateTemplatePackage(doc)
+    }
     // Verify all cross-references before importing a single asset.
     remapPackage(doc, ids)
+    return await use(doc, entries, ids, bytes - metadata.uncompressedSize)
+  } finally {
+    await zip.close()
+  }
+}
+
+// Inspection is read-only. No verification or upload calls until confirmation.
+export function inspectTemplate(file) {
+  return withPackage(file, true, (doc, _entries, _ids, bytes) =>
+    templateSummary(doc.graph, doc.media.length, bytes),
+  )
+}
+
+/** @param {(ids:string[])=>Promise<string[]>} [verify] */
+export async function readPackage(file, save, progress = (_current, _total) => {}, verify, template = false) {
+  return withPackage(file, template, async (doc, entries, ids) => {
+    const verified = verify
+      ? new Set(await verify([...ids.keys()].filter((id) => /^[a-f0-9]{64}$/.test(id))))
+      : new Set()
     for (const [i, m] of doc.media.entries()) {
       progress(i + 1, doc.media.length)
+      if (verified.has(m.id)) continue
       const entry = entries.get('media/' + m.id)
       const id = await save(m, () => entry.getData(new BlobWriter(), options))
       if (!validId(id) || (/^[a-f0-9]{64}$/.test(m.id) && m.id !== id))
@@ -83,7 +111,5 @@ export async function readPackage(file, save, progress = (_current, _total) => {
       ids.set(m.id, id)
     }
     return remapPackage(doc, ids)
-  } finally {
-    await zip.close()
-  }
+  })
 }

@@ -69,6 +69,11 @@ export function EnglishGuide() {
         generator. Press G to create a branch from a selection. Press L to lock positions. Hold Alt while
         dragging to skip snapping.
       </p>
+      <h4>Create a reference image</h4>
+      <p>
+        Press I to add an image generator. Configure the separate image service in model settings. The first
+        image is selected automatically. New versions stay in the gallery until you choose one.
+      </p>
       <h4>Prepare a shot</h4>
       <p>
         Press Enter to edit a selected shot. Use @ to insert references. Check the assembled prompt before

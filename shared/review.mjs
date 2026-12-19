@@ -1,5 +1,6 @@
 import { describeRun, isPending } from './generation.mjs'
 import { EMPTY, output, pinned } from './graph.mjs'
+import { editedCaption } from './cues.mjs'
 
 const fold = (value) => value.normalize('NFKC').toLowerCase()
 const compact = (value) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '')
@@ -21,10 +22,12 @@ export function reviewMatch(data, input, query) {
   if (!detail.length) return {}
   const fields = [
     ['对白', shot?.line],
+    ['字幕', editedCaption(data)],
     ['提示词', input.prompt],
     ['调度', shot?.staging],
     ['方向', shot?.direction],
     ['分组', data.frame?.name],
+    ['标签', data.marker?.label],
     ...input.files.map((f) => [f.label, f.title]),
   ]
   const needed = new Set(detail)

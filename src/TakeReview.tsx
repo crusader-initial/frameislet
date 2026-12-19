@@ -15,7 +15,7 @@ type Props = {
 export function TakeReview({ id, previewId, preview }: Props) {
   const { graph, takes } = useContext(Studio)
   const take = takes.get(id)
-  const shown = (take?.current?.finalized && take.versions.find((v) => v.id === previewId)) || take?.current
+  const shown = take?.versions.find((v) => v.id === previewId) || take?.current
   const result = graph.nodes.find((n) => n.id === take?.resultId)
   if (!take || !shown || !result) return null
   return (
@@ -43,7 +43,7 @@ function ReviewControls({
   current?: ShotVersion
   reset: () => void
 }) {
-  const { edit } = useContext(Studio)
+  const { edit, forkTake } = useContext(Studio)
   const noteId = useId()
   const [expanded, setExpanded] = useState<'note' | 'confirm'>()
   const reviewing = !shown.current
@@ -67,6 +67,13 @@ function ReviewControls({
       }}
     >
       <div className="take-review-bar">
+        <button
+          type="button"
+          title={t('从此版本创建试验分支', 'Create a trial from this take')}
+          onClick={() => data.owner && forkTake(data.owner, shown.id)}
+        >
+          {t('分支', 'Branch')}
+        </button>
         {reviewing && current ? (
           <button
             type="button"
@@ -138,7 +145,7 @@ function ReviewControls({
           {shown.finalized ? <UnlockKeyhole /> : <LockKeyhole />}
           {shown.finalized
             ? t('解除定稿', 'Unfinalize')
-            : reviewing
+            : reviewing && locked
               ? t('更换定稿', 'Replace final')
               : t('设为定稿', 'Set final')}
         </button>

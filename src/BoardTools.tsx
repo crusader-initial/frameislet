@@ -39,6 +39,7 @@ export function useBoardTools(
   notify: (msg: string) => void,
   current: string,
   setCurrent: (id: string) => void,
+  room?: string,
 ) {
   const flow = useReactFlow<Card>()
   const storage = 'frameislet-views-' + graph.id
@@ -68,7 +69,13 @@ export function useBoardTools(
   }, [graph.nodes, graph.edges, compact])
   const locked = useMemo(() => new Set(prefs.locked), [prefs.locked])
   const folded = useMemo(() => new Set(prefs.folded), [prefs.folded])
-  const hidden = useMemo(() => hiddenCards(graph.nodes, folded), [graph.nodes, folded])
+  const hidden = useMemo(
+    () =>
+      room
+        ? new Set(graph.nodes.filter((n) => n.data.frame?.id !== room).map((n) => n.id))
+        : hiddenCards(graph.nodes, folded),
+    [graph.nodes, folded, room],
+  )
   const fixed = (id: string) => locked.has(id) || hidden.has(id)
   const nodes = useMemo(
     () =>
@@ -530,7 +537,7 @@ export function FoldedGroup({
 }
 
 function Overview({ id, data }: Pick<Card, 'id' | 'data'>) {
-  const { assets, runs, takes, open, offline, attempt } = useContext(Studio)
+  const { assets, runs, takes, open, offline, attempt, images } = useContext(Studio)
   const { references } = useContext(BoardContext)
   const owner = data.owner || id
   const take = takes.get(owner)
@@ -552,9 +559,21 @@ function Overview({ id, data }: Pick<Card, 'id' | 'data'>) {
       <div className="board-cover">{asset ? <Thumb asset={asset} /> : <Icon />}</div>
       <div className="board-overview-name">
         <strong>{data.title}</strong>
-        {label && <small data-tone={state?.tone}>{label}</small>}
+        {data.paint ? (
+          <small>{images.labels[id] || t('图像生成', 'Image generator')}</small>
+        ) : (
+          label && <small data-tone={state?.tone}>{label}</small>
+        )}
       </div>
-      {shot ? (
+      {data.paint ? (
+        <button
+          className="nodrag"
+          title={t('编辑图像生成', 'Edit image generator')}
+          onClick={() => open({ type: 'paint', id })}
+        >
+          <Focus />
+        </button>
+      ) : shot ? (
         <button
           className="nodrag"
           title={t('编辑 ', 'Edit ') + data.title}

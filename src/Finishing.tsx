@@ -1,10 +1,9 @@
 import { t } from './language'
 import { useContext, useEffect, useRef, useState } from 'react'
-import { Captions, FileDown, Music, Upload } from 'lucide-react'
-import { audioBudget, decisions, editList, localTrack, subtitles } from '../shared/finishing.mjs'
+import { Music, Upload } from 'lucide-react'
+import { audioBudget, localTrack } from '../shared/finishing.mjs'
 import type { timeline } from '../shared/timeline.mjs'
 import { Studio } from './Nodes'
-import { download } from './model'
 
 type Track = { assetId: string; volume: number; file?: File }
 export type Mix = { enabled: boolean; source: number; voice: Track; music: Track }
@@ -23,6 +22,8 @@ export function mixProblem(mix: Mix) {
     return t('旁白与配乐合计不能超过 96 MiB', 'Voice and music files must total 96 MiB or less.')
   for (const key of keys) {
     const file = mix[key].file
+    if (mix[key].assetId === localTrack && !file)
+      return t('请重新选择缺失的音频，或改为不添加。', 'Reselect the missing audio file or choose None.')
     if (file && (!file.size || !/[.](wav|mp3)$/i.test(file.name)))
       return t('请选择非空的 WAV 或 MP3 文件', 'Choose a nonempty WAV or MP3 file.')
   }
@@ -92,7 +93,9 @@ function TrackPicker({ name, track, change }: { name: string; track: Track; chan
             {t('不添加', 'No ')}
             {name}
           </option>
-          {track.file && <option value={localTrack}>{track.file.name}</option>}
+          {track.assetId === localTrack && (
+            <option value={localTrack}>{track.file?.name || t('需重新选择音频', 'Reselect audio')}</option>
+          )}
           {audio.map((a) => (
             <option key={a.id} value={a.id}>
               {a.title} · {a.duration?.toFixed(1)}
@@ -132,11 +135,6 @@ function TrackPicker({ name, track, change }: { name: string; track: Track; chan
     </div>
   )
 }
-function saveText(name: string, extension: string, text: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }))
-  download(url, name + '.' + extension)
-  setTimeout(() => URL.revokeObjectURL(url), 30000)
-}
 type Props = {
   range: ReturnType<typeof timeline>['shots']
   mix: Mix
@@ -144,19 +142,7 @@ type Props = {
   running: boolean
 }
 export default function Finishing({ range, mix, change, running }: Props) {
-  const { graph, edit } = useContext(Studio)
-  const [selected, select] = useState('')
-  const items = decisions(range)
-  const nodes = new Map(graph.nodes.map((n) => [n.id, n.data]))
-  const captions = new Map(
-    items.map((s) => {
-      const d = nodes.get(s.id)
-      return [s.id, d?.caption ?? d?.shot?.line ?? '']
-    }),
-  )
-  const srt = subtitles(items, captions)
-  const id = items.find((s) => s.id === selected)?.id || items[0]?.id
-  const title = graph.name + t(' · 粗剪', ' - Rough cut')
+  const items = range.filter((s) => s.video)
   return (
     <fieldset className="post-tools" disabled={running || !items.length}>
       <label className="post-enable">
@@ -187,75 +173,11 @@ export default function Finishing({ range, mix, change, running }: Props) {
           />
           <p>
             {t(
-              '从选段开头混音，旁白播放一次，配乐循环到片尾。本机 WAV、MP3 合计最多 96 MiB，仅用于本次导出。',
-              'Narration plays once from the start. Music loops to the end. Local WAV or MP3 files are used only for this export, up to 96 MiB total.',
+              '从选段开头混音，旁白播放一次，配乐循环到片尾。本机 WAV、MP3 合计最多 96 MiB，刷新后需重选。',
+              'Narration plays once from the start. Music loops to the end. Local WAV or MP3 files must be reselected after reload, up to 96 MiB total.',
             )}
           </p>
         </div>
-      )}
-      {!!items.length && (
-        <details
-          onToggle={(e) => {
-            if (e.currentTarget.open) e.currentTarget.scrollIntoView({ block: 'nearest' })
-          }}
-        >
-          <summary>
-            <Captions />
-            {t('逐镜字幕与剪辑文件', 'Captions and edit list')}
-          </summary>
-          <div className="post-settings">
-            <select
-              aria-label={t('选择字幕镜头', 'Choose caption shot')}
-              value={id}
-              onChange={(e) => select(e.target.value)}
-            >
-              {items.map((item, i) => (
-                <option value={item.id} key={item.id}>
-                  {i + 1} · {item.title} · {(item.frames / 24).toFixed(2)}
-                  {t(' 秒', 's')}
-                </option>
-              ))}
-            </select>
-            <textarea
-              aria-label={t('镜头字幕', 'Shot caption')}
-              maxLength={1000}
-              placeholder={t('填写此镜字幕，留空跳过', 'Enter a caption or leave blank to skip.')}
-              value={captions.get(id) || ''}
-              onChange={(e) => edit(id, { caption: e.target.value }, true)}
-            />
-            <p>
-              {t(
-                '字幕默认取自对白，修改会自动保存到镜头。SRT 每镜一条，按裁切后时长对齐，不嵌入 MP4。',
-                'Captions start from dialogue and save to each shot. Download a separate SRT with one cue per trimmed shot.',
-              )}
-            </p>
-            <div className="post-downloads">
-              <button
-                className="minor"
-                disabled={!srt}
-                title={
-                  srt
-                    ? t('保存字幕', 'Save captions')
-                    : t('请先填写至少一条字幕', 'Enter at least one caption.')
-                }
-                onClick={() => saveText(title, 'srt', srt)}
-              >
-                <FileDown />
-                {t('字幕 SRT', 'Get SRT')}
-              </button>
-              <button className="minor" onClick={() => saveText(title, 'edl', editList(items, graph.name))}>
-                <FileDown />
-                {t('剪辑 EDL', 'Get EDL')}
-              </button>
-            </div>
-            <p>
-              {t(
-                'EDL 记录所选范围的画面顺序和入出点，按 24 fps 导入剪辑软件后需重新链接原片。文件不含媒体和混音。',
-                'The EDL stores video order and trim points. Import at 24 fps and relink the source clips. Media and audio mixes are excluded.',
-              )}
-            </p>
-          </div>
-        </details>
       )}
     </fieldset>
   )

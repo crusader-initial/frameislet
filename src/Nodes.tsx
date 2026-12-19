@@ -1,3 +1,4 @@
+import { videoDescriptor } from '../shared/protocols.mjs'
 import { t, statusLabel, takeLabel, changeLabels } from './language'
 import {
   createContext,
@@ -40,13 +41,16 @@ import {
   Layers3,
   CircleAlert,
   AtSign,
+  BookMarked,
   Film,
 } from 'lucide-react'
 import { mentionAt } from '../shared/catalog.mjs'
+import { presetTarget } from '../shared/presets.mjs'
 import { inputs, output, pinned, selectVersion, type ShotVersion } from '../shared/graph.mjs'
 import { describeRun, needsReview } from '../shared/generation.mjs'
 import { TaskIcon, TaskProgress } from './Generation'
 import './takes.css'
+import './presets.css'
 import type { inspectTakes } from '../shared/takes.mjs'
 import {
   getAsset,
@@ -65,19 +69,29 @@ import {
 } from './model'
 
 export type Actions = Activity & {
+  images: ReturnType<typeof import('./useImages').useImages>
   catalog: import('./model').CatalogEntry[]
   takes: ReturnType<typeof inspectTakes>
   attempt?: Run
+  notice?: Run
   offline: boolean
   model: string
+  protocol?: string
+  videoModel?: string
+  limits: import('./model').VideoLimits
   flush: () => Promise<number>
   graph: Graph
   edit: (id: string, patch: Partial<Info>, typing?: boolean) => void
   open: (panel: Overlay) => void
   options: (e: MouseEvent, id: string) => void
-  generate: (id: string, reviewed?: boolean, choice?: RepeatChoice) => void
+  patchGraph: (graph: Graph, message: string) => void
+  generate: (id: string, reviewed?: string, choice?: RepeatChoice, advanceTo?: string) => void
   disconnect: (from: string, to: string) => void
   order: (id: string, from: number, to: number) => void
+  reorderShots: (ids: string[]) => void
+  travel: (undo: boolean) => void
+  saved: string
+  forkTake: (id: string, version: string) => void
   restoreShot: (run: Run) => void
 }
 export const Studio = createContext<Actions>(null!)
@@ -266,14 +280,29 @@ function PreviewClip({ asset }: { asset: Asset }) {
 function MediaBody({ asset, peek, children }: { asset: Asset; peek?: ShotVersion; children?: ReactNode }) {
   const { open } = useContext(Studio)
   const preview = () => open({ type: 'media', id: peek?.asset.id || asset.id })
+  const [hover, watch] = useState(false)
+  const play = asset.kind === 'video' && hover
   return asset.kind === 'audio' ? (
     <div className="audio-preview">
       <AudioLines size={44} />
       <audio src={asset.url} className="nodrag" controls />
     </div>
   ) : (
-    <div className="art" onDoubleClick={preview}>
-      {peek && !peek.current ? <PreviewClip asset={peek.asset} /> : <Thumb asset={asset} />}
+    <div
+      className="art"
+      onDoubleClick={preview}
+      onPointerEnter={(e) => {
+        if (e.pointerType === 'mouse' && asset.kind === 'video') watch(true)
+      }}
+      onPointerLeave={() => watch(false)}
+    >
+      {peek && !peek.current ? (
+        <PreviewClip asset={peek.asset} />
+      ) : play ? (
+        <PreviewClip asset={asset} />
+      ) : (
+        <Thumb asset={asset} />
+      )}
       {children}
       {asset.kind === 'video' && (
         <Button className="play" title={t('播放视频', 'Play video')} onClick={preview}>
@@ -387,6 +416,19 @@ export function Prompt({ id, large = false }: { id: string; large?: boolean }) {
         >
           <AtSign />
         </Button>
+        <button
+          type="button"
+          className="preset-open"
+          title={t('保存和插入提示词预设', 'Save and insert prompts')}
+          onClick={() => {
+            show(false)
+            point(undefined)
+            open({ type: 'presets', id, preset: presetTarget(value, field.current) })
+          }}
+        >
+          <BookMarked />
+          {t('提示词库', 'Presets')}
+        </button>
         {(at || mention) && (
           <div className="at-menu" onMouseDown={(e) => e.preventDefault()} onMouseLeave={() => show(false)}>
             {matches.map((entry) => (
@@ -431,11 +473,20 @@ function useTask(id?: string) {
   }
 }
 export function Generate({ id, data, expanded = false }: { id: string; data: Info; expanded?: boolean }) {
-  const { assets, runs, graph, open, edit, order, disconnect, generate, busy, model } = useContext(Studio)
+  const { assets, runs, graph, open, edit, order, disconnect, generate, busy, model, protocol, limits } =
+    useContext(Studio)
   const refs = inputs(graph, id, assets, runs)
+  const { badge } = videoDescriptor(protocol)
   const { info, review, percent } = useTask(id)
   const waiting = info?.running
   const params = () => open({ type: 'params', id })
+  const invalidRatio = !!data.ratio && !limits.ratios.includes(data.ratio)
+  const invalidDuration = !!data.duration && !limits.durations.includes(data.duration)
+  const incompatible =
+    invalidRatio ||
+    invalidDuration ||
+    (data.steps !== undefined && (data.steps < limits.minSteps || data.steps > limits.maxSteps))
+  const unsupported = t('参数与模型不兼容，点击调整', 'Unsupported settings. Choose a supported value.')
   const [drag, setDrag] = useState<number>()
   return (
     <div className="gen-body nodrag nopan">
@@ -446,7 +497,7 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
       >
         <MiniLogo />
         <strong title={model}>{model}</strong>
-        <span className="small-tag">{t('全参考', 'Ref2VA')}</span>
+        <span className="small-tag">{t(badge[0], badge[1])}</span>
         <ChevronDown size={15} />
       </button>
       <div className="section-line">
@@ -519,7 +570,7 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
       <div className="section-line">{t('提示词', 'Prompt')}</div>
       <Prompt id={id} />
       <div className="parameters">
-        <label>
+        <label data-unsupported={invalidRatio || undefined} title={invalidRatio ? unsupported : undefined}>
           <RectangleHorizontal />
           {data.ratio}
           <ChevronDown />
@@ -528,12 +579,16 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
             value={data.ratio}
             onChange={(e) => edit(id, { ratio: e.target.value })}
           >
-            {['16:9', '9:16', '1:1', '4:3', '3:4'].map((r) => (
+            {invalidRatio && <option disabled>{data.ratio}</option>}
+            {limits.ratios.map((r) => (
               <option key={r}>{r}</option>
             ))}
           </select>
         </label>
-        <label>
+        <label
+          data-unsupported={invalidDuration || undefined}
+          title={invalidDuration ? unsupported : undefined}
+        >
           <Clock3 />
           {data.duration} s<ChevronDown />
           <select
@@ -541,9 +596,14 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
             value={data.duration}
             onChange={(e) => edit(id, { duration: Number(e.target.value) })}
           >
-            {Array.from({ length: 12 }, (_, i) => (
-              <option key={i} value={i + 4}>
-                {i + 4} {t('秒', 's')}
+            {invalidDuration && (
+              <option disabled value={data.duration}>
+                {data.duration} s
+              </option>
+            )}
+            {limits.durations.map((n) => (
+              <option key={n} value={n}>
+                {n} {t('秒', 's')}
               </option>
             ))}
           </select>
@@ -552,8 +612,12 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
           <Scan />
           768p
         </button>
-        <Button title={t('生成参数', 'Render settings')} onClick={params}>
-          <SlidersHorizontal />
+        <Button
+          title={incompatible ? unsupported : t('生成参数', 'Render settings')}
+          className={incompatible ? 'settings-warning' : ''}
+          onClick={params}
+        >
+          {incompatible ? <CircleAlert /> : <SlidersHorizontal />}
         </Button>
       </div>
       <button
@@ -1001,7 +1065,7 @@ function Shot({ id, data }: { id: string; data: Info }) {
   )
 }
 export function StudioNode({ data, id, selected }: NodeProps<Card>) {
-  const { assets, graph, edit, options, open, runs, takes } = useContext(Studio)
+  const { assets, graph, edit, options, open, runs, takes, images } = useContext(Studio)
   const take = data.owner ? takes.get(data.owner) : undefined
   const Icon = icons[data.kind]
   const asset = getAsset(assets, data.assetId)
@@ -1017,6 +1081,7 @@ export function StudioNode({ data, id, selected }: NodeProps<Card>) {
   const showTask = info && info.tone !== 'ok' && !data.shot && (data.kind === 'result' || !info.running)
   return (
     <article
+      data-marker={data.marker?.color}
       data-tone={showTask ? info.tone : undefined}
       className={
         'card ' +
@@ -1034,6 +1099,20 @@ export function StudioNode({ data, id, selected }: NodeProps<Card>) {
         >
           {data.title}
         </strong>
+        {data.marker && (
+          <button
+            className="marker-chip nodrag"
+            title={data.marker.label}
+            onClick={() => open({ type: 'marker', id })}
+          >
+            {data.marker.label}
+          </button>
+        )}
+        {data.usage && (
+          <button className="ep-flag nodrag" onClick={() => open({ type: 'episode', id })}>
+            {data.usage === 'trial' ? t('试验', 'Trial') : t('停用', 'Muted')}
+          </button>
+        )}
         {showTask ? (
           <button
             className="task-tag nodrag"
@@ -1118,6 +1197,33 @@ export function StudioNode({ data, id, selected }: NodeProps<Card>) {
         )
       ) : data.kind === 'result' ? (
         <Result data={data} id={id} />
+      ) : data.paint ? (
+        <>
+          {asset ? (
+            <MediaBody asset={asset} />
+          ) : (
+            <button
+              className="empty-result paint-placeholder nodrag"
+              onClick={() => open({ type: 'paint', id })}
+            >
+              <ImageIcon />
+              <span>{data.paint.prompt || t('描述你想生成的参考图', 'Describe a reference image')}</span>
+            </button>
+          )}
+          <button className="paint-open nodrag" onClick={() => open({ type: 'paint', id })}>
+            <span>
+              {t('图像生成', 'Image generator')}
+              {asset &&
+                ' · V' +
+                  (data.paint.versions.findIndex((v) => v.assetId === data.assetId) + 1) +
+                  ' / ' +
+                  data.paint.versions.length}
+            </span>
+            <strong>
+              {images.labels[id] || (data.paint.job ? t('核对中', 'Checking') : t('打开', 'Open'))}
+            </strong>
+          </button>
+        </>
       ) : asset ? (
         <MediaBody asset={asset} />
       ) : (

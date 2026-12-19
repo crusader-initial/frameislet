@@ -98,3 +98,13 @@ test('前端与服务端对所有持久化任务的在途判断保持一致', ()
     assert.equal(describeRun(run).running, pending(run), status)
   }
 })
+
+test('下载失败保留已生成的结果，提醒只取回原文件', () => {
+  const job = { status: 'download_failed', videoId: 'done', error: 'HTTP 404' }
+  assert.ok(needsReview(job))
+  const info = describeRun(job)
+  assert.match(info.title, /生成完成/)
+  assert.match(info.hint, /重新下载/)
+  assert.equal(info.running, false)
+  assert.equal(info.action, 'history')
+})

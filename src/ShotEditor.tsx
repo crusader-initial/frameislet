@@ -18,13 +18,19 @@ import {
   TriangleAlert,
   Check,
 } from 'lucide-react'
-import { assemble, check, selectVersion } from '../shared/graph.mjs'
+import { videoProblem } from '../shared/protocols.mjs'
+import { assemble, selectVersion } from '../shared/graph.mjs'
 import type { timeline } from '../shared/timeline.mjs'
 import { downloadTake, type Overlay } from './model'
 import { Studio, Button, Generate } from './Nodes'
 import { clock } from './Scenes'
 import './shot-editor.css'
+import { describeRun } from '../shared/generation.mjs'
+import { reviewScope } from '../shared/experience.mjs'
+import { DeskEmpty, DeskList, DeskRail, deskKey, useDesk } from './Desk'
 import { TakeReview } from './TakeReview'
+import { FrameNotes } from './ReworkList'
+import { OriginalReference } from './OriginalReference'
 
 type Props = {
   shots: ReturnType<typeof timeline>['shots']
@@ -34,29 +40,50 @@ type Props = {
   saved: string
   move: (id: string) => void
   parent?: Overlay
+  reviewIds?: string[]
   initialPreview?: string
+  initialNoteId?: string
+  desk?: Overlay['desk']
 }
-export default function ShotEditor({ shots, id, close, saved, locate, parent, move, initialPreview }: Props) {
-  const { graph, assets, runs, open, takes, edit, generate, flush } = useContext(Studio)
+export default function ShotEditor({
+  shots,
+  id,
+  close,
+  saved,
+  locate,
+  parent,
+  move,
+  initialPreview,
+  initialNoteId,
+  reviewIds,
+  desk,
+}: Props) {
+  const { graph, assets, runs, open, takes, edit, generate, flush, notice, offline, protocol, limits } =
+    useContext(Studio)
+  const task = notice?.nodeId === id ? describeRun(notice, offline) : undefined
   const player = useRef<HTMLVideoElement>(null)
-  const index = shots.findIndex((s) => s.id === id)
+  const review = useDesk(reviewScope(shots, reviewIds), desk, !!reviewIds)
+  const navigation = review?.visible ?? shots
+  const index = navigation.findIndex((s) => s.id === id)
+  const unavailable = !!review && index < 0
   const data = graph.nodes.find((n) => n.id === id)?.data
   const take = takes.get(id)
   const [previewId, setPreviewId] = useState<string | undefined>(initialPreview)
   const fixed = take?.current?.finalized
+  const previewing = fixed || !!initialNoteId
   const version =
-    fixed && previewId ? take?.versions.find((v) => v.id === previewId) || take?.current : take?.current
-  const candidate = fixed && version && !version.current
+    previewing && previewId ? take?.versions.find((v) => v.id === previewId) || take?.current : take?.current
+  const candidate = version && !version.current
   useEffect(() => {
-    if (!fixed) setPreviewId(undefined)
-  }, [fixed])
+    if (!previewing) setPreviewId(undefined)
+  }, [previewing])
   const clip = version?.asset
-  const shot = shots[index]
+  const shot = shots.find((s) => s.id === id)
   const [broken, setBroken] = useState('')
   const [tab, pick] = useState(initialPreview ? 'output' : 'input')
   useEffect(() => {
     const video = player.current
-    if (!video) return
+    if (!video || unavailable) return
     const mobile = window.matchMedia('(max-width: 760px)')
     const hidePreview = () => {
       if (mobile.matches && tab === 'input') video.pause()
@@ -66,11 +93,17 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
       mobile.removeEventListener('change', hidePreview)
       video.pause()
     }
-  }, [clip?.id, tab])
-  const go = (id?: string) => {
+  }, [clip?.id, tab, unavailable])
+  useEffect(() => {
+    if (desk)
+      try {
+        localStorage.setItem(deskKey(graph.id), id)
+      } catch {}
+  }, [desk, graph.id, id])
+  const go = (id?: string, filter = desk, whole = false) => {
     if (id) {
-      move(id)
-      open({ type: 'shot', id })
+      if (!filter) move(id)
+      open({ type: 'shot', id, desk: filter, ids: whole ? undefined : reviewIds })
     }
   }
   useEffect(() => {
@@ -79,13 +112,13 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
         e.isComposing ||
         e.defaultPrevented ||
         e.repeat ||
-        (e.target instanceof Element && e.target.closest('.take-review'))
+        (e.target instanceof Element && e.target.closest('.take-review,.frame-notes'))
       )
         return
       const key = e.key
       if ((e.metaKey || e.ctrlKey) && key === 'Enter') {
         e.preventDefault()
-        void generate(id)
+        if (!unavailable) void generate(id)
         return
       }
       if ((e.metaKey || e.ctrlKey) && key.toLowerCase() === 's') {
@@ -102,7 +135,7 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
         !(e.target instanceof Element && e.target.closest('input,textarea,select,video,[contenteditable]'))
       ) {
         e.preventDefault()
-        go(shots[index + (key === 'ArrowRight' ? 1 : -1)]?.id)
+        if (!unavailable) go(navigation[index + (key === 'ArrowRight' ? 1 : -1)]?.id)
       }
     }
     window.addEventListener('keydown', handler)
@@ -110,10 +143,10 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
   })
   if (!shot || !data) return null
   const input = assemble(graph, id, assets, runs)
-  const problem = statusLabel(check(input, assets))
+  const problem = statusLabel(videoProblem(input, assets, protocol, limits))
   const changed = take?.changes || []
   const label = takeLabel(version?.label)
-  const showPrevious = parent?.type === 'review' || parent?.type === 'timeline'
+  const showPrevious = parent?.type === 'review' || parent?.type === 'timeline' || parent?.type === 'episode'
   return (
     <div
       className="shade"
@@ -124,27 +157,31 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
       <section
         role="dialog"
         aria-modal="true"
-        aria-label={t('镜头编辑器', 'Shot editor')}
-        className="dialog panel-shot shot-editor"
+        aria-label={desk ? t('整集审片', 'Review desk') : t('镜头编辑器', 'Shot editor')}
+        className={'dialog panel-shot shot-editor' + (desk ? ' desk' : '')}
       >
         <header>
           {showPrevious && (
             <button className="shot-back" onClick={close}>
               <ArrowLeft />
-              {parent?.type === 'timeline' ? t('返回时间线', 'Back to timeline') : t('镜头检查', 'Review')}
+              {parent?.type === 'episode'
+                ? t('返回进度', 'Production')
+                : parent?.type === 'timeline'
+                  ? t('返回时间线', 'Back to timeline')
+                  : t('镜头检查', 'Review')}
             </button>
           )}
-          <div className="shot-pager">
+          <div className="shot-pager" hidden={unavailable}>
             <Button
               title={t('上一镜', 'Previous shot')}
               disabled={index < 1}
-              onClick={() => go(shots[index - 1].id)}
+              onClick={() => go(navigation[index - 1]?.id)}
             >
               <ChevronLeft />
             </Button>
             <label title={t('按时间线顺序切换镜头', 'Navigate in timeline order')}>
               <small>
-                {index + 1} / {shots.length}
+                {index + 1} / {navigation.length}
               </small>
               <strong>{data.title}</strong>
               <ChevronsUpDown />
@@ -153,7 +190,7 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
                 value={id}
                 onChange={(e) => go(e.target.value)}
               >
-                {shots.map((s, i) => (
+                {navigation.map((s, i) => (
                   <option key={s.id} value={s.id}>
                     {i + 1} · {s.title}
                   </option>
@@ -162,12 +199,13 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
             </label>
             <Button
               title={t('下一镜', 'Next shot')}
-              disabled={index === shots.length - 1}
-              onClick={() => go(shots[index + 1].id)}
+              disabled={unavailable || index === navigation.length - 1}
+              onClick={() => go(navigation[index + 1]?.id)}
             >
               <ChevronRight />
             </Button>
           </div>
+          {unavailable && <strong className="desk-empty-title">{t('整集审片', 'Review desk')}</strong>}
           <span className="spacer" />
           <button
             className={'editor-save' + (saved === '保存失败' ? ' warning' : '')}
@@ -177,14 +215,18 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
             <CloudCheck />
             {statusLabel(saved)}
           </button>
-          <Button title={t('在画布中定位此镜', 'Locate on canvas')} onClick={() => locate(id)}>
+          <Button
+            disabled={unavailable}
+            title={t('在画布中定位此镜', 'Locate on canvas')}
+            onClick={() => locate(id)}
+          >
             <MapPin />
           </Button>
           <Button title={t('关闭', 'Close')} onClick={close}>
             <X />
           </Button>
         </header>
-        <nav className="editor-tabs" aria-label={t('切换编辑区域', 'Switch editor tab')}>
+        <nav className="editor-tabs" hidden={unavailable} aria-label={t('切换编辑区域', 'Switch editor tab')}>
           <button
             aria-pressed={tab === 'input'}
             onClick={() => {
@@ -199,7 +241,14 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
           </button>
         </nav>
         <div className="editor-grid" data-tab={tab}>
-          <section className="shot-watch" aria-label={t('画面预览', 'Preview')}>
+          {review && <DeskList review={review} id={id} go={go} />}
+          {review && unavailable && <DeskEmpty review={review} id={id} go={go} />}
+          <section
+            className="shot-watch"
+            hidden={unavailable}
+            inert={unavailable}
+            aria-label={t('画面预览', 'Preview')}
+          >
             <div className="shot-caption">
               <strong>
                 {candidate
@@ -217,7 +266,7 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
                   aria-label={t('切换成片版本', 'Switch takes')}
                   value={version?.id || ''}
                   onChange={(e) =>
-                    fixed
+                    previewing
                       ? setPreviewId(e.target.value === take.current?.id ? undefined : e.target.value)
                       : edit(take.resultId, selectVersion(e.target.value))
                   }
@@ -291,6 +340,16 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
                 <span>{t('生成成功后，成片会显示在这里。', 'Rendered takes will appear here.')}</span>
               )}
             </div>
+            {take && version && broken !== version.asset.id && (
+              <FrameNotes
+                key={version.id}
+                id={id}
+                resultId={take.resultId}
+                version={version}
+                player={player}
+                initialNoteId={version.id === initialPreview ? initialNoteId : undefined}
+              />
+            )}
             <div className="editor-actions">
               <button onClick={() => open({ type: 'history', id })}>
                 <History />
@@ -309,7 +368,7 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
               <TakeReview id={id} previewId={previewId} preview={setPreviewId} />
             )}
           </section>
-          <section className="shot-compose">
+          <section className="shot-compose" hidden={unavailable} inert={unavailable}>
             <div className="editor-details">
               <span
                 title={
@@ -327,6 +386,16 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
               )}
             </div>
             <Generate id={id} data={data} expanded />
+            <OriginalReference id={id} showOriginal={!!version && !version.run} />
+            {task && (
+              <div className="editor-receipt" data-tone={task.tone} role="status">
+                <span>
+                  <strong>{statusLabel(task.title)}</strong>
+                  {task.progress !== undefined && ' ' + task.progress + '%'} · {statusLabel(task.hint)}
+                </span>
+                <button onClick={() => open({ type: 'history', id })}>{t('查看任务', 'Job details')}</button>
+              </div>
+            )}
             <div className={'editor-status' + (problem ? ' problem' : changed.length ? ' modified' : '')}>
               {problem ? <TriangleAlert /> : changed.length ? <Info /> : <Check />}
               <span>
@@ -353,6 +422,7 @@ export default function ShotEditor({ shots, id, close, saved, locate, parent, mo
             </div>
           </section>
         </div>
+        {review && <DeskRail review={review} id={id} go={go} preview={!!candidate} />}
       </section>
     </div>
   )

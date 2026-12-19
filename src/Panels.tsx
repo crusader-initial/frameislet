@@ -14,13 +14,10 @@ import {
   Play,
   Crosshair,
 } from 'lucide-react'
+import { videoProblem, videoDescriptor } from '../shared/protocols.mjs'
 import {
   assemble,
-  check,
-  fields,
-  fileKey,
   inputs,
-  ratios,
   samples,
   ORIGINAL,
   pinned,
@@ -39,22 +36,31 @@ import {
   timeText,
   type Asset,
   type Health,
+  type Connection,
   type Graph,
   type Overlay,
   type Run,
 } from './model'
 import { Button, Prompt, Studio, Thumb } from './Nodes'
-import { describeRun, needsReview, isPending, elapsedTime } from '../shared/generation.mjs'
+import { describeRun, needsReview, unresolvedRun, isPending, elapsedTime } from '../shared/generation.mjs'
 import { freshSeed } from '../shared/takes.mjs'
 import './takes.css'
 import { RunHelp } from './Generation'
 
 import { Settings } from './Settings'
+import ImageStudio from './ImageStudio'
+import PromptLibrary from './PromptLibrary'
+import { Impact } from './Impact'
+import Marker from './Marker'
 import { Review } from './Review'
 import { Guide, EnglishGuide } from './Guide'
 import { changeLabels, language, statusLabel, t, takeLabel } from './language'
 import { Library } from './Workspace'
 const titles = {
+  marker: t('颜色标签', 'Color label'),
+  impact: t('引用与影响', 'Dependencies'),
+  episode: t('制作进度', 'Production'),
+  paint: t('图像生成', 'Image generator'),
   catalog: t('项目资产', 'Project assets'),
   frame: t('视频取帧', 'Extract frame'),
   variants: t('多种子试片', 'Seed trials'),
@@ -78,6 +84,7 @@ const titles = {
   templates: t('模板库', 'Templates'),
   help: t('画布指南', 'Guide & language'),
   prompt: t('编辑提示词', 'Edit prompt'),
+  presets: t('提示词库', 'Prompt presets'),
   new: t('新建画布', 'New canvas'),
 }
 const mediaTabs = {
@@ -100,10 +107,12 @@ const exampleTitles: Record<string, string> = {
 type Props = {
   parent?: Overlay
   panel: Overlay
+  connectShot: (id: string) => void
   health?: Health
   close: () => void
   placeTemplate: (graph: Graph) => void
-  connect: () => void
+  refreshAssets: () => Promise<void>
+  connect: (connection: Connection) => void
   addAsset: (a: Asset) => void
   addFiles: () => void
   newProject: (key?: string, name?: string) => void
@@ -114,19 +123,21 @@ type Props = {
 }
 function RepeatPanel({
   id,
+  advanceTo,
   reviewed,
   close,
   notify,
 }: {
   id: string
-  reviewed?: boolean
+  reviewed?: string
+  advanceTo?: string
   close: () => void
   notify: Props['notify']
 }) {
-  const { graph, runs, takes, generate, edit, busy } = useContext(Studio)
+  const { graph, runs, takes, generate, edit, busy, protocol, videoModel } = useContext(Studio)
   const shot = graph.nodes.find((n) => n.id === id)
   const take = takes.get(id)
-  const match = take?.matches.at(-1)
+  const match = take?.repeat
   const run = match?.run
   const [seed, roll] = useState(() => freshSeed(runs, id, shot?.data.seed ?? 0))
   if (!take || !match || !run || !shot)
@@ -166,13 +177,31 @@ function RepeatPanel({
         <div>
           <h4>{shot.data.title}</h4>
           <p>
-            {t(
-              '提示词、参考素材和参数与 ' + match.label + ' 相同。直接使用已有版本无需再次生成。',
-              'The prompt, media and settings match ' +
-                takeLabel(match.label) +
-                '. Reuse this take to skip rendering.',
-            )}
+            {take.otherModel
+              ? t(
+                  '镜头输入与 ' +
+                    match.label +
+                    ' 相同，但模型或连接不同，或旧版没有记录来源。可以用当前模型再生成一版。',
+                  'Inputs match ' +
+                    takeLabel(match.label) +
+                    '. Its model or connection differs or is unknown. Render with the current model to compare.',
+                )
+              : t(
+                  '提示词、参考素材和参数与 ' + match.label + ' 相同。直接使用已有版本无需再次生成。',
+                  'The prompt, media and settings match ' +
+                    takeLabel(match.label) +
+                    '. Reuse this take to skip rendering.',
+                )}
           </p>
+          {take.otherModel && (
+            <small style={{ display: 'block', overflowWrap: 'anywhere' }}>
+              {takeLabel(match.label)} · {run.model || t('默认模型', 'Default model')} ·{' '}
+              {run.endpoint ? videoDescriptor(run.protocol).name : t('来源未知', 'Source unknown')}
+              <br />
+              {t('当前', 'Current')} · {videoModel || t('默认模型', 'Default model')} ·{' '}
+              {videoDescriptor(protocol).name}
+            </small>
+          )}
           <div className="repeat-facts">
             <span>{run.input.ratio}</span>
             <span>
@@ -235,14 +264,14 @@ function RepeatPanel({
         <button
           className="minor repeat-original"
           disabled={!!busy}
-          onClick={() => generate(id, reviewed, { version: match.id })}
+          onClick={() => generate(id, reviewed, { version: match.id }, advanceTo)}
         >
-          {t('按原参数生成', 'Render again')}
+          {take.otherModel ? t('当前模型生成', 'Use current model') : t('按原参数生成', 'Render again')}
         </button>
         <button
           className="primary repeat-new"
           disabled={!!busy}
-          onClick={() => generate(id, reviewed, { version: match.id, seed })}
+          onClick={() => generate(id, reviewed, { version: match.id, seed }, advanceTo)}
         >
           <Dices />
           {t('换种子生成', 'Render with new seed')}
@@ -292,23 +321,33 @@ function ClipPicker({ id, close }: { id: string; close: () => void }) {
   )
 }
 function ContextPanel({ id, notify }: { id: string; notify: Props['notify'] }) {
-  const { graph, assets, runs, order, disconnect, open, takes } = useContext(Studio)
+  const { graph, assets, runs, order, disconnect, open, takes, protocol, videoModel, limits } =
+    useContext(Studio)
   const take = takes.get(id)
   const refs = inputs(graph, id, assets, runs)
   const input = assemble(graph, id, assets, runs)
-  const error = check(input, assets)
-  const body = fields(input)
-  const key = fileKey(refs.filter((r) => r.kind !== 'text'))
-  const preview = input.files
-    .map((f) => key + ' = ' + (getAsset(assets, f.id)?.name || t('缺失', 'Missing')))
-    .concat(Object.entries(body).map(([k, v]) => k + ' = ' + v))
-    .join('\n')
+  const error = videoProblem(input, assets, protocol, limits)
+  const descriptor = videoDescriptor(protocol)
+  const preview = descriptor.preview(
+    input,
+    videoModel,
+    refs.filter((r) => r.kind !== 'text'),
+    t('缺失', 'Missing'),
+  )
   return (
     <>
       {error && (
         <div role="alert" className="task-help" data-tone="bad">
           <strong>{t('暂时无法生成', 'Cannot render yet')}</strong>
           <div>{statusLabel(error)}</div>
+          {(!limits.ratios.includes(input.ratio) ||
+            !limits.durations.includes(input.duration) ||
+            input.steps < limits.minSteps ||
+            input.steps > limits.maxSteps) && (
+            <button type="button" className="minor" onClick={() => open({ type: 'params', id })}>
+              {t('调整生成参数', 'Adjust render settings')}
+            </button>
+          )}
         </div>
       )}
       {!!take?.changes.length && (
@@ -359,7 +398,9 @@ function ContextPanel({ id, notify }: { id: string; notify: Props['notify'] }) {
       <h4>{t('最终提示词', 'Final prompt')}</h4>
       <p className="full-prompt">{input.prompt || t('尚未填写', 'No prompt yet')}</p>
       <details>
-        <summary>POST /v1/videos · multipart/form-data</summary>
+        <summary>
+          POST {descriptor.path} · {descriptor.format}
+        </summary>
         <pre>{preview}</pre>
         <button
           className="minor"
@@ -439,9 +480,11 @@ function Version({
             disabled={!run.videoId && !videoId.trim()}
             onClick={() => resume(run, videoId.trim())}
           >
-            {t('恢复查询', 'Resume tracking')}
+            {run.status === 'download_failed'
+              ? t('重新下载成片', 'Retry download')
+              : t('恢复查询', 'Resume tracking')}
           </button>
-          {latest && shot && !busy && (
+          {shot && !busy && unresolvedRun(runs, run.nodeId)?.id === run.id && (
             <details>
               <summary>{t('需要重新生成？', 'Render again?')}</summary>
               <p>
@@ -450,7 +493,7 @@ function Version({
                   'First confirm the original job has stopped. A new render will use the current shot settings and more computing resources.',
                 )}
               </p>
-              <button className="minor" onClick={() => generate(run.nodeId, true)}>
+              <button className="minor" onClick={() => generate(run.nodeId, run.id)}>
                 {t('已核对，重新生成', 'Confirmed, render again')}
               </button>
             </details>
@@ -481,6 +524,12 @@ function Version({
           <Thumb asset={asset} />
           <Play />
         </button>
+      )}
+      {(run.endpoint || run.model) && (
+        <small style={{ display: 'block', overflowWrap: 'anywhere' }}>
+          {run.endpoint ? videoDescriptor(run.protocol).name + ' · ' : ''}
+          {run.model || t('服务默认模型', 'Default model')}
+        </small>
       )}
       <p className="full-prompt">{p.prompt}</p>
       <div className="source-summary">
@@ -557,12 +606,14 @@ function Version({
   )
 }
 export function Panel({
+  connectShot,
   parent,
   panel,
   health,
   close,
   connect,
   placeTemplate,
+  refreshAssets,
   addAsset,
   addFiles,
   newProject,
@@ -572,7 +623,20 @@ export function Panel({
   notify,
 }: Props) {
   const { type, id = '' } = panel
-  const { graph, edit, assets, runs, open, busy, attempt, offline } = useContext(Studio)
+  const {
+    graph,
+    edit,
+    assets,
+    runs,
+    open,
+    busy,
+    attempt,
+    offline,
+    protocol,
+    limits,
+    images,
+    takes: inspections,
+  } = useContext(Studio)
   const node = graph.nodes.find((n) => n.id === id)
   const data = node?.data
   const asset = getAsset(assets, id)
@@ -605,7 +669,15 @@ export function Panel({
   let content: ReactNode
   switch (type) {
     case 'repeat':
-      content = <RepeatPanel id={id} reviewed={panel.reviewed} close={close} notify={notify} />
+      content = (
+        <RepeatPanel
+          advanceTo={panel.advanceTo}
+          id={id}
+          reviewed={panel.reviewed}
+          close={close}
+          notify={notify}
+        />
+      )
       break
     case 'clips':
       content = <ClipPicker id={id} close={close} />
@@ -833,6 +905,9 @@ export function Panel({
     case 'context':
       content = <ContextPanel id={id} notify={notify} />
       break
+    case 'presets':
+      content = <PromptLibrary panel={panel} close={close} notify={notify} />
+      break
     case 'prompt':
       content = (
         <>
@@ -884,6 +959,8 @@ export function Panel({
             e.preventDefault()
             if (!Number.isSafeInteger(+seed) || !Number.isSafeInteger(+steps))
               return notify(t('种子与步数必须为安全整数', 'Seed and steps must be safe integers.'))
+            if (!limits.ratios.includes(ratio) || !limits.durations.includes(duration))
+              return notify(t('请选择模型支持的画幅和时长。', 'Choose a supported ratio and duration.'))
             edit(id, { seed: +seed, steps: +steps, ratio, duration })
             close()
           }}
@@ -891,7 +968,12 @@ export function Panel({
           <label>
             {t('画幅比例', 'Aspect ratio')}
             <select value={ratio} onChange={(e) => setRatio(e.target.value)}>
-              {ratios.map((r) => (
+              {!limits.ratios.includes(ratio) && (
+                <option disabled value={ratio}>
+                  {ratio} · {t('不支持', 'Unavailable')}
+                </option>
+              )}
+              {limits.ratios.map((r) => (
                 <option key={r}>{r}</option>
               ))}
             </select>
@@ -902,19 +984,35 @@ export function Panel({
               {duration}
               {t(' 秒', ' s')}
             </span>
-            <input
-              type="range"
-              value={duration}
-              min="4"
-              max="15"
-              onChange={(e) => setDuration(+e.target.value)}
-            />
+            {limits.durations.length === 12 ? (
+              <input
+                type="range"
+                value={duration}
+                min="4"
+                max="15"
+                onChange={(e) => setDuration(+e.target.value)}
+              />
+            ) : (
+              <select value={duration} onChange={(e) => setDuration(+e.target.value)}>
+                {!limits.durations.includes(duration) && (
+                  <option disabled value={duration}>
+                    {duration} s · {t('不支持', 'Unavailable')}
+                  </option>
+                )}
+                {limits.durations.map((n) => (
+                  <option key={n} value={n}>
+                    {n} s
+                  </option>
+                ))}
+              </select>
+            )}
           </label>
           <label>
             {t('推理步数', 'Steps')}
             <input
               type="number"
-              min="2"
+              min={limits.minSteps}
+              max={limits.maxSteps}
               required
               step="1"
               value={steps}
@@ -941,12 +1039,15 @@ export function Panel({
             </div>
           </label>
           <p>
-            {t('Ref2VA · 短边 768 像素 · 24 fps', 'Ref2VA · 768 px on the short side · 24 fps')}
+            {videoDescriptor(protocol).name}
+            {t(' · 短边 768 像素 · 24 fps', ' · 768 px on the short side · 24 fps')}
             <br />
-            {t(
-              '默认 12 步。增加步数会延长生成时间。',
-              'The default is 12 steps. Higher values take longer to render.',
-            )}
+            {t('推理步数', 'Steps')}{' '}
+            {limits.maxSteps === Number.MAX_SAFE_INTEGER
+              ? '≥ ' + limits.minSteps
+              : limits.minSteps + '–' + limits.maxSteps}
+            {limits.maxPrompt < Number.MAX_SAFE_INTEGER &&
+              ' · ' + t('提示词上限 ', 'Prompt limit ') + limits.maxPrompt}
           </p>
           <div className="modal-actions">
             <button type="button" className="minor" onClick={close}>
@@ -960,7 +1061,7 @@ export function Panel({
     case 'templates':
       content = (
         <>
-          <Library place={placeTemplate} />
+          <Library place={placeTemplate} refresh={refreshAssets} />
           <h4>{t('从示例新建画布', 'Create a canvas from an example')}</h4>
           <p>
             {t(
@@ -983,8 +1084,25 @@ export function Panel({
         </>
       )
       break
+    case 'marker':
+      content = <Marker ids={panel.ids || [id]} close={close} />
+      break
+    case 'impact':
+      content = <Impact id={id} locate={locate} />
+      break
+    case 'paint':
+      content = <ImageStudio id={id} connectShot={connectShot} />
+      break
     case 'settings':
-      content = <Settings health={health} connect={connect} busy={busy} />
+      content = (
+        <Settings
+          health={health}
+          connect={connect}
+          busy={busy}
+          imageChanged={images.configure}
+          initialTab={panel.imageSetup ? 'image' : 'video'}
+        />
+      )
       break
     case 'help':
       content = (
@@ -1022,12 +1140,20 @@ export function Panel({
               </p>
               <h4>连续审片</h4>
               <p>
+                从顶栏「审片」进入。可按待定稿筛选，选择「定稿并下一镜」保存并继续，或等模型接收后自动进入下一镜。原片可在镜头检查里记录输入参照。场次栏的「资料」收起了没有镜头的分组。
+              </p>
+              <p>
                 时间线中按 E 编辑当前镜头，按 Esc
                 返回。用双镜循环检查衔接，裁切只调整入点和出点，原文件保持不变。
               </p>
               <h4>整集快照和素材空间</h4>
               <p>
                 点击左上角画布名称，为当前进度保存快照，或查看全部画布占用的素材空间。批量生成、试片和恢复前会自动留一份快照。
+              </p>
+              <h4>生成参考图</h4>
+              <p>
+                按 I 创建图像生成卡。先在「模型连接 →
+                图像服务」配置独立的文生图接口。生成第一版后点「接入新镜头」，也可拖动卡片右侧连线。再次生成会追加候选，主动选用后再更新引用。
               </p>
               <h4>取帧和多种子试片</h4>
               <p>
@@ -1053,7 +1179,7 @@ export function Panel({
                 ['平移画布', '空格 + 拖动 / H'],
                 ['缩放', '滚轮 / 双指捏合'],
                 ['框选 / 加选', 'V + 拖动 / Shift 点击'],
-                ['新建文本 / 视频生成', 'T / G'],
+                ['新建文本 / 图像生成 / 视频生成', 'T / I / G'],
                 ['适应画布 / 100%', 'F / 1'],
                 ['生成当前节点', '⌘ Enter'],
                 ['撤销 / 重做', '⌘ Z / ⌘ ⇧ Z'],
@@ -1080,7 +1206,13 @@ export function Panel({
     >
       <section role="dialog" aria-modal="true" aria-label={titles[type]} className={'dialog panel-' + type}>
         <header>
-          <strong>{type === 'shot' || type === 'script' ? data?.title : titles[type]}</strong>
+          <strong>
+            {type === 'repeat' && inspections.get(id)?.otherModel
+              ? t('相同输入 · 请核对模型', 'Same inputs · Check model')
+              : type === 'shot' || type === 'script'
+                ? data?.title
+                : titles[type]}
+          </strong>
           {parent ? (
             <button className="back-shot" onClick={close}>
               {t('返回', 'Back to ')}

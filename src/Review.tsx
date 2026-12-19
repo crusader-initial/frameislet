@@ -14,11 +14,13 @@ import {
   ChevronRight,
   CircleAlert,
 } from 'lucide-react'
-import { assemble, check } from '../shared/graph.mjs'
+import { videoProblem } from '../shared/protocols.mjs'
+import { assemble } from '../shared/graph.mjs'
 import { reviewMatch, reviewStatus } from '../shared/review.mjs'
 import { batchActive, getAsset, nodeRun } from './model'
 import { Studio, Thumb } from './Nodes'
 import { clock } from './Scenes'
+import { OriginalReference } from './OriginalReference'
 import './review.css'
 
 const filters = {
@@ -35,7 +37,7 @@ const filters = {
 type Filter = keyof typeof filters
 
 export function Review({ focus, close }: { focus: (id: string) => void; close: () => void }) {
-  const { graph, assets, runs, open, offline, takes, queue, attempt } = useContext(Studio)
+  const { graph, assets, runs, open, offline, takes, queue, attempt, protocol, limits } = useContext(Studio)
   const [filter, select] = useState<Filter>('all')
   const [query, search] = useState('')
   const [cursor, setCursor] = useState(-1)
@@ -48,7 +50,7 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
     )
     const items = batchActive(queue) && queue?.projectId === graph.id ? queue.items : []
     return graph.nodes
-      .filter((n) => n.data.kind === 'generate')
+      .filter((n) => n.data.kind === 'generate' && !n.data.usage)
       .sort(
         (a, b) =>
           (a.data.scene?.index ?? Infinity) - (b.data.scene?.index ?? Infinity) ||
@@ -57,7 +59,7 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
       .map(({ id, data }) => {
         const take = takes.get(id)
         const input = assemble(graph, id, assets, runs)
-        const error = check(input, assets)
+        const error = videoProblem(input, assets, protocol, limits)
         const video = take?.current?.asset
         const latest = nodeRun(runs, id, attempt)
         const status = reviewStatus({
@@ -93,7 +95,7 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
           ...status,
         }
       })
-  }, [graph, assets, runs, offline, takes, queue, attempt])
+  }, [graph, assets, runs, offline, takes, queue, attempt, protocol, limits])
   const matched = useMemo(
     () =>
       shots.flatMap((s) => {
@@ -161,8 +163,24 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
           </span>
         </div>
         <progress aria-label={t('有成片的镜头', 'Rendered shots')} max={shots.length} value={completed} />
+        <OriginalReference />
       </div>
       <div className="review-shortcuts">
+        {!!visible.length && (
+          <button
+            className="minor"
+            onClick={() =>
+              open({
+                type: 'shot',
+                id: active?.id || visible[0].id,
+                ids: query.trim() || filter !== 'all' ? visible.map((s) => s.id) : undefined,
+                desk: filter === 'pending' || filter === 'final' || filter === 'changed' ? filter : 'all',
+              })
+            }
+          >
+            {t('连续审片', 'Review desk')}
+          </button>
+        )}
         <button
           className="minor"
           disabled={!visible.length && !batchActive(queue)}
@@ -197,7 +215,7 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
             aria-label={t('搜索镜头', 'Find shots')}
             autoComplete="off"
             spellCheck={false}
-            placeholder={t('镜号、场次、对白或提示词', 'Shot, scene, dialogue or prompt')}
+            placeholder={t('镜号、场次、对白、字幕或提示词', 'Shot, scene, dialogue, caption or prompt')}
             value={query}
             onChange={(e) => update(e.target.value)}
             onKeyDown={keys}
@@ -384,9 +402,12 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
                     <Layers3 />
                   </button>
                 </div>
+                {take?.originalStatus === 'unknown' && (
+                  <small className="review-baseline">{t('V0 原片未设参照', 'V0 has no baseline')}</small>
+                )}
                 {snippet && (
                   <div className="review-snippet">
-                    <span>{snippet.label}</span>
+                    <span>{snippet.label === '字幕' ? t('字幕', 'Caption') : snippet.label}</span>
                     {snippet.before}
                     <mark>{snippet.match}</mark>
                     {snippet.after}

@@ -1,3 +1,5 @@
+import { editedCaption } from './cues.mjs'
+
 /** @typedef {import('../src/model').Card} Card */
 /** @typedef {import('../src/model').Graph} Graph */
 
@@ -89,11 +91,15 @@ export function findNodes(nodes, query = '', kind = '', sceneId = '') {
     // Prefer evidence from a field not already visible in the heading.
     const fields = [
       ['分组', frame?.name],
+      ['标签', data.marker?.label],
       ['台词', shot?.line],
+      ['字幕', editedCaption(data)],
       ['文本', data.text],
       ['调度', shot?.staging],
       ['运镜', shot?.direction],
       ['提示词', data.prompt],
+      ['图像提示词', data.paint?.prompt],
+      ...(data.paint?.versions || []).map((v, i) => ['V' + (i + 1), v.prompt]),
     ].flatMap(([source, value]) => {
       if (typeof value !== 'string' || !value.trim()) return []
       const text = value.trim().replace(/\s+/g, ' ')

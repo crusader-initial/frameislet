@@ -1,6 +1,6 @@
 import { t, shotUnit } from './language'
 import { BoardContext, FoldedGroup, GroupActions } from './BoardTools'
-import { useContext, useEffect, useRef } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { ViewportPortal } from '@xyflow/react'
 import { ListVideo, Cable, Film, PanelsTopLeft } from 'lucide-react'
 import type { Card, Info } from './model'
@@ -50,6 +50,12 @@ export function Chapters({
 }) {
   const { folded } = useContext(BoardContext)
   const bar = useRef<HTMLElement>(null)
+  const resources = scenes.filter((s) => !s.members.some((n) => n.data.kind === 'generate'))
+  const separate = resources.length > 0 && resources.length < scenes.length
+  const inLibrary = resources.some((s) => s.id === current)
+  const [showAssets, setShowAssets] = useState(inLibrary)
+  useEffect(() => setShowAssets(inLibrary), [current, inLibrary])
+  const visible = separate ? (showAssets ? resources : scenes.filter((s) => !resources.includes(s))) : scenes
   useEffect(() => {
     const nav = bar.current
     const button = nav?.querySelector<HTMLElement>('[aria-current]')
@@ -59,7 +65,7 @@ export function Chapters({
       button.offsetLeft + button.offsetWidth > nav.scrollLeft + nav.clientWidth
     )
       nav.scrollLeft = button.offsetLeft - (nav.clientWidth - button.offsetWidth) / 2
-  }, [current])
+  }, [current, showAssets])
   if (!scenes.length) return null
   return (
     <nav ref={bar} className="chapters floating" aria-label={t('场次导航', 'Scene navigation')}>
@@ -73,7 +79,19 @@ export function Chapters({
         {t('全集', 'Episode')} {clock(scenes.reduce((a, g) => a + g.duration, 0))}
       </button>
       <span className="divider" />
-      {scenes.map((g) => (
+      {separate && (
+        <button
+          className="chapter-library"
+          aria-pressed={showAssets}
+          onClick={() => {
+            setShowAssets((v) => !v)
+            if (bar.current) bar.current.scrollLeft = 0
+          }}
+        >
+          {showAssets ? t('← 场次', '← Scenes') : t('资料', 'Library') + ' · ' + resources.length}
+        </button>
+      )}
+      {visible.map((g) => (
         <button
           key={g.id}
           aria-current={current === g.id ? 'location' : undefined}

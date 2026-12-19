@@ -35,12 +35,15 @@ import {
   HardDrive,
   History as SnapshotIcon,
   GalleryHorizontalEnd,
+  MonitorPlay,
   Columns2,
   ListVideo,
   Ellipsis,
   ListChecks,
   BookmarkPlus,
   Group,
+  Tag,
+  Maximize2,
   Search,
   ArrowDownToLine,
   Check,
@@ -76,7 +79,8 @@ import {
   Video,
   ImagePlus,
 } from 'lucide-react'
-import { assemble, canLink, check, edge, generator, node, output, template, uid } from '../shared/graph.mjs'
+import { videoProblem, videoDescriptor, configureAdapters, videoLimits } from '../shared/protocols.mjs'
+import { assemble, canLink, edge, generator, node, output, template, uid } from '../shared/graph.mjs'
 import { Welcome } from './Guide'
 import cases from '../shared/cases.json'
 import { downloadOwner, inspectTakes, inputChanges } from '../shared/takes.mjs'
@@ -111,7 +115,7 @@ import {
 } from './model'
 import { Studio, Button } from './Nodes'
 import { GenerationNotice } from './Generation'
-import { isPending, needsReview, describeRun, unreadTask } from '../shared/generation.mjs'
+import { isPending, unresolvedRun, describeRun, unreadTask } from '../shared/generation.mjs'
 import { useGraph } from './useGraph'
 import { Chapters, SceneFrames, collectScenes } from './Scenes'
 import '@xyflow/react/dist/style.css'
@@ -122,14 +126,22 @@ import { Frames, WorkspaceDialog, type WorkspaceAction } from './Workspace'
 import { prepareResults, changeReferences, setFrame, snapshot } from '../shared/workspace.mjs'
 import './workspace.css'
 import { timeline } from '../shared/timeline.mjs'
-import { activeShot, focusGroup, openTool } from '../shared/experience.mjs'
+import { activeShot, focusGroup, openTool, afterSubmission } from '../shared/experience.mjs'
 import './experience.css'
 import './language.css'
-import { LockKeyhole, LockKeyholeOpen } from 'lucide-react'
+import { useImages } from './useImages'
+import { dependencies } from '../shared/dependencies.mjs'
+import { selectVersion } from '../shared/graph.mjs'
+import { reusableCaptions } from '../shared/cues.mjs'
+import './impact.css'
+import './rooms.css'
+import './image-studio.css'
+import { ImagePlay, LockKeyhole, LockKeyholeOpen } from 'lucide-react'
 import { BoardContext, BoardCard, BoardGuides, BoardViews, useBoardTools } from './BoardTools'
 
 import { attachEntry } from '../shared/catalog.mjs'
 import type { CatalogEntry } from './model'
+const Episode = lazy(() => import('./Episode'))
 const Catalog = lazy(() => import('./Catalog'))
 const ShotEditor = lazy(() => import('./ShotEditor'))
 
@@ -159,7 +171,8 @@ const unselect = <T extends { selected?: boolean }>(n: T): T => (n.selected ? { 
 const point = (x: number, y: number) => ({ x, y })
 const isField = (el: EventTarget | null) =>
   el instanceof HTMLElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)
-const message = (e: unknown) => (e instanceof Error ? e.message : '操作未完成')
+const message = (e: unknown) =>
+  e instanceof Error ? e.message : t('操作未完成', 'Could not complete the action.')
 function Editor({ init, load }: { init: Initial; load: (id: string, notice?: string) => Promise<void> }) {
   const [toast, say] = useState('')
   const toastTime = useRef<number>(0)
@@ -174,14 +187,42 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     if (init.notice) notify(init.notice)
     return () => clearTimeout(toastTime.current)
   }, [])
-  const { graph, live, flush, apply, edit, saved, travel, canUndo, canRedo, changeNumber } = useGraph(
-    init.graph,
-    notify,
+  const {
+    graph,
+    live,
+    flush,
+    apply: applyGraph,
+    edit,
+    saved,
+    travel,
+    canUndo,
+    canRedo,
+    changeNumber,
+    reconcile,
+  } = useGraph(init.graph, notify)
+  const [room, setRoom] = useState('')
+  const frame = useMemo(
+    () => (room ? graph.nodes.find((n) => n.data.frame?.id === room)?.data.frame : undefined),
+    [room, graph.nodes],
   )
+  const returnView = useRef<Viewport | undefined>(undefined)
+  const apply: typeof applyGraph = (next, mode = 'edit', key, trackView) => {
+    if (frame && mode === 'edit' && next.nodes.length > live.current.nodes.length) {
+      const previous = new Set(live.current.nodes.map((n) => n.id))
+      next = setFrame(
+        next,
+        next.nodes.filter((n) => !previous.has(n.id)).map((n) => n.id),
+        frame,
+      )
+    }
+    applyGraph(next, mode, key, trackView)
+  }
   const [catalog, setCatalog] = useState(init.catalog || [])
   const [activity, setActivity] = useState<Activity>(init)
   const { assets, runs, busy, queue } = activity
-  const takes = useMemo(() => inspectTakes(graph, assets, runs), [graph, assets, runs])
+  const acceptedConnection = useRef(init.connection)
+  const receiver = acceptedConnection.current
+  const takes = useMemo(() => inspectTakes(graph, assets, runs, receiver), [graph, assets, runs, receiver])
   const queued = batchActive(queue)
   const queueDot = queued && <i className={'queue-badge ' + queue?.status} />
   const [submitting, setSubmitting] = useState(false)
@@ -218,6 +259,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   const [map, setMap] = useState(false)
   const [hoverDrop, setHoverDrop] = useState(false)
   const [panels, setPanels] = useState<Overlay[]>([])
+  const [advance, setAdvance] = useState<{ source: Overlay; job: string; next: string }>()
   const panel = panels.at(-1),
     parent = panels.at(-2)
   function open(next?: Overlay) {
@@ -242,7 +284,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   const files = useRef<HTMLInputElement>(null)
   const projectFile = useRef<HTMLInputElement>(null)
   const uploadTo = useRef<{ id?: string; point?: XYPosition }>({})
-  const clipboard = useRef<{ g: Graph; ids: string[]; offset: number } | undefined>(undefined)
+  const clipboard = useRef<{ g: Graph; ids: string[]; runs: Run[]; offset: number } | undefined>(undefined)
   const gesture = useRef<string>('')
   const view = useMemo<Viewport | undefined>(() => {
     const stored = JSON.parse(localStorage.getItem(viewKey(init.graph.id)) || 'null')
@@ -253,19 +295,79 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     scenes.length ? (sessionStorage.getItem('scene-' + graph.id) ?? scenes[0].id) : '',
   )
   const shots = useMemo(
-    () => timeline(graph, assets, runs, loadOrder(graph)).shots,
+    () => timeline(graph, assets, runs, loadOrder(graph), 'all').shots,
     [graph, assets, runs, panel?.type],
   )
-  const shotIndex = activeShot(graph.nodes, shots, current)
-  const chosenShot = shots[shotIndex]
+  const included = shots.filter((s) => !s.usage)
+  const approved = included.filter((s) => takes.get(s.id)?.current?.finalized)
+  function reviewDesk() {
+    const shots = included
+    if (!shots.length) return notify(t('请先添加镜头', 'Add a shot first.'))
+    let last: string | null = null
+    try {
+      last = localStorage.getItem('frameislet-review-' + graph.id)
+    } catch {}
+    const start =
+      shots.find((s) => s.id === last) ?? shots.find((s) => !takes.get(s.id)?.current?.finalized) ?? shots[0]
+    open({ type: 'shot', id: start.id, desk: 'all' })
+  }
+  useEffect(() => {
+    if (!advance) return
+    const job = runs.find((r) => r.id === advance.job)
+    if (panel !== advance.source || !job || (!isPending(job) && job.status !== 'completed')) {
+      setAdvance(undefined)
+      return
+    }
+    if (!job.videoId && job.status !== 'completed') return
+    setAdvance(undefined)
+    if (shots.some((s) => s.id === advance.next))
+      open({ type: 'shot', id: advance.next, desk: panel.desk, ids: panel.ids })
+  }, [advance, panel, runs, shots])
+  const dockShots = frame
+    ? shots.filter((s) => graph.nodes.some((n) => n.id === s.id && n.data.frame?.id === frame.id))
+    : shots
+  const shotIndex = activeShot(graph.nodes, dockShots, current)
+  const chosenShot = dockShots[shotIndex]
   const [allWires, setAllWires] = useState(false)
   const activeScene = useRef(current)
-  const board = useBoardTools(graph, zoom, pick, notify, current, (id) => {
-    activeScene.current = id
-    setCurrent(id)
-    sessionStorage.setItem('scene-' + graph.id, id)
-  })
+  const board = useBoardTools(
+    graph,
+    zoom,
+    pick,
+    notify,
+    current,
+    (id) => {
+      activeScene.current = id
+      setCurrent(id)
+      sessionStorage.setItem('scene-' + graph.id, id)
+    },
+    frame?.id,
+  )
+  function enterRoom(id: string) {
+    if (!room) returnView.current = flow.getViewport()
+    pick([])
+    setRoom(id)
+  }
+  function exitRoom() {
+    setRoom('')
+    pick([])
+    if (returnView.current) void flow.setViewport(returnView.current, { duration: 240 })
+    returnView.current = undefined
+  }
+  useEffect(() => {
+    if (!room) return
+    if (!frame) {
+      exitRoom()
+      return
+    }
+    const timer = window.setTimeout(() => void fit(), 80)
+    return () => clearTimeout(timer)
+  }, [room, frame?.id])
   function visit(id: string, duration = 280) {
+    if (frame) {
+      void fit(duration)
+      return
+    }
     const groups = collectScenes(live.current.nodes)
     if (!groups.length) {
       void fit(duration)
@@ -326,7 +428,13 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       visit(activeScene.current, 0)
     }
   }, [measured])
-  const fit = (duration = 260) => flow.fitView({ ...fitOptions(), duration, includeHiddenNodes: true })
+  const fit = (duration = 260) =>
+    flow.fitView({
+      ...fitOptions(),
+      duration,
+      includeHiddenNodes: !frame,
+      nodes: frame ? live.current.nodes.filter((n) => n.data.frame?.id === frame.id) : undefined,
+    })
   useEffect(() => {
     let delay = 0
     const resize = () => {
@@ -343,6 +451,10 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   }, [])
   const center = () => flow.screenToFlowPosition(point(innerWidth / 2 + 18, innerHeight / 2 + 18))
   function locate(id: string, duration = 300) {
+    if (frame && live.current.nodes.find((n) => n.id === id)?.data.frame?.id !== frame.id) {
+      setRoom('')
+      returnView.current = undefined
+    }
     if (duration > 0) board.reveal(id)
     const n = live.current.nodes.find((n) => n.id === id)
     if (n)
@@ -379,15 +491,18 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     sessionStorage.setItem('scene-' + graph.id, activeScene.current)
     locate(id)
   }
-  function group(ids = selected(live.current)) {
+  function group(ids = selected(live.current), enter = false) {
+    if (room) ids = live.current.nodes.filter((n) => n.data.frame?.id === room).map((n) => n.id)
     const members = live.current.nodes.filter((n) => ids.includes(n.id))
     const frame = members[0]?.data.frame
     const existing =
       frame &&
       members.every((n) => n.data.frame?.id === frame.id) &&
       live.current.nodes.filter((n) => n.data.frame?.id === frame.id).length === members.length
-    if (!existing && members.length < 2) return notify('请先选中至少两个节点')
-    setAction({ type: 'group', ids, frame: existing ? frame : undefined })
+    if (!existing && members.length < 2)
+      return notify(t('请先选中至少两个节点', 'Select at least two cards first.'))
+    if (enter && existing) return enterRoom(frame.id)
+    setAction({ type: 'group', ids, frame: existing ? frame : undefined, enter })
   }
   function saveTemplate(ids = selected(live.current)) {
     const first = live.current.nodes.find((n) => ids.includes(n.id))
@@ -395,7 +510,9 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       setAction({
         type: 'save',
         ids,
-        name: first.data.frame?.name || (ids.length === 1 ? first.data.title : graph.name + ' · 片段'),
+        name:
+          first.data.frame?.name ||
+          (ids.length === 1 ? first.data.title : graph.name + t(' · 片段', ' · Selection')),
       })
   }
   async function finish(value: string) {
@@ -403,16 +520,22 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     const g = live.current
     if (action.type === 'save') {
       await api('templates', snapshot(g, action.ids, runs, value))
-      notify('已保存到「模板库 → 我的模板」')
+      notify(t('已保存到「模板库 → 我的模板」', 'Saved to Templates → My templates.'))
     } else {
-      apply(setFrame(g, action.ids, value ? { id: action.frame?.id || uid(), name: value } : undefined))
-      notify(value ? '已分组，点击组名选中全部成员' : '已取消分组')
+      const id = action.frame?.id || uid()
+      apply(setFrame(g, action.ids, value ? { id, name: value } : undefined))
+      if (action.enter && value) return enterRoom(id)
+      notify(
+        value
+          ? t('已分组，点击组名选中全部成员', 'Grouped. Select the group name to select all its cards.')
+          : t('已取消分组', 'Ungrouped'),
+      )
     }
   }
   function placeTemplate(source: Graph) {
     const g = live.current
     if (source.nodes.some((n) => n.data.assetId && !getAsset(assets, n.data.assetId)))
-      throw Error('素材列表已更新，请刷新画布再试')
+      throw Error(t('素材列表已更新，请刷新画布再试', 'The media library changed. Reload the canvas.'))
     const c = center()
     const left = Math.min(...source.nodes.map((n) => n.position.x))
     const top = Math.min(...source.nodes.map((n) => n.position.y))
@@ -431,21 +554,40 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       if (live.current.nodes.some((n) => n.id === copy.nodes[0].id))
         void flow.fitView({ ...fitOptions(), nodes: copy.nodes, duration: 300 })
     }, 90)
-    notify('已插入 ' + copy.nodes.length + ' 个节点，可撤销')
+    notify(
+      t('已插入 ', 'Inserted ') +
+        copy.nodes.length +
+        t(
+          ' 个节点，可撤销',
+          copy.nodes.length === 1 ? ' card. Undo is available.' : ' cards. Undo is available.',
+        ),
+    )
   }
   const healthRequest = useRef(0)
   function refreshHealth(reset = false) {
     if (reset) setHealth(undefined)
     const version = ++healthRequest.current
     const update = (h: Health) => {
-      if (healthRequest.current === version) setHealth(h)
+      if (healthRequest.current === version)
+        setHealth({
+          ...h,
+          changed: !!h.connection && h.connection.revision !== acceptedConnection.current?.revision,
+        })
     }
 
     api<Health>('health')
       .then(update)
-      .catch(() => update({ ok: false, error: '无法访问本地画布服务' }))
+      .catch(() =>
+        update({ ok: false, error: t('无法访问本地画布服务', 'Can’t reach the local canvas service.') }),
+      )
   }
   const jobRequest = useRef(0)
+  const images = useImages({ graph, live, flush, reconcile }, init.imageSettings, notify, (asset) => {
+    ++jobRequest.current
+    setActivity((prev) =>
+      prev.assets.some((a) => a.id === asset.id) ? prev : { ...prev, assets: [asset, ...prev.assets] },
+    )
+  })
   async function jobs() {
     const seq = ++jobRequest.current
     try {
@@ -457,7 +599,14 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         if (prev?.status !== 'unconfirmed') return prev
         if (a.runs.some((r) => r.id === prev.id)) return undefined
         // A lost POST response is reconciled by its original ID, never a new POST.
-        return { ...prev, status: 'blocked', error: '本机没有查到这次请求，请核对生成记录后再试。' }
+        return {
+          ...prev,
+          status: 'blocked',
+          error: t(
+            '本机没有查到这次请求，请核对生成记录后再试。',
+            'This request was not found locally. Check render history before retrying.',
+          ),
+        }
       })
     } catch (e) {
       if (seq === jobRequest.current) setOffline(true)
@@ -546,14 +695,28 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     )
   }
   async function archive(file?: File) {
-    showProcessing(file ? '正在导入工程…' : '正在整理素材…')
+    showProcessing(file ? t('正在导入工程…', 'Importing project…') : t('正在整理素材…', 'Preparing media…'))
     try {
       const progress = (n: number, total: number) =>
-        showProcessing((file ? '正在导入' : '正在打包全部版本') + ' · ' + n + ' / ' + total)
+        showProcessing(
+          (file ? t('正在导入', 'Importing ') : t('正在打包全部版本', 'Packaging all versions ')) +
+            ' · ' +
+            n +
+            ' / ' +
+            total,
+        )
       if (file) {
         await flush()
         const imported = await unpack(file, assets, progress)
-        await load(imported.id, imported.orderSaved ? undefined : '工程已导入，但浏览器未能保存时间线顺序。')
+        await load(
+          imported.id,
+          imported.repaired
+            ? t(
+                '已从工程包修复 ' + imported.repaired + ' 份缺失或损坏的素材',
+                'Restored ' + imported.repaired + ' missing or damaged media files from the archive.',
+              )
+            : undefined,
+        )
       } else {
         // A conflicted tab must still be able to export its unsaved edits.
         const latest = await api<Activity>('jobs?project=' + graph.id)
@@ -566,7 +729,15 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     }
   }
   async function startQueue(request: BatchRequest) {
-    if (busy || pendingSubmission.current || uncertainLocal) throw Error('已有任务或队列，请先处理当前任务')
+    if (busy || pendingSubmission.current || uncertainLocal)
+      throw Error(t('已有任务或队列，请先处理当前任务', 'Finish the current job or queue first.'))
+    if (health?.changed || request.connection?.revision !== acceptedConnection.current?.revision)
+      throw Error(
+        t(
+          '模型连接已变化，请检查接收方并重新预检。',
+          'Model connection changed. Verify the destination and run preflight again.',
+        ),
+      )
     pendingSubmission.current = true
     setSubmitting(true)
     try {
@@ -604,18 +775,25 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       void jobs().catch(() => {})
     }
   }
-  async function generate(id: string, reviewed = false, choice?: RepeatChoice) {
+  async function generate(id: string, reviewed?: string, choice?: RepeatChoice, advanceTo?: string) {
     if (busy || pendingSubmission.current || uncertainLocal)
-      return notify('已有任务在处理，请查看生成动态，无需重复提交')
-    if (!reviewed && needsReview(runs.find((r) => r.nodeId === id))) {
+      return notify(
+        t(
+          '已有任务在处理，请查看生成动态，无需重复提交',
+          'A job is already running. See render activity before submitting again.',
+        ),
+      )
+    if (health?.changed) return open({ type: 'settings' })
+    const connection = acceptedConnection.current
+    if (reviewed !== unresolvedRun(runs, id)?.id) {
       open({ type: 'history', id })
       return
     }
     const input = assemble(live.current, id, assets, runs)
-    const error = check(input, assets)
-    const match = takes.get(id)?.matches.at(-1)
+    const error = videoProblem(input, assets, connection.protocol, limits)
+    const match = takes.get(id)?.repeat
     if (!error && match?.run && !inputChanges(match.run.input, input).length && !choice) {
-      open({ type: 'repeat', id, reviewed })
+      open({ type: 'repeat', id, reviewed, advanceTo })
       return
     }
     if (
@@ -623,7 +801,9 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       (choice.version !== match?.id || !match.run || inputChanges(match.run.input, input).length)
     ) {
       open({ type: 'context', id })
-      return notify('镜头输入已变化，请重新核对后生成')
+      return notify(
+        t('镜头输入已变化，请重新核对后生成', 'Shot inputs changed. Review them before rendering.'),
+      )
     }
     if (choice?.seed !== undefined) input.seed = choice.seed
     const draft: Run = { id: uid(), nodeId: id, created: Date.now(), status: 'saving', progress: 0, input }
@@ -636,7 +816,8 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     setAttempt(draft)
     // Show saving/sending feedback as soon as the user confirms a render.
     // The new seed also invalidates the old duplicate preview immediately.
-    open(undefined)
+    const remaining = afterSubmission(panels, id)
+    setPanels(remaining)
     pendingSubmission.current = true
     setSubmitting(true)
     let sending = false
@@ -655,13 +836,15 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       if (prepared !== current) {
         apply(prepared)
         const scene = current.nodes.find((n) => n.id === id)?.data.scene
-        if (scene) setTimeout(() => visit(scene.id), 100)
+        if (scene && !remaining.length) setTimeout(() => visit(scene.id), 100)
       }
       const revision = await flush()
       sending = true
       setAttempt({ ...draft, status: 'sending' })
       const job = await api<Run>('jobs', {
         id: draft.id,
+        connection,
+        reviewed,
         projectId: graph.id,
         nodeId: id,
         revision,
@@ -671,6 +854,8 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       setOffline(false)
       setAttempt(undefined)
       track(job.id)
+      const sourcePanel = remaining.at(-1)
+      if (advanceTo && sourcePanel?.desk) setAdvance({ source: sourcePanel, job: job.id, next: advanceTo })
       setActivity((a) => ({
         ...a,
         runs: [job, ...a.runs.filter((r) => r.id !== job.id)],
@@ -682,9 +867,16 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       setAttempt({
         ...draft,
         status: unknown ? 'unconfirmed' : 'blocked',
-        error: e instanceof TypeError ? '无法连接本机画布，请检查本机服务。' : message(e),
+        error:
+          e instanceof TypeError
+            ? t(
+                '无法连接本机画布，请检查本机服务。',
+                'Can’t reach the local canvas. Check the local service.',
+              )
+            : message(e),
       })
       if (unknown) track(draft.id)
+      if (refused && message(e).includes('模型连接已变化')) refreshHealth()
       void jobs().catch(() => {})
     } finally {
       pendingSubmission.current = false
@@ -693,7 +885,12 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   }
   function resume(run: Run, id?: string) {
     runAsync(async () => {
-      const resumed = await api<Run>('resume', { id: run.id, videoId: id })
+      if (health?.changed) return open({ type: 'settings' })
+      const resumed = await api<Run>('resume', {
+        id: run.id,
+        videoId: id,
+        connection: acceptedConnection.current,
+      })
       ++jobRequest.current
       track(resumed.id)
       setAttempt(undefined)
@@ -735,6 +932,18 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       y += 274
     return { x, y }
   }
+  function addImage(p?: XYPosition) {
+    const c = center()
+    const pos = p || free(c.x - 155, c.y - 134)
+    const id = uid()
+    const n = node(id, pos.x, pos.y, {
+      kind: 'image',
+      title: t('参考图', 'Reference image'),
+      paint: { prompt: '', size: '1024x1024', versions: [] },
+    })
+    insert([{ ...n, selected: true } as Card], [], !p)
+    open({ type: 'paint', id })
+  }
   function addText(p?: XYPosition) {
     const c = p || center()
     const pos = p || free(c.x - 151, c.y - 115)
@@ -760,23 +969,78 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     insert(pair, [...refs.map((n) => edge(n.id, gen)), edge(gen, result)], true)
     return gen
   }
-  function restoreShot(run: Run) {
+  function forkTake(id: string, version: string) {
+    const g = live.current
+    const take = takes.get(id)?.versions.find((v) => v.id === version)
+    if (!take) return
+    if (take.run) return restoreShot(take.run, true)
+    const copy = cloneSet(
+      {
+        ...g,
+        nodes: g.nodes.map((n) =>
+          n.data.owner === id
+            ? { ...n, data: { ...n.data, ...selectVersion(version), finalized: undefined } }
+            : n,
+        ),
+      },
+      [id],
+      82,
+      82,
+      runs,
+      true,
+    )
+    const source = copy.nodes.find((n) => n.data.kind === 'generate')
+    if (!source) return
+    source.data.title = source.data.title + ' · ' + take.label
+    insert(copy.nodes, copy.edges, true, true)
+    open(undefined)
+    notify(t('已用原片和当前输入创建试验分支。', 'Trial created with the original and current inputs.'))
+  }
+  function restoreShot(run: Run, trial = false) {
     const { files, ...params } = run.input
     const reference = files.map((f) => getAsset(assets, f.id))
-    if (reference.some((a) => !a)) return notify('有参考素材缺失，无法还原此镜头')
+    if (reference.some((a) => !a))
+      return notify(
+        t('有参考素材缺失，无法还原此镜头', 'Restore missing references before restoring this shot.'),
+      )
     const g = live.current
     const y = Math.max(0, ...g.nodes.map((n) => n.position.y + (n.measured?.height || 260))) + 100
     const gen = uid(),
       result = uid()
     const pair = generator(gen, result, 424, y + Math.max(0, (files.length - 2) * 138))
     pair[0].data = { ...pair[0].data, ...params }
+    if (trial && run.assetId) {
+      const owner = g.nodes.find((n) => n.id === run.nodeId)?.data
+      const cut = owner?.cuts?.find((c) => c.assetId === run.assetId)
+      const cues = owner && reusableCaptions(owner, run.assetId)
+      Object.assign(pair[0].data, {
+        title:
+          (owner?.title || pair[0].data.title) +
+          ' · ' +
+          (takes.get(run.nodeId)?.versions.find((v) => v.id === run.id)?.label || 'V'),
+        usage: 'trial',
+        branchOf: owner?.branchOf || run.nodeId,
+        cuts: cut ? [cut] : undefined,
+        caption: cues?.caption,
+        cues: cues?.cues,
+        cueVariants: cues?.cueVariants,
+      })
+      pair[1].data.assetId = run.assetId
+    }
     pair[0].selected = true
     const refs = files.map((f, i) =>
       node(uid(), 0, y + i * 276, { title: f.title, kind: reference[i]!.kind, assetId: f.id }),
     )
     insert([...refs, ...pair], [...refs.map((n) => edge(n.id, gen)), edge(gen, result)], true, true)
     open(undefined)
-    notify('已还原为独立镜头，未提交生成')
+    notify(
+      trial
+        ? t(
+            '已按历史输入与成片创建试验分支，未提交生成。',
+            'Trial created from the historical inputs and video.',
+          )
+        : t('已还原为独立镜头，未提交生成', 'Restored as a new shot.'),
+    )
   }
   function linkToNew(id: string) {
     addGen(undefined, [id])
@@ -810,15 +1074,27 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   }
   function placeMedia(media: Asset[], target?: string, p?: XYPosition) {
     const gen = live.current.nodes.find((n) => n.id === target)
-    if (target && !gen) return notify('镜头已移除，刚上传的文件仍在素材库')
+    if (target && !gen)
+      return notify(
+        t(
+          '镜头已移除，刚上传的文件仍在素材库',
+          'Shot removed. The uploaded files are still in your library.',
+        ),
+      )
+    if (gen?.data.paint)
+      return notify(
+        t('请从图像生成卡选版，或添加一张独立素材卡。', 'Choose a version or add a separate image card.'),
+      )
     if (gen && ['image', 'audio', 'video'].includes(gen.data.kind)) {
       const a = media[0]
       if (!a || a.kind !== gen.data.kind || media.length !== 1) {
-        notify('请选择一份同类型素材进行替换')
+        notify(t('请选择一份同类型素材进行替换', 'Choose one replacement file of the same type.'))
         return
       }
       edit(gen.id, { assetId: a.id, title: shortName(a), extracted: undefined })
-      notify('已更换素材，原有连线和编号保留')
+      notify(
+        t('已更换素材，原有连线和编号保留', 'Media replaced. Links and reference numbers are unchanged.'),
+      )
       return
     }
     const c = center()
@@ -841,14 +1117,21 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     if (!gen) return insert(nodes, edges, !p || media.length > 1, true)
     const g = live.current
     apply({ ...g, nodes: [...g.nodes, ...nodes.map(unselect)], edges: [...g.edges, ...edges] })
-    notify('已将 ' + nodes.length + ' 份参考素材连接到「' + gen.data.title + '」', changeNumber.current)
+    notify(
+      t('已将 ', 'Connected ') +
+        nodes.length +
+        t(' 份参考素材连接到「', nodes.length === 1 ? ' reference to “' : ' references to “') +
+        gen.data.title +
+        t('」', '”'),
+      changeNumber.current,
+    )
   }
-  function insertEntry(entry: CatalogEntry, selected: string[], target: string) {
+  function insertEntry(entry: CatalogEntry, selected: string[], target: string, follow: Map<string, string>) {
     const g = live.current
     const c = center()
     if (!target) {
       const media = entry.items.filter((i) => selected.includes(i.id)).map((i) => getAsset(assets, i.id))
-      if (media.some((a) => !a)) throw Error('请检查资产文件')
+      if (media.some((a) => !a)) throw Error(t('请检查资产文件', 'Check the asset file.'))
       placeMedia(media as Asset[])
     } else {
       const shot = g.nodes.find((n) => n.id === target)
@@ -870,17 +1153,37 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           })
         },
         panel?.mention,
+        follow,
       )
       if (next.nodes.find((n) => n.id === target)?.data.prompt !== shot?.data.prompt || added)
-        applyEdit(next, '已引用「' + entry.name + '」 · 新增 ' + added + ' 份参考，编号已写入提示词')
-      else notify('这组参考已连接，保留原有编号')
+        applyEdit(
+          next,
+          t('已引用「', 'Added “') +
+            entry.name +
+            t('」 · 新增 ', '” · Linked ') +
+            added +
+            t(
+              ' 份参考，编号已写入提示词',
+              added === 1
+                ? ' reference and inserted its number in the prompt.'
+                : ' references and inserted their numbers in the prompt.',
+            ),
+        )
+      else
+        notify(
+          t(
+            '这组参考已连接，保留原有编号',
+            'These references were already linked. Their numbers stayed the same.',
+          ),
+        )
     }
     back()
   }
   function addReference(asset: Asset, target?: string, extracted?: Info['extracted'], title?: string) {
     const g = live.current
     const gen = g.nodes.find((n) => n.id === target && n.data.kind === 'generate')
-    if (target && !gen) throw Error('目标镜头已移除，请重新选择')
+    if (target && !gen)
+      throw Error(t('目标镜头已移除，请重新选择', 'The destination shot was removed. Choose another.'))
     const c = center()
     const pos = referencePosition(gen, [], c)
     const scene = gen?.data.scene
@@ -899,14 +1202,25 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       () => void flow.fitView({ nodes: gen ? [n, gen] : [n], padding: 0.25, maxZoom: 1, duration: 280 }),
       100,
     )
-    notify(gen ? '已连接到「' + gen.data.title + '」，可在生成上下文查看编号' : '已将素材加入画布')
+    notify(
+      gen
+        ? t('已连接到「', 'Linked to “') +
+            gen.data.title +
+            t('」，可在生成上下文查看编号', '”. See the context panel for reference numbers.')
+        : t('已将素材加入画布', 'Media added to the canvas.'),
+    )
   }
   function adopt(id: string, run: Run) {
     const g = live.current
     if (g.nodes.some((n) => n.data.owner === id && n.data.finalized && n.data.runId !== run.id))
-      throw Error('该镜已定稿，先在镜头编辑器解除定稿再采用其他试片')
+      throw Error(
+        t(
+          '该镜已定稿，先在镜头编辑器解除定稿再采用其他试片',
+          'Unset Final in the shot editor before choosing a trial.',
+        ),
+      )
     if (!g.nodes.some((n) => n.data.owner === id) || run.nodeId !== id || run.status !== 'completed')
-      throw Error('成片已变化，请先刷新')
+      throw Error(t('成片已变化，请先刷新', 'This take changed. Refresh first.'))
     apply({
       ...g,
       nodes: g.nodes.map((n) =>
@@ -918,7 +1232,11 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       ),
     })
     open(undefined)
-    notify('已采用候选成片和种子 ' + run.input.seed + '，其他版本均保留')
+    notify(
+      t('已采用候选成片和种子 ', 'Selected candidate and seed ') +
+        run.input.seed +
+        t('，其他版本均保留', '. All other versions are still available.'),
+    )
   }
   function chooseFiles(id?: string, p?: XYPosition) {
     uploadTo.current = { id, point: p }
@@ -940,7 +1258,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     if (!blobs.length) return
     const media: Asset[] = []
     const errors: string[] = []
-    showProcessing('正在检查素材…')
+    showProcessing(t('正在检查素材…', 'Checking media…'))
     for (const file of blobs) {
       try {
         media.push(await upload(file))
@@ -967,30 +1285,43 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     const result = changeReferences(live.current, next)
     apply(result.graph)
     const note = result.missing
-      ? '已断开的引用已标记，请修改提示词'
+      ? t('已断开的引用已标记，请修改提示词', 'Broken references marked. Update your prompt.')
       : result.changed
-        ? '提示词编号已同步更新'
+        ? t('提示词编号已同步更新', 'Reference numbers updated')
         : msg
-    notify(note + (result.shared ? '，请核对上游文本中的编号' : ''), changeNumber.current)
+    notify(
+      note + (result.shared ? t('，请核对上游文本中的编号', '. Check numbers in connected text cards.') : ''),
+      changeNumber.current,
+    )
   }
   function order(id: string, from: number, to: number) {
     if (from === to) return
     const g = live.current
     const items = g.edges.filter((e) => e.target === id)
     items.splice(to, 0, ...items.splice(from, 1))
-    updateRefs({ ...g, edges: [...g.edges.filter((e) => e.target !== id), ...items] }, '已调整引用顺序')
+    updateRefs(
+      { ...g, edges: [...g.edges.filter((e) => e.target !== id), ...items] },
+      t('已调整引用顺序', 'Reference order updated.'),
+    )
   }
   function disconnect(source: string, target: string) {
     const g = live.current
     if (!g.nodes.some((n) => n.id === target && n.data.kind === 'generate')) return
     updateRefs(
       { ...g, edges: g.edges.filter((e) => e.source !== source || e.target !== target) },
-      '已断开，可撤销',
+      t('已断开，可撤销', 'Disconnected. Undo is available.'),
     )
   }
   function remove(ids = selected(live.current), wires = true) {
     const g = live.current
     const deleted = withPairs(g, ids)
+    if (g.nodes.some((n) => deleted.has(n.id) && n.data.paint?.job))
+      return notify(
+        t(
+          '图像任务尚未结束，请先打开图像生成卡核对结果。',
+          'Check the pending image job before removing this card.',
+        ),
+      )
     if ([...deleted].some((id) => board.hidden.has(id)))
       return notify(t('部分关联节点已折叠，请先展开再移除', 'Expand linked cards before deleting them.'))
     const edges = g.edges.filter(
@@ -1000,12 +1331,17 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         !(wires && e.selected && g.nodes.some((n) => n.id === e.target && n.data.kind === 'generate')),
     )
     if (deleted.size || edges.length !== g.edges.length) {
-      updateRefs({ ...g, nodes: g.nodes.filter((n) => !deleted.has(n.id)), edges }, '已移除，可撤销')
+      updateRefs(
+        { ...g, nodes: g.nodes.filter((n) => !deleted.has(n.id)), edges },
+        t('已移除，可撤销', 'Removed. Undo is available.'),
+      )
     }
   }
-  function duplicate(ids = selected(live.current), source = live.current, offset = 1) {
+  function duplicate(ids = selected(live.current), source = live.current, offset = 1, sourceRuns = runs) {
     if (!ids.length) return
-    const copy = cloneSet(source, ids, 50 * offset, 54 * offset)
+    const copy = cloneSet(source, ids, 50 * offset, 54 * offset, sourceRuns, true)
+    if (copy.nodes.some((n) => n.data.usage))
+      notify(t('副本已放入试验区，不参与正片导出。', 'Duplicate saved as a trial outside the episode.'))
     const existing = new Set([...live.current.nodes, ...copy.nodes].map((n) => n.id))
     insert(
       copy.nodes,
@@ -1045,6 +1381,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     function keys(e: KeyboardEvent) {
       if (e.isComposing || e.defaultPrevented) return
       if (e.key === 'Escape') {
+        if (frame && !panel && !menu && !action && !navigation && !isField(e.target)) exitRoom()
         pop(undefined)
         back()
         navigate(false)
@@ -1082,8 +1419,8 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         else if (k === 'd') duplicate()
         else if (k === 's') runAsync(flush)
         else if (k === 'c' && ids.length) {
-          clipboard.current = { g: graph, ids, offset: 0 }
-          notify('已复制 ' + ids.length + ' 个节点')
+          clipboard.current = { g: graph, ids, runs, offset: 0 }
+          notify(t('已复制 ', 'Copied ') + ids.length + t(' 个节点', ids.length === 1 ? ' card.' : ' cards.'))
         } else if (k === 'a')
           apply(
             { ...graph, nodes: graph.nodes.map((n) => ({ ...n, selected: !board.hidden.has(n.id) })) },
@@ -1092,10 +1429,17 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         else if (k === 'enter') {
           const n = graph.nodes.find((n) => n.selected && n.data.kind === 'generate')
           if (n) void generate(n.id)
-          else notify('先选中一个生成节点')
+          else notify(t('先选中一个生成节点', 'Select a render card first.'))
         } else return
       } else if (!e.altKey) {
         if (['delete', 'backspace'].includes(k)) remove()
+        else if (
+          k === 'enter' &&
+          ids.length === 1 &&
+          graph.nodes.some((n) => n.id === ids[0] && n.data.paint) &&
+          !(e.target instanceof Element && e.target.closest('button,video,a,[contenteditable]'))
+        )
+          open({ type: 'paint', id: ids[0] })
         else if (
           k === 'enter' &&
           chosenShot &&
@@ -1108,6 +1452,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         else if (k === 'f') void fit()
         else if (k === '1') void flow.zoomTo(1)
         else if (k === 't') addText()
+        else if (k === 'i' && !e.repeat) addImage()
         else if (k === 'g') addGen()
         else if (k === '?') open({ type: 'help' })
         else return
@@ -1124,7 +1469,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       if (e.clipboardData?.files.length) void importFiles(Array.from(e.clipboardData.files))
       else if (clipboard.current) {
         const c = clipboard.current
-        duplicate(c.ids, c.g, ++c.offset)
+        duplicate(c.ids, c.g, ++c.offset, c.runs)
       }
     }
     window.addEventListener('keydown', keys)
@@ -1134,6 +1479,24 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       window.removeEventListener('paste', paste)
     }
   })
+  const related = useMemo(() => {
+    const ids = selected(graph)
+    if (ids.length !== 1 || board.hidden.has(ids[0])) return
+    const path = dependencies(graph, ids[0])
+    return path.active.size > 1 ? path : undefined
+  }, [graph.nodes, graph.edges, board.hidden])
+  const displayNodes = useMemo(
+    () =>
+      related
+        ? board.nodes.map((n) => ({
+            ...n,
+            className: [n.className, related.active.has(n.id) ? 'link-path' : 'link-muted']
+              .filter(Boolean)
+              .join(' '),
+          }))
+        : board.nodes,
+    [board.nodes, related],
+  )
   const edges = useMemo(() => {
     const counters = new Map<string, number>()
     const results = new Set(graph.nodes.filter((n) => n.data.kind === 'result').map((n) => n.id))
@@ -1176,7 +1539,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     )
     const projects = m.type === 'project'
     const width = projects ? 268 : 215
-    const height = { project: 576, tools: 358, export: 201, add: 290, node: 540, edge: 70 }[m.type]
+    const height = { project: 576, tools: 358, export: 201, add: 337, node: 580, edge: 70 }[m.type]
     return (
       <div
         className="menu-mask"
@@ -1194,6 +1557,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         >
           {projects && (
             <>
+              {item(<ListChecks />, t('制作进度', 'Production'), () => open({ type: 'episode' }))}
               {item(<SnapshotIcon />, t('整集快照', 'Snapshots'), () => open({ type: 'snapshots' }))}
               {item(<FolderHeart />, t('项目资产', 'Project assets'), () => open({ type: 'catalog' }))}
               {item(<HardDrive />, t('素材空间', 'Media storage'), () => open({ type: 'storage' }))}
@@ -1225,6 +1589,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
             <>
               {item(<Upload />, t('上传素材', 'Upload media'), () => chooseFiles(undefined, m.point))}
               {item(<Type />, t('文本节点', 'Text'), () => addText(m.point), 'T')}
+              {item(<ImagePlay />, t('图像生成', 'Image generator'), () => addImage(m.point), 'I')}
               {item(<Clapperboard />, t('视频生成', 'Video generator'), () => addGen(m.point), 'G')}
               <hr />
               {item(<Images />, t('素材库', 'Media library'), () => open({ type: 'assets', point: m.point }))}
@@ -1239,6 +1604,8 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                 open({ type: 'variants', id: downloadOwner(graph) }),
               )}
               {item(<HardDrive />, t('素材空间', 'Media storage'), () => open({ type: 'storage' }))}
+              {item(<ListChecks />, t('制作进度', 'Production'), () => open({ type: 'episode' }))}
+              {item(<MonitorPlay />, t('整集审片', 'Review desk'), reviewDesk)}
               {item(<ListChecks />, t('镜头检查', 'Review'), () => open({ type: 'review' }))}
               {item(<ListVideo />, t('批量生成', 'Batch'), () => open({ type: 'queue' }))}
               {item(<GalleryHorizontalEnd />, t('整集时间线', 'Episode timeline'), () =>
@@ -1287,6 +1654,13 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                     'L',
                   )
                 : item(<LockKeyhole />, t('锁定位置', 'Lock position'), () => board.toggleLock([n.id]), 'L')}
+              {item(<Tag />, t('颜色标签', 'Color label'), () =>
+                open({ type: 'marker', id: n.id, ids: n.selected ? selected(graph) : [n.id] }),
+              )}
+              {!frame &&
+                n.data.frame &&
+                item(<Maximize2 />, t('进入子画布', 'Enter subcanvas'), () => enterRoom(n.data.frame!.id))}
+              {item(<Workflow />, t('引用与影响', 'Dependencies'), () => open({ type: 'impact', id: n.id }))}
               {item(<Pencil />, t('重命名', 'Rename'), () => open({ type: 'rename', id: n.id }))}
               {n.data.frame &&
                 item(<Group />, t('管理分组', 'Manage group'), () =>
@@ -1296,9 +1670,24 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                 saveTemplate(n.selected ? selected(graph) : [n.id]),
               )}
               {item(<Copy />, t('创建副本', 'Duplicate'), () => duplicate([n.id]), '⌘ D')}
+              {['generate', 'result'].includes(n.data.kind) &&
+                item(<ListChecks />, t('正片与试验', 'Shot roles'), () =>
+                  open({ type: 'episode', id: n.data.owner || n.id }),
+                )}
+              {n.data.paint &&
+                item(<ImagePlay />, t('图像生成与选版', 'Generate & choose'), () =>
+                  open({ type: 'paint', id: n.id }),
+                )}
               {n.data.assetId &&
+                (!n.data.paint || graph.edges.some((e) => e.source === n.id)) &&
                 n.data.kind !== 'result' &&
-                item(<ImagePlus />, t('替换素材', 'Replace media'), () => open({ type: 'assets', id: n.id }))}
+                item(<ImagePlus />, t('替换素材', 'Replace media'), () =>
+                  open(
+                    graph.edges.some((e) => e.source === n.id)
+                      ? { type: 'catalog', replaceCardId: n.id }
+                      : { type: 'assets', id: n.id },
+                  ),
+                )}
               {media &&
                 item(<Maximize />, t('预览素材', 'Preview media'), () =>
                   open({ type: 'media', id: media.id }),
@@ -1333,8 +1722,13 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       <Panel
         key={panel.type + panel.id}
         {...{ panel, parent, health, notify, resume, locate: locateAndClose, newProject }}
-        connect={() => refreshHealth(true)}
+        connect={(connection) => {
+          acceptedConnection.current = connection
+          refreshHealth(true)
+        }}
+        connectShot={(id) => open({ type: 'shot', id: addGen(undefined, [id]) })}
         placeTemplate={placeTemplate}
+        refreshAssets={jobs}
         close={back}
         setName={(name) => {
           if (panel.id) edit(panel.id, { title: name })
@@ -1349,22 +1743,43 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       />
     )
   }
+  const limits = useMemo(
+    () =>
+      (health?.connection?.revision === receiver?.revision && health?.limits) ||
+      videoLimits(receiver?.protocol),
+    [health, receiver],
+  )
+  const displayModel =
+    health?.model ||
+    acceptedConnection.current?.model ||
+    videoDescriptor(acceptedConnection.current?.protocol).fallback
   return (
     <Studio.Provider
       value={{
         ...activity,
+        images,
         catalog,
+        patchGraph: applyEdit,
         takes,
         flush,
-        model: health?.model || 'MiniMax-H3',
+        limits,
+        protocol: acceptedConnection.current?.protocol,
+        videoModel: acceptedConnection.current?.model,
+        model: displayModel,
         busy: busy || (submitting || uncertainLocal ? 'sending' : undefined),
         attempt,
+        notice,
         offline,
         graph,
         edit: (id, patch, typing) => {
           const prev = live.current.nodes.find((n) => n.id === id)?.data
           if (prev?.finalized && 'runId' in patch && prev.runId !== patch.runId && !('finalized' in patch))
-            return notify('此镜已定稿，请在镜头编辑器中更换或解除定稿')
+            return notify(
+              t(
+                '此镜已定稿，请在镜头编辑器中更换或解除定稿',
+                'This shot is final. Open the shot editor to change or unset it.',
+              ),
+            )
           edit(id, patch, typing)
         },
         open,
@@ -1372,7 +1787,11 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         generate,
         disconnect,
         order,
+        reorderShots: (ids) => apply({ ...live.current, shotOrder: ids }),
+        travel,
+        saved,
         restoreShot,
+        forkTake,
       }}
     >
       <div
@@ -1394,9 +1813,60 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           setHoverDrop(false)
           if (!e.dataTransfer.files.length) return
           const target = (e.target as Element).closest('.react-flow__node')?.getAttribute('data-id')
+          const dropped = graph.nodes.find((n) => n.id === target)
+          if (
+            !panel &&
+            dropped?.data.assetId &&
+            ['image', 'video', 'audio'].includes(dropped.data.kind) &&
+            e.dataTransfer.files.length === 1
+          ) {
+            const file = e.dataTransfer.files[0]
+            if (!graph.edges.some((e) => e.source === dropped.id)) {
+              if (dropped.data.paint)
+                return notify(
+                  t(
+                    '生成卡请用选版功能，或将文件拖到空白处。',
+                    'Use a generated version or drop on the empty canvas.',
+                  ),
+                )
+              if (
+                window.confirm(
+                  t(
+                    '用「' + file.name + '」替换「' + dropped.data.title + '」？旧文件仍保留在素材库。',
+                    'Replace this card with ' + file.name + '? The original file stays in the library.',
+                  ),
+                )
+              )
+                void importFiles([file], dropped.id)
+              return
+            }
+            runAsync(async () => {
+              const uploaded = await upload(file)
+              ++jobRequest.current
+              setActivity((a) => ({
+                ...a,
+                assets: [uploaded, ...a.assets.filter((v) => v.id !== uploaded.id)],
+              }))
+              if (uploaded.kind !== dropped.data.kind || uploaded.id === dropped.data.assetId)
+                return notify(
+                  t(
+                    '同类型的不同文件才可替换。已保留原引用。',
+                    'Use another file of the same type. References unchanged.',
+                  ),
+                )
+              if (live.current.nodes.find((n) => n.id === dropped.id)?.data.assetId !== dropped.data.assetId)
+                return notify(
+                  t('原卡已变化，文件保存在素材库。', 'The card changed. File saved in the library.'),
+                )
+              open({ type: 'catalog', replaceCardId: dropped.id, previewId: uploaded.id })
+            })
+            return
+          }
           const gen = graph.nodes.find((n) => n.id === target && n.data.kind === 'generate')
           if (panel && !['assets', 'shot', 'context', 'prompt'].includes(panel.type))
-            return notify('请先回到画布或镜头编辑器再拖入素材')
+            return notify(
+              t('请先回到画布或镜头编辑器再拖入素材', 'Return to the canvas or shot editor to drop media.'),
+            )
           const dest = panel ? panel.id : gen?.id
           void importFiles(
             Array.from(e.dataTransfer.files),
@@ -1429,6 +1899,15 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           </button>
           <div className="spacer" />
           <button
+            className="ep-open"
+            title={t('制作进度 · 已定稿', 'Production · Approved')}
+            aria-label={t('制作进度', 'Production')}
+            onClick={() => open({ type: 'episode' })}
+          >
+            <ListChecks />
+            {approved.length}/{included.length}
+          </button>
+          <button
             className="search-toggle"
             aria-pressed={navigation}
             title={t('搜索画布 ⌘ K / Ctrl K', 'Search canvas ⌘ K / Ctrl K')}
@@ -1443,11 +1922,26 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
             onClick={() => open({ type: 'settings' })}
             title={t('模型连接', 'Model connection')}
           >
-            <i className={'dot ' + (health?.ok ? '' : 'off')} />
-            <span>{health && !health.ok ? t('未连接', 'Offline') : health?.model || 'MiniMax-H3'}</span>
+            <i className={'dot ' + (health?.ok && !health.changed ? '' : 'off')} />
+            <span>
+              {health?.changed
+                ? t('核对连接', 'Check connection')
+                : health && !health.ok
+                  ? t('未连接', 'Offline')
+                  : displayModel}
+            </span>
             <ChevronDown size={14} />
           </button>
           <span className="divider" />
+          <button
+            className="desk-toggle"
+            title={t('整集审片', 'Review desk')}
+            aria-label={t('整集审片', 'Review desk')}
+            onClick={reviewDesk}
+          >
+            <MonitorPlay />
+            <span>{t('审片', 'Review desk')}</span>
+          </button>
           <button
             className="review-toggle"
             onClick={() => open({ type: 'review' })}
@@ -1522,20 +2016,48 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
               !panel &&
               !notice &&
               !menu && <Welcome />}
-            <Chapters
-              scenes={scenes}
-              current={current}
-              visit={(id) => {
-                pick([])
-                board.expandScene(id)
-                visit(id)
-              }}
-              all={allWires}
-              toggle={() => setAllWires(!allWires)}
-            />
+            {frame ? (
+              <div className="room-heading floating">
+                <button onClick={exitRoom} title="Esc">
+                  <ChevronLeft />
+                  {t('主画布', 'Canvas')}
+                </button>
+                <span>/</span>
+                <strong title={frame.name}>{frame.name}</strong>
+                <small>
+                  {graph.nodes.length - board.hidden.size} {t('个节点', 'nodes')}
+                </small>
+                <Button title={t('适应子画布', 'Fit subcanvas')} onClick={() => void fit()}>
+                  <Maximize2 />
+                </Button>
+                <Button title={t('管理分组', 'Manage group')} onClick={() => group()}>
+                  <Pencil />
+                </Button>
+              </div>
+            ) : (
+              <Chapters
+                scenes={scenes}
+                current={current}
+                visit={(id) => {
+                  pick([])
+                  board.expandScene(id)
+                  visit(id)
+                }}
+                all={allWires}
+                toggle={() => setAllWires(!allWires)}
+              />
+            )}
             <ReactFlow<Card>
-              nodes={board.nodes}
-              edges={board.visibleEdges(edges)}
+              nodes={displayNodes}
+              edges={board.visibleEdges(
+                related
+                  ? edges.map((e) =>
+                      related.edges.has(e.id)
+                        ? { ...e, hidden: false, className: 'link-path' }
+                        : { ...e, className: 'link-muted' },
+                    )
+                  : edges,
+              )}
               nodeTypes={nodeTypes}
               colorMode="dark"
               proOptions={{ hideAttribution: true }}
@@ -1543,6 +2065,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
               onInit={(rf) => showZoom(Math.round(rf.getZoom() * 100))}
               onMove={(_, v) => showZoom(Math.round(v.zoom * 100))}
               onMoveEnd={(_, v) =>
+                !frame &&
                 localStorage.setItem(
                   viewKey(graph.id),
                   JSON.stringify({ width: innerWidth, height: innerHeight, view: v }),
@@ -1627,14 +2150,17 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
               defaultEdgeOptions={{ type: 'default', interactionWidth: 22 }}
               connectionLineStyle={{ stroke: '#b499ff', strokeWidth: 2 }}
             >
-              {!!scenes.length && (
+              {!frame && !!scenes.length && (
                 <SceneFrames scenes={scenes} select={selectScene} edit={(id) => open({ type: 'shot', id })} />
               )}
-              <Frames
-                nodes={graph.nodes}
-                pick={pick}
-                manage={(ids, frame) => setAction({ type: 'group', ids, frame })}
-              />
+              {!frame && (
+                <Frames
+                  enter={enterRoom}
+                  nodes={graph.nodes}
+                  pick={pick}
+                  manage={(ids, frame) => setAction({ type: 'group', ids, frame })}
+                />
+              )}
               <BoardGuides />
               <Background gap={24} size={1.05} color="#333339" />
               {map && (
@@ -1659,6 +2185,8 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                   duplicate={duplicate}
                   remove={remove}
                   group={() => group()}
+                  label={() => open({ type: 'marker', ids: selected(graph) })}
+                  enter={frame ? undefined : () => group(selected(graph), true)}
                   save={() => saveTemplate()}
                 />
               )
@@ -1668,7 +2196,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                 <Button
                   title={t('上一镜', 'Previous shot')}
                   disabled={shotIndex === 0}
-                  onClick={() => focusNode(shots[shotIndex - 1].id)}
+                  onClick={() => focusNode(dockShots[shotIndex - 1].id)}
                 >
                   <ChevronLeft />
                 </Button>
@@ -1680,14 +2208,14 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                   <PencilLine />
                   <b>{t('编辑镜头', 'Edit shot')}</b>
                   <small>
-                    {shotIndex + 1}/{shots.length}
+                    {shotIndex + 1}/{dockShots.length}
                   </small>
                   <span>{chosenShot.title}</span>
                 </button>
                 <Button
                   title={t('下一镜', 'Next shot')}
-                  disabled={shotIndex === shots.length - 1}
-                  onClick={() => focusNode(shots[shotIndex + 1].id)}
+                  disabled={shotIndex === dockShots.length - 1}
+                  onClick={() => focusNode(dockShots[shotIndex + 1].id)}
                 >
                   <ChevronRight />
                 </Button>
@@ -1745,6 +2273,13 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
               <Button title={t('上传素材', 'Upload media')} onClick={() => chooseFiles()}>
                 <ImagePlus />
               </Button>
+              <Button
+                className="new-image"
+                title={t('图像生成 I', 'Image generator I')}
+                onClick={() => addImage()}
+              >
+                <ImagePlay />
+              </Button>
               <Button title={t('视频生成 G', 'Video generator G')} onClick={() => addGen()}>
                 <Clapperboard />
               </Button>
@@ -1801,7 +2336,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
               >
                 <MapIcon />
               </Button>
-              <BoardViews />
+              {!frame && <BoardViews />}
               <span className="divider" />
               <Button
                 title={t('画布指南与快捷键', 'Guide and shortcuts')}
@@ -1845,7 +2380,13 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
               if (item.type === 'timeline')
                 return (
                   <ToolView key="timeline" mode={panel === item ? 'visible' : 'hidden'}>
-                    <Timeline close={back} focus={locateAndClose} />
+                    <Timeline close={back} focus={locateAndClose} initialId={item.id} />
+                  </ToolView>
+                )
+              if (item.type === 'episode')
+                return (
+                  <ToolView key="episode" mode={panel === item ? 'visible' : 'hidden'}>
+                    <Episode close={back} focus={item.id} />
                   </ToolView>
                 )
               if (item.type === 'review')
@@ -1857,13 +2398,16 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
               if (item.type === 'shot' && item.id)
                 return (
                   <ToolView
-                    key={'shot-' + item.id + '-' + (item.previewId || '')}
+                    key={'shot-' + item.id + '-' + (item.previewId || '') + (item.frameNoteId || '')}
                     mode={panel === item ? 'visible' : 'hidden'}
                   >
                     <ShotEditor
+                      desk={item.desk}
+                      reviewIds={item.ids}
                       id={item.id}
                       initialPreview={item.previewId}
-                      shots={shots}
+                      initialNoteId={item.frameNoteId}
+                      shots={item.desk && !item.ids ? included : shots}
                       parent={panels[i - 1]}
                       saved={saved}
                       close={back}
@@ -1874,12 +2418,12 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                 )
               return null
             })}
-            {panel.type === 'review' || panel.type === 'shot' || panel.type === 'timeline' ? null : [
-                'frame',
-                'variants',
-                'snapshots',
-                'storage',
-              ].includes(panel.type) ? (
+            {panel.type === 'episode' ||
+            panel.type === 'review' ||
+            panel.type === 'shot' ||
+            panel.type === 'timeline' ? null : ['frame', 'variants', 'snapshots', 'storage'].includes(
+                panel.type,
+              ) ? (
               <StudioTools
                 key={panel.type + panel.id}
                 {...{ panel, health, notify, load, adopt }}
@@ -1923,7 +2467,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         )}
         {toast && (
           <div role="status" className="toast">
-            {toast}
+            {statusLabel(toast)}
             {canUndo && undoAt === changeNumber.current && (
               <button
                 onClick={() => {
@@ -1968,6 +2512,7 @@ function App() {
   const [error, fail] = useState('')
   async function load(id?: string, notice?: string) {
     const state = await api<Initial>('state' + (id ? '?project=' + encodeURIComponent(id) : ''))
+    configureAdapters(state.videoAdapters)
     localStorage.setItem(savedKey, state.graph.id)
     history.replaceState(null, '', '?project=' + encodeURIComponent(state.graph.id))
     ready({ ...state, notice })
@@ -1984,7 +2529,7 @@ function App() {
       <div className="processing">
         {error ? (
           <>
-            {error}
+            {statusLabel(error)}
             <button onClick={() => location.reload()}>{t('重试', 'Retry')}</button>
           </>
         ) : (

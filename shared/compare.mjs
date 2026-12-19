@@ -90,6 +90,38 @@ export function comparisonPair(versions, chosen = []) {
   return [a, b]
 }
 
+/** Compare the inputs actually submitted, never the shot's current settings.
+ * A direct import has no historical inputs. A missing model/time is unknown,
+ * not a change. References are positional because prompt tokens use that order.
+ * @param {Version[]} pair
+ */
+export function comparisonDelta(pair) {
+  const runs = pair.map((v) => v?.run)
+  const [a, b] = runs.map((run) => run?.input)
+  const fields = ['ratio', 'duration', 'steps', 'seed'].filter((key) => a && b && a[key] !== b[key])
+  const files = Array.from({ length: Math.max(a?.files.length || 0, b?.files.length || 0) }, (_, i) => i)
+  const references = files.filter(
+    (i) => a && b && (a.files[i]?.id !== b.files[i]?.id || a.files[i]?.label !== b.files[i]?.label),
+  )
+  return {
+    available: Boolean(a && b),
+    fields,
+    files,
+    references,
+    model: Boolean(a && b && runs[0]?.model && runs[1]?.model && runs[0].model !== runs[1].model),
+    prompt: Boolean(a && b && a.prompt !== b.prompt),
+    elapsed: runs.map((run) =>
+      run &&
+      Number.isFinite(run.created) &&
+      typeof run.updated === 'number' &&
+      Number.isFinite(run.updated) &&
+      run.updated >= run.created
+        ? run.updated - run.created
+        : undefined,
+    ),
+  }
+}
+
 /** Highlight both prompts by word, preserving whitespace and Chinese punctuation.
  * Cap the dynamic program for long scripts pasted into a prompt.
  * @param {string} a @param {string} b

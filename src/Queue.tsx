@@ -19,7 +19,7 @@ import {
 } from 'lucide-react'
 import { output, uid } from '../shared/graph.mjs'
 import { planQueue } from '../shared/queue.mjs'
-import { describeRun } from '../shared/generation.mjs'
+import { describeRun, unresolvedRun } from '../shared/generation.mjs'
 import {
   api,
   batchActive,
@@ -28,6 +28,7 @@ import {
   type BatchItem,
   type BatchRequest,
   type Health,
+  type Connection,
   type Input,
 } from './model'
 import { Button, Studio, Thumb } from './Nodes'
@@ -48,6 +49,7 @@ type Props = {
 }
 type Plan = {
   match?: string
+  other?: string
   nodeId: string
   title: string
   duration: number
@@ -55,7 +57,7 @@ type Plan = {
   expected: Input
   error: string
 }
-type Settings = { base: string; model: string }
+type Settings = { base: string; model: string; connection: Connection }
 type Control = 'pause' | 'resume' | 'skip' | 'stop' | 'retry'
 const queueState = {
   running: t('正在生成', 'Rendering'),
@@ -72,7 +74,9 @@ const stepState = {
   skipped: t('已跳过', 'Skipped'),
 }
 const errorText = (e: unknown) =>
-  e instanceof Error ? e.message : t('操作失败，请检查画布服务', 'Action failed. Check the canvas service.')
+  e instanceof Error
+    ? statusLabel(e.message)
+    : t('操作失败，请检查画布服务', 'Action failed. Check the canvas service.')
 const confirmation = {
   stop: t(
     '将清空后续待执行镜头。当前已提交任务会继续查询，已生成的视频会保留。',
@@ -96,7 +100,12 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
   const [preview, setPreview] = useState<{ plan: Plan[]; config: Settings; id: string }>()
   const [picked, pick] = useState(
     () =>
-      new Set(ids ?? graph.nodes.filter((n) => n.data.kind === 'generate' && n.selected).map((n) => n.id)),
+      new Set(
+        ids ??
+          graph.nodes
+            .filter((n) => n.data.kind === 'generate' && n.selected && !n.data.usage)
+            .map((n) => n.id),
+      ),
   )
   const [scope, filter] = useState('')
   const running = batchActive(queue)
@@ -123,10 +132,17 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
           id: n.id,
           number: i + 1,
           scene: n.data.scene,
-          title,
+          title:
+            (n.data.usage === 'trial'
+              ? t('【试验】', '[Trial] ')
+              : n.data.usage === 'off'
+                ? t('【停用】', '[Muted] ')
+                : '') + title,
+          usage: n.data.usage,
           cover: getAsset(assets, cover?.assetId) || done,
           done: !!done,
           fixed: !!result?.finalized,
+          unresolved: unresolvedRun(runs, n.id),
           changed: !!takes.get(n.id)?.changes.length,
           steps: n.data.steps,
           duration: n.data.duration || 0,
@@ -142,7 +158,20 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
   const repeated = preview?.plan.filter((s) => s.match).length || 0
   const labels = new Map(shots.map((s) => [s.id, s.title]))
   const selectedErrors = preview?.plan.filter((p) => p.error).length || 0
-  const ready = health?.ok && health.endpoint === config?.base
+  const pendingReview = chosen.filter((s) => s.unresolved)
+  const ready =
+    config &&
+    health?.ok &&
+    !health.changed &&
+    health.endpoint === config.base &&
+    health.connection?.revision === config.connection?.revision
+  function excludeUnresolved() {
+    const next = new Set(picked)
+    for (const shot of pendingReview) next.delete(shot.id)
+    pick(next)
+    setPreview(undefined)
+    setError('')
+  }
   function init() {
     setError('')
     void api<Settings>('settings')
@@ -176,12 +205,18 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
         chosen.map((n) => n.id),
         assets,
         runs,
+        config.connection.protocol,
+        config.connection.revision === health?.connection?.revision ? health?.limits : undefined,
       ) as Plan[]
       // A dependency uses a future clip, so its current bytes cannot establish a match.
       setPreview({
         plan: plan.map((s) => ({
           ...s,
           match: s.dependsOn.length ? undefined : takes.get(s.nodeId)?.matches.at(-1)?.label,
+          other:
+            !s.dependsOn.length && takes.get(s.nodeId)?.otherModel
+              ? takes.get(s.nodeId)?.repeat?.label
+              : undefined,
         })),
         config,
         id: uid(),
@@ -207,12 +242,13 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
     }
   }
   function submit() {
-    if (!preview || selectedErrors || !ready) return
+    if (!preview || selectedErrors || pendingReview.length || !ready) return
     void execute(async () => {
       await start({
         id: preview.id,
         items: preview.plan.map(({ nodeId, expected }) => ({ nodeId, expected })),
         endpoint: preview.config.base,
+        connection: preview.config.connection,
         model: preview.config.model,
       })
       setPreview(undefined)
@@ -237,7 +273,10 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
   function choose(mode: 'pending' | 'all' | 'clear' | 'changed') {
     const next = new Set(picked)
     for (const s of visible)
-      if (mode === 'all' || (mode === 'pending' && !s.done) || (mode === 'changed' && s.changed))
+      if (
+        !s.usage &&
+        (mode === 'all' || (mode === 'pending' && !s.done) || (mode === 'changed' && s.changed))
+      )
         next.add(s.id)
       else next.delete(s.id)
     pick(next)
@@ -247,6 +286,7 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
   const runningItem = queue?.items.find((i) => i.status === 'running')
   const failure = queue?.items.find((i) => i.status === 'failed')
   const needsQuery = failure && ['uncertain', 'paused'].includes(failure.jobStatus || '')
+  const needsDownload = failure?.jobStatus === 'download_failed'
   const leave = () => {
     if (!working) close()
   }
@@ -472,6 +512,23 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                       {t('跳过', 'Skip')}
                     </button>
                   )}
+                  {queue.status === 'paused' && needsDownload && failure && (
+                    <button
+                      className="primary"
+                      disabled={working || !!runningItem || !health?.connection}
+                      onClick={() => {
+                        if (health?.changed) return open({ type: 'settings' })
+                        void execute(async () => {
+                          await api('resume', { id: failure.jobId, connection: health?.connection })
+                          await refresh()
+                        })
+                      }}
+                    >
+                      {health?.changed
+                        ? t('检查模型连接', 'Check connection')
+                        : t('重新下载成片', 'Retry download')}
+                    </button>
+                  )}
                   {queue.status === 'paused' && failure && failure.retryable && !needsQuery && (
                     <button
                       className="primary"
@@ -567,6 +624,16 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                               </small>
                             )}
                             {item.error && <p className="q-warning">{statusLabel(item.error)}</p>}
+                            {item.other && (
+                              <small>
+                                {t(
+                                  '与 ' + item.other + ' 输入相同，模型或连接有变化或未记录。',
+                                  'Inputs match ' +
+                                    item.other +
+                                    '. Model or connection differs or is unknown.',
+                                )}
+                              </small>
+                            )}
                             {item.match && (
                               <p className="q-warning">
                                 {t(`与 ${item.match} 输入相同 · 种子`, `Same inputs as ${item.match} · Seed`)}{' '}
@@ -617,14 +684,16 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                               {s.ratio} · {s.duration} {t('秒 ·', 's ·')} {s.steps} {t('步', 'steps')}
                             </small>
                           </span>
-                          <small className={s.changed ? 'q-warning' : s.done ? 'q-done' : ''}>
-                            {s.fixed
-                              ? t('已定稿', 'Final')
-                              : s.changed
-                                ? t('输入已改', 'Changed')
-                                : s.done
-                                  ? t('有成片', 'Rendered')
-                                  : t('未完成', 'Pending')}
+                          <small className={s.changed || s.unresolved ? 'q-warning' : s.done ? 'q-done' : ''}>
+                            {s.unresolved
+                              ? t('待核对', 'Check job')
+                              : s.fixed
+                                ? t('已定稿', 'Final')
+                                : s.changed
+                                  ? t('输入已改', 'Changed')
+                                  : s.done
+                                    ? t('有成片', 'Rendered')
+                                    : t('未完成', 'Pending')}
                           </small>
                         </label>
                       </div>
@@ -668,8 +737,30 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                   <i className={'dot ' + (ready ? '' : 'off')} />
                   {config?.model || health?.model || t('服务默认模型', 'Default model')}
                 </strong>
-                <small>{config?.base || t('读取配置中…', 'Loading settings…')}</small>
+                <small>
+                  {config?.connection?.name} {config?.base || t('读取配置中…', 'Loading settings…')}
+                </small>
               </div>
+              {!!pendingReview.length && (
+                <div className="q-warning" role="alert">
+                  {pendingReview.length}{' '}
+                  {t(
+                    '镜有待核对的任务，请恢复查询或下载，或将这些镜头移出本批。',
+                    'shot(s) have unresolved jobs. Resume tracking or downloads, or exclude them.',
+                  )}
+                  <div className="q-actions">
+                    <button
+                      className="q-link"
+                      onClick={() => open({ type: 'history', id: pendingReview[0].id })}
+                    >
+                      {t('核对旧任务', 'Review job')}
+                    </button>
+                    <button className="q-link" onClick={excludeUnresolved}>
+                      {t('排除待核对', 'Exclude unresolved')}
+                    </button>
+                  </div>
+                </div>
+              )}
               {!!reruns && (
                 <p className="q-warning">
                   {reruns} {t('镜已有成片。', 'already rendered. ')}
@@ -685,6 +776,14 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                       )}
                 </p>
               )}
+              {health?.modelListed === false && (
+                <p className="q-warning">
+                  {t(
+                    '模型 ID 未在服务列表中，提交前请核对模型别名。',
+                    'This model ID is not listed. Check the alias before submitting.',
+                  )}
+                </p>
+              )}
               {!!repeated && (
                 <p className="q-warning">
                   {t(
@@ -695,15 +794,17 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
               )}
               {preview ? (
                 <p>
-                  {selectedErrors
-                    ? t(
-                        `请返回画布修复 ${selectedErrors} 个镜头的输入后再预检。`,
-                        `Fix inputs on ${selectedErrors} ${shotUnit(selectedErrors)} before checking again.`,
-                      )
-                    : t(
-                        '确认后将向上方服务发送所选素材和提示词，并占用推理资源。已定稿的上游仍用定稿，其他选中的上游使用本批新成片。',
-                        'Rendering sends media and prompts to this service and uses compute. Linked shots use final takes where set and new takes otherwise.',
-                      )}
+                  {pendingReview.length
+                    ? t('核对后请重新预检。', 'Check the batch again after review.')
+                    : selectedErrors
+                      ? t(
+                          `请返回画布修复 ${selectedErrors} 个镜头的输入后再预检。`,
+                          `Fix inputs on ${selectedErrors} ${shotUnit(selectedErrors)} before checking again.`,
+                        )
+                      : t(
+                          '确认后将向上方服务发送所选素材和提示词，并占用推理资源。已定稿的上游仍用定稿，其他选中的上游使用本批新成片。',
+                          'Rendering sends media and prompts to this service and uses compute. Linked shots use final takes where set and new takes otherwise.',
+                        )}
                 </p>
               ) : (
                 <p>
@@ -741,7 +842,7 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
               {preview ? (
                 <button
                   className="primary q-submit"
-                  disabled={!!busy || working || !!selectedErrors || !ready}
+                  disabled={!!busy || working || !!selectedErrors || !!pendingReview.length || !ready}
                   onClick={submit}
                 >
                   {working ? <LoaderCircle className="spin" /> : <Play />}

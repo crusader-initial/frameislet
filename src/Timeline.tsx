@@ -25,16 +25,16 @@ import {
   X,
 } from 'lucide-react'
 import { selectVersion } from '../shared/graph.mjs'
-import { timeline, exportProblem, saveRange, timelineClips, nextShot } from '../shared/timeline.mjs'
+import { timeline, saveRange, nextShot, boundaryTime } from '../shared/timeline.mjs'
 import { Button, Studio, Thumb } from './Nodes'
-import { download, loadOrder, saveOrder } from './model'
-import Finishing, { exportOptions, initialMix, mixProblem } from './Finishing'
-import { frameCount } from '../shared/finishing.mjs'
+import { loadOrder, legacyOrder } from './model'
+import Export from './Delivery'
+import { fps, frameCount, sourceFrame } from '../shared/finishing.mjs'
 import './timeline.css'
 
 type Sheet = ReturnType<typeof timeline>
 type Shot = Sheet['shots'][number]
-type Props = { close: () => void; focus: (id: string) => void }
+type Props = { initialId?: string; close: () => void; focus: (id: string) => void }
 const pad = (n: number) => String(n).padStart(2, '0')
 const seconds = (n: number) => Number(n.toFixed(2)) + t(' 秒', 's')
 const time = (value: number, precise = false) => {
@@ -42,159 +42,12 @@ const time = (value: number, precise = false) => {
   return pad(Math.floor(n / 600)) + ':' + pad(Math.floor(n / 10) % 60) + (precise ? '.' + (n % 10) : '')
 }
 
-function Export({ shots, back }: { shots: Shot[]; back: () => void }) {
-  const { flush, graph, takes } = useContext(Studio)
-  const [first, setFirst] = useState(0)
-  const [last, setLast] = useState(shots.length - 1)
-  const [running, start] = useState(false)
-  const [mix, setMix] = useState(initialMix)
-  const [error, report] = useState('')
-  const request = useRef<AbortController | null>(null)
-  const range = shots.slice(first, last + 1)
-  const clips = timelineClips(range)
-  const cuts = range.filter((s) => s.cut).length
-  const changed = range.filter((s) => s.video && takes.get(s.id)?.changes.length)
-  const duration = range.reduce((sum, s) => sum + (s.video ? frameCount(s.duration) : 0), 0) / 24
-  const problem = exportProblem(clips.length, duration) || mixProblem(mix)
-  useEffect(() => () => request.current?.abort(), [])
-  async function run() {
-    if (problem || request.current) return
-    const ctl = new AbortController()
-    request.current = ctl
-    start(true)
-    report('')
-    try {
-      const revision = await flush()
-      const res = await fetch(cuts || mix.enabled ? '/api/timeline/export-cut' : '/api/timeline/export', {
-        method: 'POST',
-        signal: ctl.signal,
-        ...exportOptions({ projectId: graph.id, revision, clips }, mix),
-      })
-      if (!res.ok)
-        throw Error(
-          (await res.json().catch(() => null))?.error ||
-            ((cuts || mix.enabled) && res.status === 404
-              ? t(
-                  '请重启本机画布服务以支持裁切和混音',
-                  'Restart the local server to use trimming and audio mixing.',
-                )
-              : t('导出失败，请重试', 'Export failed. Try again.')),
-        )
-      const blob = await res.blob()
-      if (blob.type !== 'video/mp4' || !blob.size)
-        throw Error(t('导出未完成，请检查画布服务', 'Export interrupted. Check the local server.'))
-      if (ctl.signal.aborted) return
-      const url = URL.createObjectURL(blob)
-      download(url, graph.name + t(' · 粗剪.mp4', ' - Rough cut.mp4'))
-      setTimeout(() => URL.revokeObjectURL(url), 60000)
-      back()
-    } catch (e) {
-      if (!ctl.signal.aborted) report(e instanceof Error ? e.message : t('导出未完成', 'Export interrupted'))
-    } finally {
-      request.current = null
-      start(false)
-    }
-  }
-  return (
-    <section
-      className="timeline-options post-export"
-      aria-label={t('导出粗剪', 'Export cut')}
-      role="dialog"
-      aria-modal="true"
-    >
-      <h3>{t('导出粗剪', 'Export cut')}</h3>
-      <div className="timeline-range">
-        <label>
-          {t('起始镜头', 'First shot')}
-          <select autoFocus value={first} disabled={running} onChange={(e) => setFirst(+e.target.value)}>
-            {shots.map((s, i) => (
-              <option key={s.id} value={i} disabled={i > last}>
-                {pad(i + 1)} · {s.title}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          {t('结束镜头', 'Last shot')}
-          <select value={last} disabled={running} onChange={(e) => setLast(+e.target.value)}>
-            {shots.map((s, i) => (
-              <option key={s.id} value={i} disabled={i < first}>
-                {pad(i + 1)} · {s.title}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <strong className="post-summary">
-        <span>
-          {t('导出', 'Export')} {clips.length} {shotUnit(clips.length)} · {seconds(duration)}
-        </span>
-        {!!cuts && (
-          <span className="timeline-cut-count">{t('含 ' + cuts + ' 镜裁切', cuts + ' trimmed')}</span>
-        )}
-        {range.length > clips.length && (
-          <span className="warning">
-            {t('跳过 ' + (range.length - clips.length) + ' 个缺片', range.length - clips.length + ' skipped')}
-          </span>
-        )}
-      </strong>
-      {!!changed.length && (
-        <p className="warning timeline-changes">
-          {t(
-            changed.length + ' 镜输入已改。导出将使用当前成片，包含',
-            'Inputs changed for ' +
-              changed.length +
-              ' ' +
-              shotUnit(changed.length) +
-              '. Export uses the chosen takes for ',
-          )}
-          {changed
-            .slice(0, 3)
-            .map((s) => s.title)
-            .join(t('、', ', '))}
-          {changed.length > 3 ? t('等镜头。', ' and others.') : t('。', '.')}
-        </p>
-      )}
-      <p>
-        {t(
-          '按当前顺序拼接已选版本。导出 MP4，24 fps，最长边 1280 像素。沿用首个成片的画幅，其他画幅留黑边。无声片段默认静音。',
-          'Export the chosen takes in order as a 24 fps MP4, up to 1280 px on the long edge. Other aspect ratios get black bars to match the first clip.',
-        )}
-      </p>
-      <Finishing range={range} mix={mix} change={setMix} running={running} />
-      {(error || problem) && (
-        <p role="alert" className="warning">
-          {error || problem}
-        </p>
-      )}
-      {running && (
-        <p role="status">
-          {t('正在本机转码，请保持时间线打开。', 'Encoding locally. Keep the timeline open.')}
-        </p>
-      )}
-      <div className="row">
-        <button className="minor" onClick={back}>
-          {running ? t('取消导出', 'Cancel export') : t('返回预览', 'Back to preview')}
-        </button>
-        <button
-          className="primary timeline-confirm"
-          disabled={!!problem || running}
-          onClick={() => void run()}
-        >
-          {running ? <LoaderCircle className="spin" /> : <Download />}
-          {running ? t('正在导出', 'Exporting') : t('确认导出', 'Export MP4')}
-        </button>
-      </div>
-    </section>
-  )
-}
-
 type BoundaryProps = { shot: Shot; out: boolean; onEdit: () => void }
 function Boundary({ shot, out, onEdit }: BoundaryProps) {
   const [image, show] = useState('')
   const [error, report] = useState('')
   const source = shot.video?.id
-  const sec = out ? shot.cut?.end : shot.cut?.start
+  const sec = boundaryTime(shot, out)
   useEffect(() => {
     if (!source) return
     const controller = new AbortController()
@@ -203,13 +56,7 @@ function Boundary({ shot, out, onEdit }: BoundaryProps) {
     report('')
     async function fetchFrame() {
       try {
-        const position = out
-          ? sec === undefined || sec === shot.video?.duration
-            ? 'last'
-            : 'time'
-          : sec
-            ? 'time'
-            : 'first'
+        const position = sec ? 'time' : 'first'
         const res = await fetch('/api/frame', {
           method: 'POST',
           signal: controller.signal,
@@ -217,7 +64,7 @@ function Boundary({ shot, out, onEdit }: BoundaryProps) {
           body: JSON.stringify({
             assetId: source,
             position,
-            time: out && sec ? Math.max(0, sec - 0.001) : sec,
+            time: sec,
           }),
         })
         if (!res.ok)
@@ -238,7 +85,7 @@ function Boundary({ shot, out, onEdit }: BoundaryProps) {
       controller.abort()
       if (url) URL.revokeObjectURL(url)
     }
-  }, [source, sec, out, shot.video?.duration])
+  }, [source, sec])
   const name = out ? t('尾帧', 'Last') : t('首帧', 'First')
   return (
     <figure className="cut-frame">
@@ -274,28 +121,29 @@ function Trim({
   back: () => void
   save: (start: number, end: number) => void
 }) {
-  const max = shot.video!.duration!
+  const total = frameCount(shot.video!.duration!)
+  const max = total / fps
   const video = useRef<HTMLVideoElement>(null)
   const [start, setStart] = useState(shot.cut?.start ?? 0)
   const [end, setEnd] = useState(shot.cut?.end ?? max)
   const [pos, position] = useState(start)
   const [playing, play] = useState(false)
   const [error, report] = useState('')
-  const frame = 1 / 24
+  const frame = 1 / fps
   const seek = (sec: number) => {
     play(false)
     video.current?.pause()
-    const value = Math.max(0, Math.min(max - 0.001, sec))
+    const value = Math.max(0, Math.min(total - 1, sourceFrame(sec))) / fps
     if (video.current?.readyState) video.current.currentTime = value
     position(value)
   }
   const move = (out: boolean, value: number) => {
     if (out) {
-      const v = Math.max(start + frame, Math.min(max, value))
+      const v = Math.max(sourceFrame(start) + 1, Math.min(total, sourceFrame(value))) / fps
       setEnd(v)
-      seek(v - 0.001)
+      seek(v - frame)
     } else {
-      const v = Math.min(end - frame, Math.max(0, value))
+      const v = Math.min(sourceFrame(end) - 1, Math.max(0, sourceFrame(value))) / fps
       setStart(v)
       seek(v)
     }
@@ -321,7 +169,7 @@ function Trim({
     let request = 0
     const tick = () => {
       if (el.currentTime >= end || el.ended) {
-        seek(end - 0.001)
+        seek(end - frame)
         return
       }
       position(el.currentTime)
@@ -376,8 +224,8 @@ function Trim({
           type="range"
           aria-label={t('原片位置', 'Source position')}
           min={0}
-          max={max}
-          step="any"
+          max={max - frame}
+          step={frame}
           value={pos}
           onChange={(e) => seek(+e.target.value)}
           style={{
@@ -418,7 +266,7 @@ function Trim({
               value={value}
               min={0}
               max={max}
-              step="any"
+              step={frame}
               onChange={(e) => move(out, +e.target.value)}
             />
             <Button
@@ -439,7 +287,10 @@ function Trim({
         )
       })}
       <p>
-        {t('保留', 'Keep')} <b>{seconds(end - start)}</b>
+        {t('保留', 'Keep')}{' '}
+        <b>
+          {seconds(end - start)} · {sourceFrame(end) - sourceFrame(start)} {t('帧', 'frames')}
+        </b>
         {t(
           '，仅影响当前文件在本镜的预览和粗剪。原片和其他镜头的参考素材保持不变。',
           ' for preview and export of this shot only. The original and references stay unchanged.',
@@ -483,23 +334,28 @@ function Trim({
 }
 
 function Player({
+  initialId,
   sheet,
   order,
-  stored,
-  reset,
-  move,
   focus,
   close,
 }: {
   sheet: Sheet
   order: string[]
-  stored: boolean
-  reset: () => void
-  move: (ids: string[]) => void
 } & Props) {
   const { shots, gaps, actual, preview, planned, clips } = sheet
-  const { takes, open, graph, edit } = useContext(Studio)
-  const [selected, select] = useState(shots[0].id)
+  const { takes, open, graph, edit, assets, runs, saved, flush, travel, reorderShots } = useContext(Studio)
+  const [legacy, setLegacy] = useState(() => legacyOrder(graph))
+  const [deferred, defer] = useState(false)
+  const [migrating, migrate] = useState(false)
+  const otherShots = useMemo(() => {
+    if (!legacy) return
+    const old = timeline(graph, assets, runs, legacy.ids).shots
+    return old.some((s, i) => s.id !== shots[i]?.id) ? old : undefined
+  }, [legacy, graph, assets, runs, shots])
+  const [selected, select] = useState(
+    initialId && shots.some((s) => s.id === initialId) ? initialId : shots[0].id,
+  )
   const index = Math.max(
     0,
     shots.findIndex((s) => s.id === selected),
@@ -514,6 +370,8 @@ function Player({
   const [end, finish] = useState(false)
   const [error, report] = useState('')
   const [exporting, chooseExport] = useState<Shot[]>()
+  const [finalOnly, only] = useState(false)
+  const finals = shots.filter((s) => s.video && takes.get(s.id)?.current?.finalized)
   const video = useRef<HTMLVideoElement>(null)
   const offset = useRef(0)
   const active = useRef<HTMLButtonElement>(null)
@@ -599,13 +457,31 @@ function Player({
     showPair(false)
     navigate(to, sec - shots[to].start)
   }
+  function move(ids: string[]) {
+    dialog.current?.focus({ preventScroll: true })
+    pause()
+    finish(false)
+    setLoop(undefined)
+    reorderShots(ids)
+  }
+  async function adoptOrder() {
+    if (!legacy || migrating || !otherShots) return
+    migrate(true)
+    move(otherShots.map((s) => s.id))
+    try {
+      await flush()
+      legacy.acknowledge()
+      setLegacy(undefined)
+    } catch {
+      // The save status below explains conflicts. Preserve the legacy copy.
+    } finally {
+      migrate(false)
+    }
+  }
   function shift(delta: number) {
     const ids = shots.map((s) => s.id)
     ids.splice(index, 1)
     ids.splice(index + delta, 0, item.id)
-    pause()
-    finish(false)
-    setLoop(undefined)
     move(ids)
   }
   function restore(el: HTMLVideoElement) {
@@ -640,14 +516,14 @@ function Player({
       }
       const watch = () => {
         if (!mounted) return
-        if (!el.seeking && item.cut && el.currentTime >= item.cut.end) {
+        if (!el.seeking && el.currentTime >= from + item.duration) {
           done()
           return
         }
         request = requestAnimationFrame(watch)
       }
       el.addEventListener('ended', done)
-      if (item.cut) request = requestAnimationFrame(watch)
+      if (item.cut || (item.video?.duration || 0) > item.duration) request = requestAnimationFrame(watch)
       void el.play().catch(() => {
         if (mounted) {
           play(false)
@@ -707,6 +583,17 @@ function Player({
           return
         }
         e.stopPropagation()
+        if (!blocked && !migrating && !e.nativeEvent.isComposing && (e.metaKey || e.ctrlKey) && !e.altKey) {
+          const key = e.key.toLowerCase()
+          if (key === 'z' || key === 'y') {
+            e.preventDefault()
+            pause()
+            setLoop(undefined)
+            finish(false)
+            travel(key === 'z' && !e.shiftKey)
+          }
+          return
+        }
         if (
           blocked ||
           e.metaKey ||
@@ -739,13 +626,62 @@ function Player({
           <span>
             {t('成片 ' + clips.length + ' 镜', clips.length + ' ready')} · {time(actual, true)}
           </span>
-          <span>{gaps ? t('缺片 ' + gaps + ' 镜', gaps + ' missing') : t('全部就绪', 'All ready')}</span>
+          <span>
+            {gaps ? t('缺片 ' + gaps + ' 镜', gaps + ' missing') : t('成片齐全', 'All rendered')} ·{' '}
+            {t('定稿', 'Approved')} {finals.length}/{shots.length}
+          </span>
         </div>
         <Button title={t('关闭时间线', 'Close timeline')} className="timeline-close" onClick={close}>
           <X />
         </Button>
       </header>
       <div className="timeline-body" inert={blocked}>
+        {saved === '保存失败' && (
+          <p role="alert" className="timeline-order-error">
+            {t(
+              '工程保存失败。若另一窗口已更新，请先关闭时间线，导出本窗口的工程包，再刷新。',
+              'Save failed. If another window changed this project, close Timeline and export this tab’s project before refreshing.',
+            )}
+          </p>
+        )}
+        {otherShots && !deferred && (
+          <section className="timeline-migration" aria-label={t('旧版顺序', 'Legacy order')}>
+            <strong>{t('这个浏览器里有不同的旧版顺序', 'This browser has a different legacy order')}</strong>
+            <span>
+              {t(
+                '正在使用工程顺序。采用旧版会更新工程，可撤销。',
+                'Showing the project order. Importing updates the project and can be undone.',
+              )}
+            </span>
+            <details>
+              <summary>{t('比较顺序', 'Compare orders')}</summary>
+              <div className="timeline-order-list">
+                <b>#</b>
+                <b>{t('工程', 'Project')}</b>
+                <b>{t('此浏览器旧版', 'Legacy')}</b>
+                {shots.map((s, i) => (
+                  <div key={s.id} data-changed={s.id !== otherShots[i].id}>
+                    <span>{i + 1}</span>
+                    <span>{s.title}</span>
+                    <span>{otherShots[i].title}</span>
+                  </div>
+                ))}
+              </div>
+            </details>
+            <div className="timeline-order-actions">
+              <button className="minor" onClick={() => defer(true)}>
+                {t('暂缓', 'Later')}
+              </button>
+              <button
+                className="primary"
+                disabled={migrating || saved === '保存失败'}
+                onClick={() => void adoptOrder()}
+              >
+                {t('采用旧版顺序', 'Import legacy order')}
+              </button>
+            </div>
+          </section>
+        )}
         <div className="timeline-main">
           <div className={'timeline-stage' + (checking ? ' junction-open' : '')}>
             {checking ? (
@@ -880,7 +816,7 @@ function Player({
               <button
                 className="minor"
                 title={t('调整当前镜头的入点和出点', 'Set in and out points for this shot')}
-                disabled={!item.video || item.duration < 1 / 24 - 1e-6}
+                disabled={!item.video || item.duration < 1 / fps - 1e-6}
                 onClick={() => {
                   pause()
                   trim(sourceKey)
@@ -1042,34 +978,50 @@ function Player({
           ))}
         </div>
         <footer>
-          <p>
-            {!stored
-              ? t(
-                  '无法保存排序，当前调整仅本次有效。',
-                  'Order could not be saved. Changes last for this session only.',
-                )
-              : order.length
-                ? t('顺序已保存，也会随工程包导出。', 'Order saved and included in project exports.')
-                : t('按场次与镜头时间排序。', 'Ordered by scene and shot time.')}
+          <p role="status">
+            {saved === '保存失败'
+              ? t('工程未保存。', 'Project not saved.')
+              : saved === '保存中'
+                ? t('正在保存到工程…', 'Saving to project…')
+                : order.length
+                  ? t('顺序已保存到工程。', 'Order saved to project.')
+                  : t('按场次与镜头时间排序。', 'Ordered by scene and shot time.')}
             {gaps > 0 && t('时码含缺片占位。', ' Timecode includes gaps.')}
           </p>
-          {order.length > 0 && (
+          {otherShots && deferred && (
             <button
-              onClick={() => {
-                play(false)
-                setLoop(undefined)
-                reset()
+              onClick={(e) => {
+                defer(false)
+                e.currentTarget.closest('.timeline-body')?.scrollTo({ top: 0 })
               }}
             >
+              {t('旧版顺序', 'Legacy order')}
+            </button>
+          )}
+          {order.length > 0 && (
+            <button onClick={() => move([])}>
               <RotateCcw />
               {t('恢复顺序', 'Reset order')}
             </button>
           )}
           <button
+            className="minor timeline-final-only"
+            disabled={!finals.length}
+            onClick={() => {
+              play(false)
+              only(true)
+              chooseExport(finals)
+            }}
+            title={t('只导出已定稿且有成片的镜头', 'Export approved shots only')}
+          >
+            {t('仅定稿', 'Approved only')} · {finals.length}
+          </button>
+          <button
             className="primary timeline-export"
             disabled={!clips.length}
             onClick={() => {
               play(false)
+              only(false)
               chooseExport(shots)
             }}
           >
@@ -1101,7 +1053,7 @@ function Player({
       )}
       {exporting && (
         <div className="timeline-confirm-mask">
-          <Export shots={exporting} back={() => chooseExport(undefined)} />
+          <Export finalOnly={finalOnly} shots={exporting} back={() => chooseExport(undefined)} />
         </div>
       )}
     </section>
@@ -1110,17 +1062,12 @@ function Player({
 
 export function Timeline(props: Props) {
   const { graph, assets, runs } = useContext(Studio)
-  const [stored, status] = useState(true)
-  const [order, setOrder] = useState<string[]>(() => loadOrder(graph))
-  function move(ids: string[]) {
-    setOrder(ids)
-    status(saveOrder(graph.id, ids))
-  }
+  const order = useMemo(() => loadOrder(graph), [graph])
   const sheet = useMemo(() => timeline(graph, assets, runs, order), [graph, assets, runs, order])
   return (
     <div className="shade timeline-shade">
       {sheet.shots.length ? (
-        <Player stored={stored} sheet={sheet} order={order} reset={() => move([])} move={move} {...props} />
+        <Player sheet={sheet} order={order} {...props} />
       ) : (
         <section
           role="dialog"

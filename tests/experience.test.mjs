@@ -1,11 +1,26 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { activeShot, focusGroup, openTool } from '../shared/experience.mjs'
+import { reviewScope, activeShot, focusGroup, openTool, afterSubmission } from '../shared/experience.mjs'
 
+test('continuous review respects the original search set in timeline order and never widens an empty selection', () => {
+  const items = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
+  assert.deepEqual(reviewScope(items, ['c', 'a', 'missing']), [items[0], items[2]])
+  assert.deepEqual(reviewScope(items, ['b']), [items[1]])
+  assert.deepEqual(reviewScope(items, []), [])
+  assert.equal(reviewScope(items, undefined), items)
+})
 const review = { type: 'review' }
 const shot = { type: 'shot', id: 'K1' }
 const context = { type: 'context', id: 'K1' }
 const image = { type: 'media', id: 'first-image' }
+test('a submission keeps the editor, timeline player and filtered review mounted', () => {
+  const player = { type: 'timeline' }
+  const path = [review, player, shot]
+  assert.deepEqual(afterSubmission([...path, { type: 'repeat' }], shot.id), path)
+  assert.equal(afterSubmission(path, shot.id)[1], player)
+  assert.deepEqual(afterSubmission([shot], 'other'), [])
+  assert.deepEqual(afterSubmission([], shot.id), [])
+})
 
 test('close a media preview one level at a time and keep the original review panel', () => {
   const path = [review, shot, context, image].reduce(openTool, [])

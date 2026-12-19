@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, unlinkSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { validId, validateGraph } from '../shared/graph.mjs'
+import { validId, validateGraph, detachedPaint, checkPaintMedia } from '../shared/graph.mjs'
 import { fail } from './store.mjs'
 
 export function library(root, allAssets) {
@@ -16,6 +16,7 @@ export function library(root, allAssets) {
     const graph = JSON.parse(readFileSync(file, 'utf8'))
     validateGraph(graph)
     if (graph.id !== id) fail('模板文件名与 ID 不符')
+    for (const { data } of graph.nodes) if (data.paint) data.paint = detachedPaint(data.paint)
     return graph
   }
   function list() {
@@ -35,11 +36,20 @@ export function library(root, allAssets) {
   function save(graph) {
     validateGraph(graph)
     if (!graph.nodes.length || graph.name.length > 80) fail('请检查模板名称与节点')
-    const ids = new Set(allAssets().map((a) => a.id))
+    const ids = new Map(allAssets().map((a) => [a.id, a.kind]))
     if (graph.nodes.some((n) => n.data.assetId && !ids.has(n.data.assetId))) fail('模板中的素材已丢失')
+    for (const { data } of graph.nodes) checkPaintMedia(data.paint, ids)
     const file = path(graph.id)
     if (existsSync(file)) fail('模板已存在', 409)
-    const { id, name, nodes, edges } = graph
+    const { id, name, edges } = graph
+    const nodes = graph.nodes.map((n) =>
+      n.data.paint
+        ? {
+            ...n,
+            data: { ...n.data, paint: detachedPaint(n.data.paint) },
+          }
+        : n,
+    )
     writeFileSync(file, JSON.stringify({ id, name, nodes, edges, updated: Date.now() }), {
       flag: 'wx',
       mode: 0o600,

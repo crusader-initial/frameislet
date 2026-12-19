@@ -24,6 +24,7 @@ const filters = [
   '裁切',
   '字幕',
   '选版备注',
+  '原片参照',
 ] as const
 type Filter = (typeof filters)[number]
 
@@ -39,19 +40,35 @@ const english: Record<string, string> = {
   定稿: 'Final',
   裁切: 'Trim',
   字幕: 'Captions',
+  字幕来源: 'Caption source',
+  字幕打点: 'Timed captions',
   选版备注: 'Take note',
+  原片参照: 'V0 baseline',
   镜头: 'Shot',
   镜头名称: 'Title',
+  颜色标签: 'Color label',
+  成片标签: 'Output label',
+  用途: 'Role',
+  分支来源: 'Branched from',
+  图卡名称: 'Image card',
 }
 const fieldLabel = (label: string) => t(label, english[label] || statusLabel(label))
 // Limit translation to generated metadata. Never rewrite user text or reference tokens.
 function fieldValue(label: string, value: string) {
   if (language !== 'en') return value
+  if (label === '用途') return value === '试验' ? 'Trial' : value === '停用' ? 'Muted' : 'Episode'
   if (label === '顺序')
     return value
       .replace(/^共同镜头中第 (\d+) 镜$/, 'Shot $1 among shared shots')
       .replace(/^第 (\d+) 镜$/, 'Shot $1')
   if (label === '定稿') return value === '已定稿' ? 'Final' : 'Draft'
+  if (label === '原片参照') {
+    const [source, changes] = value.split(' · ')
+    const origin = source === '导入时' ? 'At import' : source === '手动确认' ? 'Confirmed' : 'Not set'
+    return changes ? origin + ' · ' + changes.split('、').map(statusLabel).join(', ') : origin
+  }
+  if (label === '字幕来源')
+    return value === '默认对白' ? 'From dialogue' : value === '留空跳过' ? 'Intentionally blank' : 'Custom'
   if (['时长', '裁切', '选版', '镜头'].includes(label))
     return value
       .replace('V0 原版', 'V0 Original')
@@ -68,19 +85,31 @@ function matches(row: Row, filter: Filter) {
   if (filter === '全部' || row.kind === filter) return true
   if (row.kind !== '修改') return false
   return row.fields.some((f) =>
-    filter === '参数' ? ['时长', '画幅', '步数', '种子'].includes(f.label) : f.label === filter,
+    filter === '参数'
+      ? ['时长', '画幅', '步数', '种子'].includes(f.label)
+      : f.label === filter || (filter === '字幕' && f.label.startsWith('字幕')),
   )
 }
 function Field({ item }: { item: Row['fields'][number] }) {
   const { label, before, after } = item
   const diff = useMemo(
     () =>
-      (label === '提示词' || label === '字幕') && before && after ? promptChanges(before, after) : undefined,
+      (label === '提示词' || label === '字幕' || label === '字幕打点') && before && after
+        ? promptChanges(before, after)
+        : undefined,
     [before, after, label],
   )
   return (
     <div className="snap-diff-field">
-      <b>{fieldLabel(label)}</b>
+      <b>
+        {fieldLabel(label)}
+        {item.version && (
+          <>
+            <br />
+            {fieldValue('选版', item.version)}
+          </>
+        )}
+      </b>
       {[before, after].map((value, i) => (
         <div key={i} className="snap-diff-value">
           <small>{i ? 'B' : 'A'}</small>
@@ -94,28 +123,29 @@ function Field({ item }: { item: Row['fields'][number] }) {
     </div>
   )
 }
-function Details({ item, initial }: { item: Row; initial: boolean }) {
+export function Details({ item, initial }: { item: Row; initial: boolean }) {
   const [expanded, expand] = useState(initial)
+  const labels = [...new Set(item.fields.map((f) => (f.label.startsWith('字幕') ? '字幕' : f.label)))]
   return (
     <article className="snap-diff-row">
       <button onClick={() => expand(!expanded)} aria-expanded={expanded}>
         <ChevronRight />
         <span className="snap-diff-position">
-          {item.kind === '移除' ? 'A' : 'B'} · {item.position}
+          {item.image ? t('图卡', 'Image') : item.kind === '移除' ? 'A' : 'B'} · {item.position}
         </span>
         <strong title={item.title}>{item.title}</strong>
         <small data-kind={item.kind}>
           {item.kind === '修改'
-            ? item.fields.map((f, i) => (
-                <span key={f.label}>
-                  {fieldLabel(f.label)}
-                  {i < item.fields.length - 1 ? t('、', ', ') : ''}
+            ? labels.map((label, i) => (
+                <span key={label}>
+                  {fieldLabel(label)}
+                  {i < labels.length - 1 ? t('、', ', ') : ''}
                 </span>
               ))
             : fieldLabel(item.kind)}
         </small>
       </button>
-      {expanded && item.fields.map((f) => <Field key={f.label} item={f} />)}
+      {expanded && item.fields.map((f, i) => <Field key={f.label + i} item={f} />)}
     </article>
   )
 }
@@ -165,6 +195,7 @@ export function SnapshotDiff({
     }
   }, [project, before, after, reload])
   const rows = report?.rows || []
+  const images = report?.images || []
   const visible = rows.filter((r) => matches(r, filter))
   function picker(label: string, value: string, set: (s: string) => void, peer: string) {
     return (
@@ -227,11 +258,26 @@ export function SnapshotDiff({
               )}
             </span>
           </div>
+          {images.length > 0 && (
+            <section key={before + ':' + after}>
+              <h4>
+                {t(
+                  '独立图像卡 · ' + images.length + ' 张有变化',
+                  'Standalone image cards · ' + images.length + ' changed',
+                )}
+              </h4>
+              {images.map((item, i) => (
+                <Details key={item.id} item={item} initial={!rows.length && i === 0} />
+              ))}
+            </section>
+          )}
           {rows.length === 0 ? (
-            <p className="studio-empty">
-              <Check />
-              {t('镜头内容、选版和顺序一致', 'Shots, selected takes and order match')}
-            </p>
+            images.length ? null : (
+              <p className="studio-empty">
+                <Check />
+                {t('镜头内容、选版、各版备注与裁切及顺序一致', 'Shots, takes, notes, trims and order match')}
+              </p>
+            )
           ) : (
             <>
               <div
@@ -259,8 +305,8 @@ export function SnapshotDiff({
           )}
           <p className="snap-diff-note">
             {t(
-              '按 B 的时间线排列，已移除的镜头列在末尾。提示词包含上游文本。仅比较镜头与所选版本，不比较画布排版。',
-              'Shots follow timeline B, with removed shots last. Prompts include connected text. The comparison covers shots and selected takes only, excluding canvas layout.',
+              '按 B 的时间线排列，已移除的镜头列在末尾。对比包含上游文本、各版收藏与备注、裁切和字幕。使用同一文件的版本共用裁切。画布排版除外。',
+              'Shots follow timeline B, with removed shots last. Includes connected text, favorites, notes, trims and captions. Takes of the same file share a trim. Layout is excluded.',
             )}
           </p>
         </>

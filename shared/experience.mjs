@@ -1,9 +1,35 @@
 /** @typedef {import('../src/model').Overlay} Overlay */
 /** @typedef {import('../src/model').Card} Card */
 
+/** @template {{id:string}} T
+ * @param {T[]} shots @param {string[] | undefined} ids */
+export function reviewScope(shots, ids) {
+  if (!ids) return shots
+  const allowed = new Set(ids)
+  return shots.filter((s) => allowed.has(s.id))
+}
+
 // Preserve a short path back to the user's work. Switching shots replaces
 // the current editor. Switching tools never builds a loop in the path.
-const parents = new Set(['timeline', 'review', 'shot', 'context', 'history', 'prompt', 'compare', 'assets'])
+// Submitting from a nested confirmation should only close the confirmation.
+/** @param {Overlay[]} stack @param {string} id */
+export function afterSubmission(stack, id) {
+  const index = stack.findIndex((entry) => entry.type === 'shot' && entry.id === id)
+  return index < 0 ? [] : stack.slice(0, index + 1)
+}
+
+const parents = new Set([
+  'episode',
+  'paint',
+  'timeline',
+  'review',
+  'shot',
+  'context',
+  'history',
+  'prompt',
+  'compare',
+  'assets',
+])
 /** @param {Overlay[]} stack @param {Overlay|undefined} next @returns {Overlay[]} */
 export function openTool(stack, next) {
   if (!next) return []

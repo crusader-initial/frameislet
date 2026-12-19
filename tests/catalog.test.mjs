@@ -3,7 +3,15 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { catalogEntry, mentionAt, attachEntry, consumers, replaceReferences } from '../shared/catalog.mjs'
+import {
+  catalogEntry,
+  mentionAt,
+  attachEntry,
+  consumers,
+  replaceReferences,
+  replacementIssues,
+  upstreamReferences,
+} from '../shared/catalog.mjs'
 import { samples, template, assemble, edge, generator, node, uid } from '../shared/graph.mjs'
 import { createCatalog } from '../server/catalog.mjs'
 import { changeBatch, batchEstimate } from '../shared/batch-edit.mjs'
@@ -77,6 +85,86 @@ test('更改共享卡片的一处引用时拆分卡片，全量替换时保留�
   assert.equal(all.nodes.length, g.nodes.length)
   assert.deepEqual(all.edges, g.edges)
   assert.equal(consumers(all, 'canal').length, 2)
+})
+
+test('@ 视频默认引用固定文件，只有显式跟随才复用上游动态连线', () => {
+  const g = sample()
+  const [, first, result] = g.nodes
+  result.data.assetId = 'motion'
+  const [shot, out] = generator('second', 'out', 460, 520, '视频1 接上镜')
+  g.nodes.push(shot, out)
+  g.edges.push(edge(result.id, shot.id), edge(shot.id, out.id))
+  const entry = { name: '动作', items: [{ id: 'motion', label: '转身' }] }
+  const assets = [...samples, { ...samples.find((a) => a.id === 'motion'), id: 'new-file' }]
+  const runs = [{ id: 'take1', status: 'completed', assetId: 'new-file', nodeId: first.id }]
+  const add = (graph, follow, r = []) =>
+    attachEntry(graph, shot.id, entry, ['motion'], assets, r, asset, undefined, follow)
+  const fixed = add(g)
+  assert.equal(fixed.added, 1)
+  assert.equal(fixed.text, '动作（视频2 转身）')
+  assert.deepEqual(
+    assemble(fixed.next, shot.id, assets, runs).files.map((f) => f.id),
+    ['new-file', 'motion'],
+  )
+  assert.deepEqual(
+    consumers(fixed.next, 'motion').map((s) => s.id),
+    [shot.id],
+  )
+  assert.equal(add(fixed.next).added, 0)
+  assert.equal(add(fixed.next).text, fixed.text)
+  const live = upstreamReferences(g, shot.id, assets, [])
+  assert.equal(live.length, 1)
+  const follow = new Map([['motion', live[0].source]])
+  const dynamic = add(g, follow)
+  assert.equal(dynamic.added, 0)
+  assert.equal(dynamic.text, '动作（视频1 转身）')
+  assert.equal(assemble(dynamic.next, shot.id, assets, runs).files[0].id, 'new-file')
+  assert.throws(() => add(g, follow, runs), /上游成片已变化/)
+})
+
+test('右键替换仅作用于指定卡片，同文件的其他卡片即使在同一镜也保持不变', () => {
+  const g = sample()
+  const [src, first] = g.nodes
+  const clone = node('another', 0, 300, { ...src.data })
+  const [second, out] = generator('second', 'out', 480, 500, '图1')
+  g.nodes.push(clone, second, out)
+  g.edges.push(edge(clone.id, first.id), edge(clone.id, second.id), edge(second.id, out.id))
+  const canal = samples.find((a) => a.id === 'canal')
+  const options = { sourceId: src.id, assets: samples, runs: [] }
+  assert.deepEqual(
+    consumers(g, 'boat', src.id).map((n) => n.id),
+    [first.id],
+  )
+  assert.throws(() => replaceReferences(g, 'boat', canal, [second.id], options), /重新/)
+  const next = replaceReferences(g, 'boat', canal, [first.id], options)
+  assert.deepEqual(
+    assemble(next, first.id, samples, []).files.map((f) => f.id),
+    ['canal', 'boat'],
+  )
+  assert.equal(assemble(next, second.id, samples, []).files[0].id, 'boat')
+})
+
+test('共享参考替换前逐镜检查合计时长与文件大小，可排除不兼容镜头', () => {
+  const g = template({ title: '参考', prompt: '视频1 视频2', files: ['motion.mp4'] })
+  const [src, first] = g.nodes
+  const [second, out] = generator('second', 'out', 480, 500, '视频1')
+  const motion = samples.find((a) => a.id === 'motion')
+  const other = { ...motion, id: 'nine', duration: 9 }
+  const replacement = { ...motion, id: 'seven', duration: 7 }
+  const extra = asset(other, '备用')
+  const tooLarge = { ...motion, id: 'huge', size: 16 * 1024 ** 2 }
+  const assets = [...samples, other, replacement, tooLarge]
+  g.nodes.push(extra, second, out)
+  g.edges.push(edge(extra.id, first.id), edge(src.id, second.id), edge(second.id, out.id))
+  const issues = replacementIssues(g, 'motion', replacement, assets, [])
+  assert.equal(issues.size, 1)
+  assert.match(issues.get(first.id), /15 秒/)
+  assert.equal(replacementIssues(g, 'motion', tooLarge, assets, []).size, 2)
+  const options = { assets, runs: [] }
+  assert.throws(() => replaceReferences(g, 'motion', replacement, [first.id, second.id], options), /15 秒/)
+  const next = replaceReferences(g, 'motion', replacement, [second.id], options)
+  assert.equal(assemble(next, first.id, assets, []).files[0].id, 'motion')
+  assert.equal(assemble(next, second.id, assets, []).files[0].id, 'seven')
 })
 test('批量参数按已选列表递增，未选镜头与历史记录保持不变', () => {
   const g = sample(),

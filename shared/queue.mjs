@@ -1,4 +1,6 @@
-import { assemble, check } from './graph.mjs'
+import { assemble } from './graph.mjs'
+import { videoProblem } from './protocols.mjs'
+import { unresolvedRun } from './generation.mjs'
 
 /**
  * A selected shot normally supplies its new output to this batch. A finalized
@@ -7,9 +9,11 @@ import { assemble, check } from './graph.mjs'
  * @param {string[]} nodeIds
  * @param {import('../src/model').Asset[]} assets
  * @param {import('../src/model').Run[]} runs
+ * @param {string} [protocol]
+ * @param {ReturnType<typeof import('./protocols.mjs').videoLimits>} [limits]
  * @returns {Array<{nodeId:string,title:string,duration:number,dependsOn:string[],expected:import('../src/model').Input,error:string}>}
  */
-export function planQueue(graph, nodeIds, assets, runs) {
+export function planQueue(graph, nodeIds, assets, runs, protocol = 'h3', limits) {
   const selected = new Set(nodeIds)
   if (selected.size !== nodeIds.length) throw Error('队列中存在重复镜头')
   const nodes = new Map(graph.nodes.map((n) => [n.id, n.data]))
@@ -36,13 +40,18 @@ export function planQueue(graph, nodeIds, assets, runs) {
         files.push({ ...file, id })
       } else files.push(file)
     }
+    const previous = unresolvedRun(runs, nodeId)
     return {
       nodeId,
       title: data.title,
       duration: data.duration,
       dependsOn,
       expected,
-      error: check({ ...expected, files }, [...assets, ...future]),
+      error: previous
+        ? previous.status === 'download_failed'
+          ? '成片尚未保存，请先重新下载'
+          : '请先核对上次任务，避免重复生成'
+        : videoProblem({ ...expected, files }, [...assets, ...future], protocol, limits),
     }
   })
   const ordered = []

@@ -1,5 +1,5 @@
-import { t, shotUnit } from './language'
-import { useState, useContext, useRef, useEffect } from 'react'
+import { t, shotUnit, statusLabel } from './language'
+import { useState, useContext, useRef, useEffect, useMemo } from 'react'
 import {
   FolderHeart,
   Upload,
@@ -23,7 +23,13 @@ import {
   type Graph,
   type Overlay,
 } from './model'
-import { categories, consumers, replaceReferences } from '../shared/catalog.mjs'
+import {
+  categories,
+  consumers,
+  replaceReferences,
+  replacementIssues,
+  upstreamReferences,
+} from '../shared/catalog.mjs'
 import './catalog.css'
 
 const categoryNames: Record<string, string> = {
@@ -39,7 +45,7 @@ type Props = {
   close: () => void
   refresh: () => Promise<void>
   sync: (rows: CatalogEntry[]) => void
-  use: (row: CatalogEntry, ids: string[], target: string) => void
+  use: (row: CatalogEntry, ids: string[], target: string, follow: Map<string, string>) => void
   replace: (g: Graph, msg: string) => void
 }
 type Draft = Omit<CatalogEntry, 'revision' | 'id'> & Partial<Pick<CatalogEntry, 'revision' | 'id'>>
@@ -51,27 +57,47 @@ function message(e: unknown) {
   return e instanceof Error ? e.message : t('请重试', 'Please try again.')
 }
 export default function Catalog({ panel, close, refresh, sync, use: insert, replace }: Props) {
-  const { graph, catalog, assets, takes } = useContext(Studio)
+  const { graph, catalog, assets, takes, runs } = useContext(Studio)
+  const cardId = panel.replaceCardId
+  const card = cardId && graph.nodes.find((n) => n.id === cardId)
   const [target, selectTarget] = useState(panel.id || '')
   const [q, search] = useState(panel.query || '')
   const [kind, filter] = useState('')
   const [error, report] = useState('')
   const [busy, wait] = useState(false)
-  const [view, show] = useState<'list' | 'use' | 'edit' | 'swap'>('list')
-  const [current, choose] = useState<CatalogEntry>()
+  const [view, show] = useState<'list' | 'use' | 'edit' | 'swap'>(cardId ? 'swap' : 'list')
+  const [latest, choose] = useState<CatalogEntry>()
+  const [revision, selectRevision] = useState(0)
+  const [restore, askRestore] = useState(false)
+  const previous = latest?.history?.find((v) => v.revision === revision)
+  const current = latest && previous ? { ...previous, id: latest.id } : latest
   const [draft, setDraft] = useState<Draft>({ category: '角色', name: '', items: [] })
   const [picked, pick] = useState<string[]>([])
+  const [follow, setFollow] = useState(new Map<string, string>())
   const [mediaQuery, find] = useState('')
   const [mediaType, selectMedia] = useState('')
-  const [old, source] = useState('')
-  const [dest, to] = useState('')
-  const [ids, selectShots] = useState<string[]>([])
+  const [old, source] = useState((card && card.data.assetId) || '')
+  const [dest, to] = useState(panel.previewId || '')
+  const [ids, selectShots] = useState<string[]>(() =>
+    cardId ? consumers(graph, old, cardId).map((n) => n.id) : [],
+  )
   const [removing, confirm] = useState(false)
   const [limit, more] = useState(40)
   const uploadRef = useRef<HTMLInputElement>(null)
   const mediaById = new Map(assets.map((a) => [a.id, a]))
   const shots = graph.nodes.filter((n) => n.data.kind === 'generate')
-  const affected = old ? consumers(graph, old) : []
+  const affected = old ? consumers(graph, old, cardId) : []
+  const replacement = mediaById.get(dest)
+  const issues = useMemo(
+    () =>
+      view === 'swap' && replacement
+        ? replacementIssues(graph, old, replacement, assets, runs, cardId)
+        : new Map<string, string>(),
+    [graph, old, replacement, assets, runs, view, cardId],
+  )
+  const blocked = ids.filter((id) => issues.has(id))
+  const finals = ids.filter((id) => takes.get(id)?.current?.finalized).length
+  const upstream = target && view === 'use' ? upstreamReferences(graph, target, assets, runs) : []
   const shot = shots.find((s) => s.id === target)
   const scene = shot?.data.scene
   const type = view === 'swap' ? mediaById.get(old)?.kind : mediaType
@@ -86,10 +112,13 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
           ' ' +
           e.category +
           ' ' +
-          e.items.map((i) => i.label).join(' '),
+          [e, ...(e.history || [])]
+            .flatMap((v) => [v.name, v.versionName, ...v.items.map((i) => i.label)])
+            .join(' '),
       ).includes(norm(q)),
   )
   useEffect(() => {
+    if (cardId) return
     let live = true
     api<CatalogEntry[]>('catalog')
       .then((rows) => {
@@ -111,13 +140,16 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
     show(page)
     report('')
     confirm(false)
+    askRestore(false)
     find('')
     selectMedia('')
     more(40)
   }
-  function browse(row: CatalogEntry) {
-    choose(row)
+  function browse(row: CatalogEntry, group = row) {
+    choose(group)
+    selectRevision(row.revision)
     pick(row.items.map((i) => i.id))
+    setFollow(new Map())
     go('use')
   }
   function start(entry?: CatalogEntry) {
@@ -125,11 +157,20 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
       (n) => n.selected && n.data.assetId && ['image', 'audio', 'video'].includes(n.data.kind),
     )
     setDraft(
-      entry || {
-        category: kind || '角色',
-        name: q,
-        items: Array.from(new Set(selected.map((n) => n.data.assetId!))).map((id) => ({ id, label: '' })),
-      },
+      entry
+        ? {
+            id: entry.id,
+            revision: latest?.revision,
+            category: entry.category,
+            name: entry.name,
+            versionName: entry.versionName,
+            items: entry.items,
+          }
+        : {
+            category: kind || '角色',
+            name: q,
+            items: Array.from(new Set(selected.map((n) => n.data.assetId!))).map((id) => ({ id, label: '' })),
+          },
     )
     go('edit')
   }
@@ -138,6 +179,7 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
   }
   function chooseMedia(a: Asset) {
     if (view === 'swap') {
+      report('')
       to(a.id)
       return
     }
@@ -148,11 +190,11 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
         : [...d.items, { id: a.id, label: '' }],
     }))
   }
-  async function save(remove = false) {
+  async function save(remove = false, changes = draft) {
     if (busy) return
     wait(true)
     try {
-      const rows = await api<CatalogEntry[]>(remove ? 'catalog/remove' : 'catalog', draft)
+      const rows = await api<CatalogEntry[]>(remove ? 'catalog/remove' : 'catalog', changes)
       sync(rows)
       if (remove) {
         choose(undefined)
@@ -209,12 +251,12 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
         return
       }
       if (view === 'use' && current) {
-        insert(current, picked, target)
+        insert(current, picked, target, follow)
         return
       }
       const asset = mediaById.get(dest)
       if (view === 'swap' && asset) {
-        const changed = replaceReferences(graph, old, asset, ids)
+        const changed = replaceReferences(graph, old, asset, ids, { assets, runs, sourceId: cardId })
         replace(
           changed,
           t(
@@ -234,7 +276,7 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
   }
   function back() {
     if (busy) return
-    if (view === 'list') close()
+    if (view === 'list' || cardId) close()
     else if (view === 'use' || !current || (view === 'edit' && !draft.id)) go('list')
     else go('use')
   }
@@ -322,7 +364,7 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
       >
         <header>
           <div className="row">
-            {view !== 'list' ? (
+            {view !== 'list' && !cardId ? (
               <Button title={t('上一级', 'Back')} onClick={back}>
                 <ArrowLeft />
               </Button>
@@ -391,6 +433,8 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
                       <small>
                         {categoryLabel(row.category)} · {row.items.length}{' '}
                         {t('份素材', row.items.length === 1 ? 'file' : 'files')}
+                        {' · V' + row.revision}
+                        {row.versionName && ' ' + row.versionName}
                       </small>
                     </button>
                   ))}
@@ -420,11 +464,25 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
                   onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                 />
               </div>
+              <div className="cat-tools cat-version">
+                <small>{t('版本名', 'Version name')}</small>
+                <input
+                  aria-label={t('版本名', 'Version name')}
+                  placeholder={t('可选，如夜戏服装、少年时期', 'Optional, e.g. Evening outfit')}
+                  maxLength={48}
+                  value={draft.versionName || ''}
+                  onChange={(e) => setDraft({ ...draft, versionName: e.target.value })}
+                />
+              </div>
               <p>
-                {t(
-                  '勾选下方素材，为每份参考标注用途。编辑资产只影响之后的引用。',
-                  'Choose files below and label their roles. Edits apply to future uses only.',
-                )}
+                {draft.id
+                  ? t(
+                      '基于 V' + revision + ' 编辑。保存改动会新增版本并设为默认，已有镜头保持不变。',
+                      'Editing V' +
+                        revision +
+                        '. Changes create a new default version. Existing shots stay intact.',
+                    )
+                  : t('勾选下方素材，为每份参考标注用途。', 'Choose files below and label their roles.')}
               </p>
               {draft.items.map((item) => (
                 <div className="cat-item" key={item.id}>
@@ -454,20 +512,20 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
                 </div>
               ))}
               {picker}
-              {draft.id && (
+              {draft.id && !previous && (
                 <button className="cat-remove" onClick={() => (removing ? void save(true) : confirm(true))}>
                   <Trash2 />
                   {removing
                     ? t(
-                        '确认移除这组资产，保留源文件和已连接的镜头',
-                        'Confirm removal. Files and linked shots will be kept.',
+                        '确认移除此组和全部版本，保留源文件和已连接的镜头',
+                        'Remove this group and all versions. Files and linked shots will be kept.',
                       )
                     : t('移除此组', 'Remove group')}
                 </button>
               )}
             </>
           )}
-          {view === 'use' && current && (
+          {view === 'use' && current && latest && (
             <>
               <div className="cat-tools">
                 <small>
@@ -480,15 +538,62 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
                   {t('编辑资产', 'Edit group')}
                 </button>
               </div>
+              <div className="cat-tools cat-version">
+                <small>{t('资产版本', 'Version')}</small>
+                <select
+                  aria-label={t('资产版本', 'Asset version')}
+                  value={revision}
+                  disabled={busy}
+                  onChange={(e) => {
+                    const old = latest.history?.find((v) => v.revision === Number(e.target.value))
+                    browse(old ? { ...old, id: latest.id } : latest, latest)
+                  }}
+                >
+                  {[latest, ...(latest.history || [])].map((v) => (
+                    <option key={v.revision} value={v.revision}>
+                      V{v.revision} · {v.versionName || v.name}
+                      {v.revision === latest.revision ? t('（默认）', ' (default)') : ''}
+                    </option>
+                  ))}
+                </select>
+                {previous && (
+                  <button className="minor" disabled={busy} onClick={() => askRestore(!restore)}>
+                    {restore ? t('取消', 'Cancel') : t('设为默认', 'Set default')}
+                  </button>
+                )}
+              </div>
+              {previous && restore && (
+                <div className="cat-restore">
+                  <p>
+                    {t(
+                      '把 V' +
+                        revision +
+                        ' 的名称、分类和素材另存为新版。保留所有历史版本，已有镜头保持不变。',
+                      'Save the name, category and files from V' +
+                        revision +
+                        ' as a new version. All previous versions and existing shots are kept.',
+                    )}
+                  </p>
+                  <button
+                    className="minor"
+                    disabled={busy}
+                    onClick={() => void save(false, { ...current, revision: latest.revision })}
+                  >
+                    {t('确认另存为新版', 'Save as new version')}
+                  </button>
+                </div>
+              )}
               <p>
                 {t(
-                  '引用时自动连接素材并写入编号。相同文件会沿用这镜已有的编号。',
-                  'Add files to connect them and insert numbered references. Existing files keep their numbers.',
+                  '默认固定文件，沿用已有固定引用的编号。上游生成的图片或视频也可以选择跟随，换版时会同步更新。',
+                  'Fixed files reuse existing reference numbers. Choose Follow to track version changes on an upstream image or video.',
                 )}
               </p>
               {current.items.map((i) => {
                 const a = mediaById.get(i.id)
                 const count = consumers(graph, i.id).length
+                const links = upstream.filter((r) => r.asset?.id === i.id)
+                const bound = follow.get(i.id)
                 return (
                   <div className="cat-item" key={i.id}>
                     <input
@@ -503,6 +608,33 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
                     <label>
                       {i.label || a?.title}
                       <small>{a ? kindName[a.kind] + ' · ' + a.name : t('素材不可用', 'Unavailable')}</small>
+                      {(links.length > 0 || bound) && (
+                        <select
+                          className="cat-source"
+                          aria-label={t('引用方式 · ', 'Source · ') + (i.label || a?.title)}
+                          value={bound || ''}
+                          disabled={!picked.includes(i.id)}
+                          onChange={(e) => {
+                            report('')
+                            const next = new Map(follow)
+                            if (e.target.value) next.set(i.id, e.target.value)
+                            else next.delete(i.id)
+                            setFollow(next)
+                          }}
+                        >
+                          <option value="">{t('固定此文件', 'Keep this file')}</option>
+                          {bound && !links.some((r) => r.source === bound) && (
+                            <option disabled value={bound}>
+                              {t('上游已变化，请重选', 'Source changed. Choose again.')}
+                            </option>
+                          )}
+                          {links.map((r) => (
+                            <option key={r.source} value={r.source}>
+                              {t('跟随上游 · ', 'Follow · ') + r.label + ' ' + r.title}
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     </label>
                     {count > 0 && (
                       <button
@@ -521,7 +653,10 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
                 <select
                   aria-label={t('目标镜头', 'Target shot')}
                   value={target}
-                  onChange={(e) => selectTarget(e.target.value)}
+                  onChange={(e) => {
+                    selectTarget(e.target.value)
+                    setFollow(new Map())
+                  }}
                 >
                   <option value="">{t('只添加到画布', 'Add to board only')}</option>
                   {shots.map((s) => (
@@ -536,14 +671,29 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
           {view === 'swap' && (
             <>
               <p>
-                {t(
-                  '按源文件查找本画布内的直接引用。只改勾选的镜头，保留提示词编号、成片与其他画布，操作可撤销。',
-                  'Only selected shots on this board will change. Numbers, clips and other boards stay intact. You can undo this.',
-                )}
+                {cardId
+                  ? t(
+                      '只检查这张卡片连接的镜头，其他同文件卡片保持不变。可撤销，成片保留。',
+                      'Only this card’s connections can change. Other cards using the file and rendered clips stay intact. You can undo this.',
+                    )
+                  : t(
+                      '按源文件查找本画布内的直接引用。只改勾选的镜头，保留提示词编号、成片与其他画布，操作可撤销。',
+                      'Only selected shots on this board will change. Numbers, clips and other boards stay intact. You can undo this.',
+                    )}
               </p>
+              {graph.nodes.some(
+                (n) => n.data.paint && n.data.assetId === old && (!cardId || n.id === cardId),
+              ) && (
+                <p>
+                  {t(
+                    '生成图片的版本会保留在原卡，选中的镜头将改连新的固定图片卡。',
+                    'Generated images and their versions stay on the original card. Selected shots will use a new fixed image card.',
+                  )}
+                </p>
+              )}
               <div className="cat-tools">
                 <b>
-                  {mediaById.get(old)?.title} →{' '}
+                  {(card && card.data.title) || mediaById.get(old)?.title} →{' '}
                   {mediaById.get(dest)?.title || t('选择新参考', 'Choose replacement')}
                 </b>
               </div>
@@ -565,15 +715,31 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
                 </button>
                 <button onClick={() => selectShots([])}>{t('清空', 'Clear')}</button>
               </nav>
+              <div className="cat-impact" role="status">
+                <span>
+                  {t(
+                    '已选 ' + ids.length + ' / ' + affected.length + ' 镜 · 含 ' + finals + ' 镜定稿',
+                    ids.length + ' / ' + affected.length + ' selected · ' + finals + ' final',
+                  )}
+                </span>
+                {!!blocked.length && (
+                  <button className="minor" onClick={() => selectShots(ids.filter((id) => !issues.has(id)))}>
+                    {t('排除 ' + blocked.length + ' 镜问题项', 'Exclude ' + blocked.length + ' invalid')}
+                  </button>
+                )}
+              </div>
               <div className="cat-affected">
                 {affected.map((n) => (
-                  <label key={n.id}>
+                  <label key={n.id} data-error={issues.has(n.id)}>
                     <input
                       type="checkbox"
                       checked={ids.includes(n.id)}
                       onChange={() => selectShots(toggle(n.id, ids))}
                     />
-                    {n.data.title}
+                    <span>
+                      {n.data.title}
+                      {issues.has(n.id) && <small>{statusLabel(issues.get(n.id))}</small>}
+                    </span>
                     {takes.get(n.id)?.current?.finalized && <small>{t('定稿', 'Final')}</small>}
                   </label>
                 ))}
@@ -592,7 +758,11 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
                 : view === 'use'
                   ? shot?.data.title || t('添加独立素材卡', 'Add standalone cards')
                   : view === 'swap'
-                    ? t('只替换画布中的引用', 'Change references on this board only')
+                    ? blocked.length
+                      ? t('请先排除问题镜头或更换文件', 'Exclude invalid shots or change file')
+                      : !dest
+                        ? t('请选择新参考', 'Choose a replacement')
+                        : t('只替换画布中的引用', 'Change references on this board only')
                     : t('已选 ' + draft.items.length + ' / 24 份', draft.items.length + ' / 24 selected')}
           </small>
           {view !== 'list' && (
@@ -602,12 +772,14 @@ export default function Catalog({ panel, close, refresh, sync, use: insert, repl
               disabled={
                 busy ||
                 (view === 'use' && !picked.length) ||
-                (view === 'swap' && (!dest || !ids.length)) ||
+                (view === 'swap' && (!replacement || !ids.length || blocked.length > 0)) ||
                 (view === 'edit' && (!draft.name.trim() || !draft.items.length))
               }
             >
               {view === 'edit'
-                ? t('保存资产', 'Save group')
+                ? draft.id
+                  ? t('保存为新版', 'Save new version')
+                  : t('保存资产', 'Save group')
                 : view === 'use'
                   ? target
                     ? t('引用到此镜', 'Use in shot')

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useReactFlow, type Viewport } from '@xyflow/react'
+import { t } from './language'
 import { api, clean, type Graph, type Info } from './model'
 
 export function useGraph(initial: Graph, notify: (message: string) => void) {
@@ -60,10 +61,32 @@ export function useGraph(initial: Graph, notify: (message: string) => void) {
       state.timer = window.setTimeout(() => void flush().catch(() => {}), 420)
     }
   }
+  // Apply an asynchronous job result to snapshots that also contain that exact job.
+  // Undoing an unrelated edit must never restore a finished request as pending.
+  function reconcile(update: (g: Graph) => Graph) {
+    for (const entry of [...past.current, ...future.current]) entry.graph = update(entry.graph)
+    const next = update(live.current)
+    if (next !== live.current) apply(next, 'travel')
+  }
   function travel(undo: boolean) {
     const [a, b] = undo ? [past.current, future.current] : [future.current, past.current]
-    const prev = a.pop()
+    const prev = a.at(-1)
     if (!prev) return
+    if (
+      live.current.nodes.some(
+        (n) =>
+          n.data.paint?.job &&
+          !prev.graph.nodes.some(
+            (old) => old.id === n.id && old.data.paint?.job?.id === n.data.paint?.job?.id,
+          ),
+      )
+    ) {
+      notify(
+        t('这一步会移除正在跟踪的图像任务，请先核对结果。', 'Check the image job before removing its card.'),
+      )
+      return
+    }
+    a.pop()
     b.push({ graph: live.current, view: prev.view ? flow.getViewport() : undefined })
     if (prev.view) void flow.setViewport(prev.view, { duration: 180 })
     merge.current.key = ''
@@ -105,6 +128,7 @@ export function useGraph(initial: Graph, notify: (message: string) => void) {
     saved,
     travel,
     changeNumber,
+    reconcile,
     canUndo: past.current.length > 0,
     canRedo: future.current.length > 0,
   }

@@ -1,0 +1,183 @@
+.frame-notes {
+  flex-shrink: 0;
+  min-width: 0;
+  border-block: 1px solid #ffffff10;
+  margin-bottom: 6px;
+}
+.frame-notes-tools,
+.rework-head,
+.rework-actions,
+.rework-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+}
+.frame-notes-tools {
+  justify-content: space-between;
+  padding: 5px 0;
+}
+.frame-notes button,
+.rework-list button {
+  gap: 4px;
+  font-size: 12px;
+  color: #cbc8d6;
+  padding: 5px 8px;
+  background: #ffffff08;
+  white-space: normal;
+}
+.frame-notes button svg,
+.rework-list button svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.frame-notes .frame-notes-open {
+  background: none;
+  padding-left: 1px;
+}
+.frame-notes .frame-notes-open span {
+  color: #ffc381;
+  margin-left: 5px;
+}
+.frame-notes .frame-notes-add,
+.rework-item .rework-time,
+.frame-write .rework-time,
+.rework-filters button[aria-pressed='true'] {
+  background: #b79eff1c;
+  color: #d4c5ff;
+}
+.frame-notes-body,
+.frame-write,
+.rework-item {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.frame-notes-body {
+  padding: 6px 0 9px;
+}
+.frame-notes small,
+.rework-list small,
+.rework-head span {
+  color: #aeacbc;
+  font-size: 11px;
+}
+.rework-head b {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.frame-notes .rework-save,
+.rework-list .rework-save {
+  background: #bca7ff;
+  color: #1c1927;
+}
+.frame-notes .rework-save:hover,
+.rework-list .rework-save:hover {
+  background: #d0bfff;
+  color: #15131c;
+}
+.frame-notes textarea,
+.rework-list textarea,
+.rework-filters input {
+  background: #151519;
+  color: inherit;
+  border: 1px solid #46444e;
+  border-radius: 7px;
+  padding: 8px 10px;
+  resize: vertical;
+  font-size: 13px;
+  line-height: 1.55;
+  min-width: 0;
+  width: 100%;
+}
+.frame-notes textarea:focus,
+.rework-list textarea:focus,
+.rework-filters input:focus {
+  border-color: var(--purple);
+}
+.frame-items {
+  position: relative;
+  max-height: min(222px, 28dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.rework-item {
+  padding: 9px 8px;
+  border-top: 1px solid #ffffff12;
+}
+.rework-item[data-highlight='true'] {
+  background: #ac89ff10;
+  box-shadow: inset 2px 0 0 var(--purple);
+}
+.rework-item p,
+.rework-list .rework-item p {
+  margin: 0;
+  font-size: 13px;
+  white-space: pre-wrap;
+  color: #e9e5f2;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.rework-item[data-done='true'] p {
+  color: #a3a2ae;
+}
+.rework-item .rework-resolve {
+  margin-left: auto;
+  color: var(--green);
+}
+.rework-time {
+  font-variant-numeric: tabular-nums;
+}
+.rework-head button {
+  min-height: 27px;
+}
+.rework-filters input {
+  max-width: 320px;
+  min-width: 155px;
+  flex: 1;
+  margin-left: auto;
+}
+.rework-filters button {
+  padding: 8px 10px;
+}
+.rework-list .rework-item {
+  padding: 12px 0;
+}
+.rework-list .rework-head b {
+  font-size: 14px;
+}
+.rework-list .rework-head {
+  gap: 9px;
+}
+.rework-actions small[role='status'] {
+  color: var(--green);
+}
+.frame-write .rework-actions {
+  justify-content: flex-end;
+}
+.frame-write .rework-actions small {
+  margin-right: auto;
+}
+@media (max-width: 540px) {
+  .rework-filters input {
+    max-width: none;
+    flex-basis: 100%;
+  }
+  .rework-filters button {
+    padding: 7px 6px;
+    flex: auto;
+  }
+  .frame-notes-tools {
+    gap: 2px;
+  }
+  .frame-notes button,
+  .rework-list button {
+    padding: 6px;
+  }
+  .rework-list .rework-head {
+    gap: 5px;
+  }
+}

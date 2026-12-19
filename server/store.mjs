@@ -1,19 +1,30 @@
 import {
   mkdirSync,
+  unlinkSync,
   readdirSync,
   readFileSync,
   writeFileSync,
   renameSync,
-  existsSync,
   statSync,
+  createReadStream,
 } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { join, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
-import { template, samples, validId, uid, validateGraph, ORIGINAL } from '../shared/graph.mjs'
+import {
+  template,
+  samples,
+  validId,
+  uid,
+  validateGraph,
+  ORIGINAL,
+  checkPaintMedia,
+} from '../shared/graph.mjs'
 import { createSnapshots } from './snapshots.mjs'
 import { restoreProject } from '../shared/archive.mjs'
+import { recordOriginals } from '../shared/takes.mjs'
+import { timelineOrder } from '../shared/timeline.mjs'
 
 export function fail(message, status = 400) {
   throw Object.assign(new Error(message), { status })
@@ -39,6 +50,12 @@ export function createStore(root) {
       .map((s) => JSON.parse(readFileSync(join(dir, s), 'utf8')))
     return {
       rows,
+      discardAutomatic(row) {
+        if (folder !== 'snapshots' || row.source !== 'periodic' || !validId(row.id) || !rows.includes(row))
+          return
+        unlinkSync(join(dir, row.id + '.json'))
+        rows.splice(rows.indexOf(row), 1)
+      },
       save(row) {
         if (!validId(row.id)) fail('无效 ID')
         const path = join(dir, row.id + '.json')
@@ -64,21 +81,22 @@ export function createStore(root) {
   ]
   const pathFor = (a) =>
     samples.some((s) => s.id === a.id) ? resolve('public/samples', a.name) : join(media, a.filename)
-  function saveProject(g, revision, importedRuns) {
+  function saveProject(g, revision, importedRuns, editing = false) {
     validateGraph(g)
     const available = new Map(allAssets().map((a) => [a.id, a.kind]))
     let reviewedRuns
     for (const { data } of g.nodes) {
+      checkPaintMedia(data.paint, available)
       if (data.extracted && available.get(data.extracted.assetId) !== 'video') fail('找不到取帧来源视频')
       if (data.assetId && available.get(data.assetId) !== (data.kind === 'result' ? 'video' : data.kind))
         fail('请检查素材类型或重新导入素材')
-      if (data.finalized || data.takeNotes) {
+      if (data.finalized || data.takeNotes || data.timeNotes) {
         reviewedRuns ??= new Map(
           [...projectRuns(g.id), ...(importedRuns || [])]
             .filter((r) => r.status === 'completed' && available.get(r.assetId) === 'video')
             .map((r) => [r.id, r.nodeId]),
         )
-        const reviewed = Object.keys(data.takeNotes || {})
+        const reviewed = [...Object.keys(data.takeNotes || {}), ...Object.keys(data.timeNotes || {})]
         if (data.finalized) reviewed.push(data.runId)
         if (reviewed.some((id) => id !== ORIGINAL && reviewedRuns.get(id) !== data.owner))
           fail('定稿或备注找不到对应的镜头版本，请刷新后再试', 409)
@@ -86,15 +104,21 @@ export function createStore(root) {
     }
     const current = projects.rows.find((p) => p.id === g.id)
     if ((current?.revision ?? 0) !== revision) fail('另一窗口已更新这个画布。请先导出备份，再刷新页面。', 409)
+    if (!current) g = recordOriginals(g, allAssets(), importedRuns || [], 'import')
+    if (g.shotOrder !== undefined && !Array.isArray(g.shotOrder)) fail('时间线顺序无效')
+    // Older clients omit shotOrder. Only an explicit empty array resets it.
+    const order = g.shotOrder ?? current?.shotOrder
     const clean = {
       id: g.id,
       name: g.name.trim().slice(0, 100),
+      ...(order && { shotOrder: timelineOrder(g, order) }),
       nodes: g.nodes.map((n) => ({ id: n.id, position: n.position, data: n.data, type: 'studio' })),
       edges: g.edges.map(({ id, source, target }) => ({ id, source, target })),
       revision: revision + 1,
       updated: Date.now(),
       importedRuns: current?.importedRuns ?? importedRuns,
     }
+    if (editing && current && current.nodes.length) snapshots.checkpoint(current)
     projects.save(clean)
     return publicGraph(clean)
   }
@@ -114,7 +138,32 @@ export function createStore(root) {
       0,
     )
 
-  async function addAsset(buffer, name, generated = false) {
+  // Asset metadata can survive a partial restore of data/media. Check bytes
+  // before reusing a local file instead of treating the index as proof.
+  async function intact(asset) {
+    try {
+      const file = pathFor(asset)
+      const info = statSync(file)
+      if (!info.isFile() || info.size !== asset.size) return false
+      const hash = createHash('sha256')
+      for await (const chunk of createReadStream(file)) hash.update(chunk)
+      return hash.digest('hex') === asset.id
+    } catch {
+      return false
+    }
+  }
+  async function verifyAssets(ids) {
+    if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id)))
+      fail('工程包素材编号无效')
+    const known = new Map(assets.rows.map((asset) => [asset.id, asset]))
+    const verified = []
+    for (const id of new Set(ids)) {
+      const asset = known.get(id)
+      if (asset && (await intact(asset))) verified.push(id)
+    }
+    return verified
+  }
+  async function addAsset(buffer, name, generated = false, expected = undefined) {
     const ext = name
       .split('.')
       .pop()
@@ -127,12 +176,13 @@ export function createStore(root) {
     if (!buffer.length || (!generated && buffer.length > limit * 1024 ** 2))
       fail('文件为空或超过 ' + limit + ' MiB')
     const id = createHash('sha256').update(buffer).digest('hex')
+    if (expected !== undefined && id !== expected) fail('素材校验失败，请检查工程包')
     const filename = id + '.' + ext
     const path = join(media, filename)
     const existing = assets.rows.find((a) => a.id === id)
-    if (existing && existsSync(pathFor(existing))) {
+    if (existing) {
       if (existing.kind !== kind || existing.mime !== mime) fail('文件扩展名和已保存的同一素材不同')
-      return existing
+      if (await intact(existing)) return existing
     }
     const temp = join(media, uid() + '.' + ext)
     writeFileSync(temp, buffer, { mode: 0o600 })
@@ -190,8 +240,16 @@ export function createStore(root) {
       }
       // Parallel candidates may finish with identical content.
       const known = assets.rows.find((a) => a.id === id)
-      if (known && existsSync(pathFor(known))) return known
+      if (known && known !== existing && (await intact(known))) return known
       renameSync(temp, path)
+      if (existing)
+        return assets.save({
+          ...asset,
+          name: existing.name,
+          title: existing.title,
+          created: existing.created,
+          generated: existing.generated,
+        })
       return assets.save(asset)
     } finally {
       const { unlink } = await import('node:fs/promises')
@@ -208,9 +266,11 @@ export function createStore(root) {
     allAssets,
     projectRuns,
     saveProject,
+    saveEdit: (g, revision) => saveProject(g, revision, undefined, true),
     importProject,
     publicGraph,
     pathFor,
+    verifyAssets,
     addAsset,
   }
 }

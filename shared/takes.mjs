@@ -1,13 +1,61 @@
-import { assemble, shotVersions } from './graph.mjs'
+import { assemble, shotVersions, ORIGINAL } from './graph.mjs'
 
 /** @typedef {import('../src/model').Input} Input */
 /** @typedef {import('../src/model').Graph} Graph */
 /** @typedef {import('../src/model').Run} Run */
 /** @typedef {import('../src/model').Asset} Asset */
+/** @typedef {import('../src/model').OriginalReference} OriginalReference */
+
+// Two independent 32-bit accumulators for synchronous UI comparisons. These
+// are not authentication hashes. No source text, title or file path is stored.
+/** @param {string | number | undefined} value */
+export function changeToken(value) {
+  const text = JSON.stringify(value ?? null)
+  let a = 0x811c9dc5,
+    b = 0x9e3779b9
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    a = Math.imul(a ^ c, 0x01000193)
+    b = Math.imul(b ^ c, 0x85ebca6b)
+    b ^= b >>> 13
+  }
+  return (a >>> 0).toString(16).padStart(8, '0') + (b >>> 0).toString(16).padStart(8, '0')
+}
+
+/** @param {Input} input @param {OriginalReference['source']} source @returns {OriginalReference} */
+function reference(input, source) {
+  return {
+    source,
+    prompt: changeToken(input.prompt),
+    files: input.files.map((f) => ({ id: changeToken(f.id), label: changeToken(f.label) })),
+    ratio: changeToken(input.ratio),
+    duration: changeToken(input.duration),
+    steps: changeToken(input.steps),
+    seed: changeToken(input.seed),
+  }
+}
+
+// New imports and user confirmations are the only times a baseline is created.
+// Always preserve an existing reference on import or when filling an episode.
+/** @param {Graph} graph @param {Asset[]} assets @param {Run[]} runs
+ * @param {OriginalReference['source']} source @param {string} [owner]
+ * @returns {Graph} */
+export function recordOriginals(graph, assets, runs, source, owner) {
+  let changed = false
+  const nodes = graph.nodes.map((n) => {
+    const d = n.data
+    if (d.kind !== 'result' || !d.owner || !d.assetId || (owner && d.owner !== owner)) return n
+    if (d.originalReference && (!owner || source === 'import')) return n
+    const originalReference = reference(assemble(graph, d.owner, assets, runs), source)
+    changed = true
+    return { ...n, data: { ...d, originalReference } }
+  })
+  return changed ? { ...graph, nodes } : graph
+}
 
 // Compare the submitted prompt (including connected text) and media in request
 // order. Renaming a card or moving it on the canvas does not change the input.
-/** @param {Input} before @param {Input} current */
+/** @param {Input | OriginalReference} before @param {Input | OriginalReference} current */
 export function inputChanges(before, current) {
   const changes = []
   if (before.prompt !== current.prompt) changes.push('提示词')
@@ -23,18 +71,53 @@ export function inputChanges(before, current) {
   return changes
 }
 
-/** @param {Graph} graph @param {Asset[]} assets @param {Run[]} runs */
-export function inspectTakes(graph, assets, runs) {
+/** @param {Run} run @param {import('../src/model').Connection=} receiver */
+export function sameModel(run, receiver) {
+  if (!receiver) return true
+  return (
+    (run.protocol || 'h3') === (receiver.protocol || 'h3') &&
+    (run.model || '') === (receiver.model || '') &&
+    (!receiver.base || run.endpoint === receiver.base) &&
+    (!run.profileId || run.profileId === receiver.id)
+  )
+}
+
+/** @param {Graph} graph @param {Asset[]} assets @param {Run[]} runs @param {import('../src/model').Connection=} receiver */
+export function inspectTakes(graph, assets, runs, receiver) {
   const results = graph.nodes.filter((n) => n.data.kind === 'result' && n.data.owner)
   const entries = results.map((result) => {
     const owner = /** @type {string} */ (result.data.owner)
     const versions = shotVersions(result.data, runs, assets)
     const current = versions.find((v) => v.current)
-    const input = versions.some((v) => v.run) ? assemble(graph, owner, assets, runs) : undefined
-    // V0 has no input snapshot. Never infer changes or duplicates from its filename.
-    const changes = current?.run && input ? inputChanges(current.run.input, input) : []
-    const matches = versions.filter((v) => v.run && input && !inputChanges(v.run.input, input).length)
-    return /** @type {const} */ ([owner, { resultId: result.id, versions, current, changes, matches }])
+    const baseline = result.data.originalReference
+    const originalStatus = result.data.assetId ? baseline?.source || 'unknown' : undefined
+    const input = baseline || versions.some((v) => v.run) ? assemble(graph, owner, assets, runs) : undefined
+    const originalChanges = baseline && input ? inputChanges(baseline, reference(input, baseline.source)) : []
+    const changes =
+      current?.id === ORIGINAL
+        ? originalChanges
+        : current?.run && input
+          ? inputChanges(current.run.input, input)
+          : []
+    // A V0 reference records the local editing state, not a past model request.
+    const identical = versions.filter((v) => v.run && input && !inputChanges(v.run.input, input).length)
+    const matches = identical.filter((v) => v.run && sameModel(v.run, receiver))
+    const repeat = matches.at(-1) || identical.at(-1)
+    const otherModel = !!repeat && !matches.length
+    return /** @type {const} */ ([
+      owner,
+      {
+        resultId: result.id,
+        versions,
+        current,
+        changes,
+        matches,
+        repeat,
+        otherModel,
+        originalStatus,
+        originalChanges,
+      },
+    ])
   })
   return new Map(entries)
 }

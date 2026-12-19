@@ -1,11 +1,15 @@
-import { readFile } from 'node:fs/promises'
-import { assemble, check, fields, fileKey, validId } from '../shared/graph.mjs'
+import { videoAdapter } from './adapters.mjs'
+import { videoProblem, videoLimits } from '../shared/protocols.mjs'
+import { discoverLimits } from '../shared/videoLimits.mjs'
+import { assemble, validId } from '../shared/graph.mjs'
 import { fail } from './store.mjs'
+import { unresolvedRun } from '../shared/generation.mjs'
 import { defaultBase, normalizeBase } from './settings.mjs'
 
 export const pending = (job) =>
   ['submitting', 'queued', 'in_progress', 'downloading', 'retrying'].includes(job.status)
-export function createClient({ base = defaultBase, key = '', model = '' } = {}) {
+export function createClient({ base = defaultBase, key = '', model = '', protocol = 'h3' } = {}) {
+  const adapter = videoAdapter(protocol)
   base = normalizeBase(base)
   const redact = (value) => (key ? value.replaceAll(key, '[已隐藏]') : value)
   async function request(path, init = {}, binary = false, ms = 15000) {
@@ -13,7 +17,7 @@ export function createClient({ base = defaultBase, key = '', model = '' } = {}) 
       ...init,
       redirect: 'error',
       signal: AbortSignal.timeout(ms),
-      headers: key ? { Authorization: 'Bearer ' + key } : {},
+      headers: { ...init.headers, ...(key ? { Authorization: 'Bearer ' + key } : {}) },
     }).catch((e) => {
       throw Error(
         e.name === 'TimeoutError' ? '模型连接超时' : '无法连接模型，请检查服务地址、网络和重定向设置',
@@ -29,6 +33,8 @@ export function createClient({ base = defaultBase, key = '', model = '' } = {}) 
     try {
       data = JSON.parse(text)
     } catch {}
+    if (adapter.normalize && (path === adapter.path || path.startsWith(adapter.path + '/')))
+      data = adapter.normalize(data)
     if (!response.ok || data?.status === 'failed') {
       const detail = data?.error?.message || data?.detail || data?.message || text
       throw Object.assign(
@@ -40,12 +46,41 @@ export function createClient({ base = defaultBase, key = '', model = '' } = {}) 
         ),
         {
           terminal: data?.status === 'failed' || [400, 404, 422].includes(response.status),
+          // A gateway can take a few polls to publish an accepted job.
+          missingJob: response.status === 404 && data?.status !== 'failed',
           videoId: validId(data?.id) ? redact(data.id) : undefined,
         },
       )
     }
     if (!data && path !== '/health') throw Error('模型未返回 JSON')
     return data
+  }
+  const localLimits = videoLimits(protocol)
+  let limits = localLimits
+  let checked = 0
+  let invalid
+  function updateLimits(models) {
+    let next
+    try {
+      next = discoverLimits(localLimits, models, model)
+      invalid = undefined
+    } catch (error) {
+      checked = 0
+      invalid = error
+      throw error
+    }
+    limits = next || localLimits
+    checked = Date.now()
+    return next
+  }
+  async function beforeSend() {
+    await request('/health', {}, false, 5000)
+    if (Date.now() - checked < 30000) return
+    // Older services can omit discovery. Only validated, explicit capabilities
+    // narrow the protocol's built-in limits. Ignore arbitrary model attributes.
+    const result = await request('/v1/models', {}, false, 4000).catch(() => null)
+    if (Array.isArray(result?.data)) updateLimits(result.data)
+    else if (invalid) throw invalid
   }
   async function health() {
     try {
@@ -54,22 +89,60 @@ export function createClient({ base = defaultBase, key = '', model = '' } = {}) 
       const first = models.data?.[0]?.id
       if (!Array.isArray(models.data) || (first !== undefined && typeof first !== 'string'))
         throw Error('模型列表格式不正确')
-      const detected = redact(first || '')
-        .split('/')
-        .pop()
+      const ids = [
+        ...new Set(
+          models.data
+            .map((item) => item?.id)
+            .filter(
+              (id) =>
+                typeof id === 'string' &&
+                id.length <= 256 &&
+                id &&
+                id.trim() === id &&
+                !/[\x00-\x1f\x7f]/.test(id) &&
+                id === redact(id),
+            ),
+        ),
+      ]
+      const discovered = updateLimits(models.data)
+      const marked = models.data.filter((m) => m?.default === true && ids.includes(m.id))
+      const detected = (marked.length === 1 ? marked[0].id : ids[0])?.split('/').pop()
       return {
         ok: true,
         endpoint: base,
-        model: model || detected || 'MiniMax-H3',
+        model: model || detected || adapter.fallback,
+        models: ids,
+        ...(discovered ? { limits: discovered } : {}),
+        ...(model ? { modelListed: ids.includes(model) } : {}),
       }
     } catch (e) {
       return { ok: false, endpoint: base, error: redact(e.message) }
     }
   }
-  return { base, request, health, redact }
+  return { base, request, health, redact, limits: () => limits, beforeSend }
 }
-export function createH3(store, { base: address, key, model = '', interval = 5000 } = {}) {
-  const { base, request, health, redact } = createClient({ base: address, key, model })
+export function createH3(
+  store,
+  { base: address, key, model = '', interval = 5000, connection, protocol = 'h3' } = {},
+) {
+  const adapter = videoAdapter(protocol)
+  const { base, request, health, redact, limits, beforeSend } = createClient({
+    base: address,
+    key,
+    model,
+    protocol,
+  })
+  function checkConnection(stamp) {
+    if (connection && (stamp?.revision !== connection.revision || stamp?.id !== connection.id))
+      fail('模型连接已变化，未发送素材。请到模型连接核对接收方后再试。', 409)
+  }
+  function sameReceiver(job) {
+    return (
+      (job.protocol || 'h3') === protocol &&
+      job.endpoint === base &&
+      (!job.profileId || job.profileId === connection?.id)
+    )
+  }
   const { jobs } = store
   const active = () => jobs.rows.find(pending)
   const timers = new Map()
@@ -93,12 +166,14 @@ export function createH3(store, { base: address, key, model = '', interval = 500
   async function poll(job, errors) {
     timers.delete(job.id)
     if (closed || !pending(job)) return
-    const path = '/v1/videos/' + job.videoId
+    const path = adapter.path + '/' + job.videoId
     try {
-      const data = await request(path)
+      // Once the model has finished, retries (including after a restart)
+      // only fetch the original bytes. Never turn a missing file into a new job.
+      const data = job.remoteComplete ? { status: 'completed' } : await request(path)
       if (closed) return
       if (data.status === 'completed') {
-        update(job, { status: 'downloading', progress: 100, error: '' })
+        update(job, { status: 'downloading', remoteComplete: true, progress: 100, error: '' })
         const buffer = await request(path + '/content', {}, true, 120000)
         if (closed) return
         const asset = await store.addAsset(buffer, job.videoId + '.mp4', true)
@@ -109,26 +184,32 @@ export function createH3(store, { base: address, key, model = '', interval = 500
         schedule(job)
       }
     } catch (e) {
-      const status = e.terminal ? 'failed' : errors >= 4 ? 'paused' : 'retrying'
+      const terminal = e.terminal && (job.remoteComplete || !e.missingJob)
+      const retry = !terminal && errors < 4
+      const status = job.remoteComplete
+        ? retry
+          ? 'downloading'
+          : 'download_failed'
+        : retry
+          ? 'retrying'
+          : terminal
+            ? 'failed'
+            : 'paused'
       update(job, { status, error: redact(e.message) })
-      if (status === 'retrying') schedule(job, interval * (errors + 1), errors + 1)
+      if (retry) schedule(job, interval * (errors + 1), errors + 1)
     }
   }
   async function send(job, files) {
     let sent = false
     try {
-      const form = new FormData()
-      const field = fileKey(files)
-      for (const asset of files) {
-        const data = await readFile(store.pathFor(asset))
-        form.append(field, new Blob([data], { type: asset.mime }), asset.name)
-      }
-      for (const [k, v] of Object.entries(fields(job.input))) form.append(k, v)
-      if (model) form.append('model', model)
-      await request('/health', {}, false, 5000)
+      await beforeSend()
+      if (closed) return
+      const problem = videoProblem(job.input, files, protocol, limits())
+      if (problem) throw Error(problem)
+      const init = await adapter.prepare({ input: job.input, files, model, pathFor: store.pathFor })
       if (closed) return
       sent = true
-      const data = await request('/v1/videos', { method: 'POST', body: form }, false, 120000)
+      const data = await request(adapter.path, init, false, 120000)
       if (!validId(data.id) || data.id !== redact(data.id)) throw Error('服务没有返回有效的任务 ID')
       update(job, { videoId: data.id, status: 'queued' })
       schedule(job, 0)
@@ -141,10 +222,11 @@ export function createH3(store, { base: address, key, model = '', interval = 500
       })
     }
   }
-  function submit({ id, projectId, nodeId, revision, expected }, batch) {
+  function submit({ id, projectId, nodeId, revision, expected, connection: stamp, reviewed }, batch) {
     if (!validId(id)) fail('无效的运行 ID')
     const previous = jobs.rows.find((j) => j.id === id)
     if (previous) return previous
+    if (!batch) checkConnection(stamp)
     const running = jobs.rows.filter(pending)
     if (
       running.length &&
@@ -167,8 +249,14 @@ export function createH3(store, { base: address, key, model = '', interval = 500
           ),
         }
       : graph
-    const input = assemble(source, nodeId, assets, store.projectRuns(graph.id))
-    const error = check(input, assets)
+    const runs = store.projectRuns(graph.id)
+    if (!batch) {
+      const unresolved = unresolvedRun(runs, nodeId)
+      if ((unresolved || reviewed) && (!unresolved || reviewed !== unresolved.id))
+        fail('请先核对上次任务，避免重复生成', 409)
+    }
+    const input = assemble(source, nodeId, assets, runs)
+    const error = videoProblem(input, assets, protocol, limits())
     if (error) fail(error)
     if (expected && JSON.stringify(input) !== JSON.stringify(expected))
       fail('参考素材发生变化，请再次确认', 409)
@@ -180,6 +268,8 @@ export function createH3(store, { base: address, key, model = '', interval = 500
       nodeId,
       projectId,
       endpoint: base,
+      protocol,
+      profileId: connection?.id,
       queueId: batch?.id,
       variant: batch?.seed !== undefined || undefined,
       model: model || undefined,
@@ -196,24 +286,27 @@ export function createH3(store, { base: address, key, model = '', interval = 500
     void send(job, files)
     return job
   }
-  function resume(id, videoId) {
+  function resume(id, videoId, stamp) {
+    checkConnection(stamp)
     const job = jobs.rows.find((j) => j.id === id)
-    if (!job || !['paused', 'uncertain'].includes(job.status) || active()) fail('任务当前无法恢复')
-    if (job.endpoint !== base) fail('请先切回原模型服务 ' + job.endpoint + ' 再恢复任务', 409)
+    if (!job || !['paused', 'uncertain', 'download_failed'].includes(job.status) || active())
+      fail('任务当前无法恢复')
+    if (!sameReceiver(job)) fail('请先切回原模型连接 ' + job.endpoint + ' 再恢复任务', 409)
     videoId = job.videoId || videoId
     if (!validId(videoId)) fail('请填写有效的任务 ID')
-    update(job, { videoId, status: 'queued', error: '' })
+    update(job, { videoId, status: job.remoteComplete ? 'downloading' : 'queued', error: '' })
     schedule(job, 0)
     return job
   }
   for (const job of jobs.rows) {
-    if (!pending(job) && !['paused', 'uncertain'].includes(job.status)) continue
+    if (!pending(job) && !['paused', 'uncertain', 'download_failed'].includes(job.status)) continue
     // Keep legacy resumable jobs bound to the service in use before any switch.
     if (!job.endpoint) update(job, { endpoint: base })
     if (!pending(job)) continue
-    if (job.endpoint !== base)
+    if (job.status === 'downloading') job.remoteComplete = true
+    if (!sameReceiver(job))
       update(job, {
-        status: validId(job.videoId) ? 'paused' : 'uncertain',
+        status: job.remoteComplete ? 'download_failed' : validId(job.videoId) ? 'paused' : 'uncertain',
         error: '模型服务已变更，请切回 ' + job.endpoint + ' 再恢复任务',
       })
     else if (validId(job.videoId)) schedule(job, 0)
@@ -222,6 +315,10 @@ export function createH3(store, { base: address, key, model = '', interval = 500
   return {
     base,
     model,
+    protocol,
+    profileId: connection?.id,
+    checkConnection,
+    limits,
     health,
     submit,
     resume,

@@ -56,4 +56,9 @@ export function fileKey(files: { kind: string }[]): string
 export function canLink(g: Graph, source: string, target: string): boolean
 export function validateGraph(g: Graph): void
 export const ratios: string[]
+export const paintSizes: string[]
+export const paintPromptLimit: number
+export const paintVersionLimit: number
+export function detachedPaint(paint: NonNullable<Card['data']['paint']>): NonNullable<Card['data']['paint']>
+export function checkPaintMedia(paint: Card['data']['paint'], available: Map<string, Media>): void
 export const samples: Asset[]

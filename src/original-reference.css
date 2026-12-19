@@ -1,0 +1,54 @@
+.original-reference {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  margin-top: 8px;
+  color: #b9b5ca;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.original-reference[data-missing='true'] > span {
+  color: #eec392;
+}
+.original-reference > span {
+  margin-right: auto;
+  min-width: 0;
+}
+.original-reference button {
+  color: #cfbdff;
+  font-size: 12px;
+  gap: 5px;
+  height: 26px;
+  padding: 0 7px;
+  background: #ae8aff17;
+}
+.original-reference button svg {
+  width: 14px;
+  height: 14px;
+}
+.original-reference button.confirm-reference {
+  color: #16151d;
+  background: #cbbaff;
+}
+.original-reference p {
+  width: 100%;
+  margin: 0;
+  color: #cdcad9;
+  font-size: 12px;
+}
+.review-shot .review-baseline {
+  display: block;
+  font-size: 11px;
+  color: #eec392;
+  padding: 4px 0 0 79px;
+}
+.shot-editor:not(.desk) .shot-compose:has(.original-reference) .prompt-box {
+  height: clamp(130px, calc(91dvh - 532px), 305px);
+}
+@media (max-width: 760px) {
+  .shot-editor:not(.desk) .shot-compose:has(.original-reference) .prompt-box {
+    height: clamp(120px, calc(96dvh - 521px), 380px);
+  }
+}

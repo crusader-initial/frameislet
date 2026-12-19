@@ -16,6 +16,7 @@ export function storageReport(store, templates, catalog = []) {
   function graph(g, ref) {
     for (const { data } of g.nodes) {
       add(data.assetId, ref)
+      for (const v of data.paint?.versions || []) add(v.assetId, ref)
       add(data.extracted?.assetId, ref)
     }
   }
@@ -23,7 +24,11 @@ export function storageReport(store, templates, catalog = []) {
     add(job.assetId, ref)
     for (const file of job.input?.files || []) add(file.id, ref)
   }
-  for (const entry of catalog) for (const item of entry.items) add(item.id, '项目资产 · ' + entry.name)
+  for (const entry of catalog) {
+    for (const item of entry.items) add(item.id, '项目资产 · ' + entry.name)
+    for (const version of entry.history || [])
+      for (const item of version.items) add(item.id, '项目资产 · ' + entry.name + ' V' + version.revision)
+  }
   for (const p of store.projects.rows) {
     graph(p, '画布 · ' + p.name)
     for (const run of store.projectRuns(p.id)) record(run, '生成记录 · ' + p.name)

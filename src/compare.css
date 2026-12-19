@@ -77,6 +77,132 @@
 .compare-players {
   outline: none;
 }
+.compare-layout,
+.compare-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+.compare-layout {
+  justify-content: center;
+}
+.compare-layout button,
+.compare-summary button {
+  font-size: 12px;
+  padding: 6px 10px;
+  color: #c5c4d0;
+  background: #2c2c34;
+  gap: 6px;
+}
+.compare-layout button[aria-pressed='true'],
+.compare-summary button[aria-pressed='true'] {
+  background: #42375e;
+  color: #eadfff;
+}
+.compare-layout svg {
+  width: 14px;
+  height: 14px;
+}
+.compare-pair.wipe {
+  --screen-height: clamp(205px, min(48dvh, 74vw), 530px);
+  row-gap: 0;
+  background: linear-gradient(#0f0f12 var(--screen-height), transparent var(--screen-height));
+  border-radius: 12px;
+  overflow: hidden;
+}
+.wipe .compare-clip {
+  display: contents;
+}
+.wipe .compare-screen,
+.compare-wipe {
+  grid-area: 1/1/2/3;
+  height: var(--screen-height);
+  width: min(100%, calc(var(--screen-height) * var(--ratio)));
+  justify-self: center;
+  border: none;
+  border-radius: 0;
+}
+.wipe .compare-clip:nth-child(2) .compare-screen {
+  clip-path: inset(0 0 0 var(--split));
+}
+.wipe .compare-clip:first-child .compare-hold {
+  left: 10px;
+  right: auto;
+}
+.wipe .compare-clip-info {
+  grid-row: 2;
+}
+.compare-wipe {
+  position: relative;
+  display: flex;
+  pointer-events: none;
+  justify-content: space-between;
+  align-items: start;
+}
+.compare-wipe b {
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: var(--lane-a);
+  color: #181623;
+  margin: 10px;
+  font-size: 12px;
+}
+.compare-wipe b + b {
+  background: var(--lane-b);
+}
+.compare-wipe .compare-wipe-handle {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  top: 0;
+  left: -16px;
+  width: calc(100% + 32px);
+  height: 100%;
+  appearance: none;
+  opacity: 0;
+  pointer-events: none;
+}
+.compare-wipe-handle::-webkit-slider-thumb {
+  appearance: none;
+  width: 32px;
+  height: var(--screen-height);
+  pointer-events: auto;
+  cursor: ew-resize;
+}
+.compare-wipe-handle::-moz-range-thumb {
+  width: 32px;
+  height: var(--screen-height);
+  pointer-events: auto;
+  cursor: ew-resize;
+}
+.compare-divider {
+  position: absolute;
+  inset: 0 auto 0 var(--split);
+  width: 2px;
+  background: white;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  box-shadow: 0 0 4px #0009;
+  transform: translateX(-50%);
+}
+.compare-divider svg {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 7px;
+  border-radius: 50%;
+  color: #1c1727;
+  background: white;
+  box-shadow: 0 2px 8px #0006;
+}
+.compare-wipe-handle:focus-visible + .compare-divider svg {
+  outline: 3px solid var(--lane-a);
+}
 .compare-screen {
   position: relative;
   display: grid;
@@ -198,10 +324,17 @@
   text-align: center;
   line-height: 1.6;
 }
-.compare-details {
+.compare-summary {
   margin-top: 16px;
   border-top: 1px solid var(--stroke);
   padding-top: 14px;
+}
+.compare-summary span {
+  color: #b9b6ca;
+  flex: 1;
+  min-width: 100px;
+}
+.compare-details {
   font-size: 13px;
 }
 .compare-data {
@@ -231,6 +364,20 @@
   min-width: 0;
 }
 .compare-files span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+}
+.compare-files img,
+.compare-files svg {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  flex: none;
+}
+.compare-files em {
+  font-style: normal;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -256,6 +403,8 @@
 .compare-data p {
   margin: 5px 0 0;
   color: #d2cfde;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .compare-empty,
 .compare-placeholder {

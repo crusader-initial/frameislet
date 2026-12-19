@@ -16,7 +16,11 @@ export function createQueue(store, h3) {
   const project = (id) => store.projects.rows.find((g) => g.id === id)
   const task = (item) => item.jobId && jobs.rows.find((j) => j.id === item.jobId)
   const busy = () => h3.active()?.id || (active(current) ? current.id : undefined)
-  const matches = (q) => q.endpoint === h3.base && q.model === h3.model
+  const matches = (q) =>
+    (q.protocol || q.connection?.protocol || 'h3') === (h3.protocol || 'h3') &&
+    q.endpoint === h3.base &&
+    q.model === h3.model &&
+    (!q.profileId || q.profileId === h3.profileId)
   function view(q = current) {
     if (!q) return null
     return {
@@ -152,10 +156,18 @@ export function createQueue(store, h3) {
       return view(existing)
     }
     if (busy()) fail('已有任务或队列运行中', 409)
+    h3.checkConnection(body.connection)
     if (!matches(body)) fail('模型连接已变化，请重新确认', 409)
     const g = project(projectId)
     if (!g || g.revision !== revision) fail('画布已变化，请重新确认队列', 409)
-    const plan = planQueue(g, ids, store.allAssets(), store.projectRuns(projectId))
+    const plan = planQueue(
+      g,
+      ids,
+      store.allAssets(),
+      store.projectRuns(projectId),
+      h3.protocol,
+      h3.limits?.(),
+    )
     for (const item of plan) {
       if (item.error) fail(item.title + ' · ' + item.error)
       if (!g.nodes.some((n) => n.data.owner === item.nodeId)) fail(item.title + ' · 缺少结果节点')
@@ -185,6 +197,8 @@ export function createQueue(store, h3) {
       revision,
       endpoint,
       model,
+      protocol: h3.protocol,
+      profileId: h3.profileId,
       status: 'running',
       error: '',
       created: Date.now(),
@@ -237,11 +251,11 @@ export function createQueue(store, h3) {
     return view()
   }
 
-  function resumeJob(id, videoId) {
-    if (!active(current)) return h3.resume(id, videoId)
+  function resumeJob(id, videoId, connection) {
+    if (!active(current)) return h3.resume(id, videoId, connection)
     const item = current.items.find((i) => i.status === 'failed' && i.jobId === id)
     if (!item) fail('已有队列，请先结束当前队列', 409)
-    const job = h3.resume(id, videoId)
+    const job = h3.resume(id, videoId, connection)
     item.status = 'running'
     item.error = current.error = ''
     save()

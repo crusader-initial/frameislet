@@ -1,7 +1,7 @@
-import { t, shotUnit } from './language'
-import { useState } from 'react'
+import { t, shotUnit, statusLabel } from './language'
+import { useState, useContext } from 'react'
 import { changeBatch } from '../shared/batch-edit.mjs'
-import { ratios } from '../shared/graph.mjs'
+import { Studio } from './Nodes'
 import type { Graph } from './model'
 import { SlidersHorizontal } from 'lucide-react'
 export function BatchEdit({
@@ -13,6 +13,7 @@ export function BatchEdit({
   graph: Graph
   apply: (next: Graph, msg: string) => void
 }) {
+  const { limits } = useContext(Studio)
   const [steps, setSteps] = useState(''),
     [ratio, setRatio] = useState(''),
     [mode, setMode] = useState('keep'),
@@ -53,7 +54,8 @@ export function BatchEdit({
           <input
             aria-label={t('批量步数', 'Batch steps')}
             type="number"
-            min="2"
+            min={limits.minSteps}
+            max={limits.maxSteps}
             placeholder={t('保持', 'Keep')}
             value={steps}
             onChange={(e) => setSteps(e.target.value)}
@@ -67,7 +69,7 @@ export function BatchEdit({
             onChange={(e) => setRatio(e.target.value)}
           >
             <option value="">{t('保持', 'Keep')}</option>
-            {ratios.map((r) => (
+            {limits.ratios.map((r) => (
               <option key={r}>{r}</option>
             ))}
           </select>
@@ -106,7 +108,7 @@ export function BatchEdit({
         </small>
         {error && (
           <span role="alert" className="q-warning">
-            {error}
+            {statusLabel(error)}
           </span>
         )}
         <button className="minor" disabled={!ids.length || (!steps && !ratio && mode === 'keep')}>

@@ -3,6 +3,7 @@ import { edge, uid } from '../shared/graph.mjs'
 import { portableProject } from '../shared/archive.mjs'
 import { isPending } from '../shared/generation.mjs'
 import { timelineOrder } from '../shared/timeline.mjs'
+import { reusableCards } from '../shared/workspace.mjs'
 
 export type Media = 'video' | 'image' | 'audio'
 export type Kind = Media | 'text' | 'generate' | 'result'
@@ -19,7 +20,27 @@ export type Asset = {
   height?: number
   generated?: boolean
 }
+/** Field fingerprints for local change detection, never submitted to the model. */
+export type OriginalReference = {
+  source: 'import' | 'confirmed'
+  prompt: string
+  files: { id: string; label: string }[]
+  ratio: string
+  duration: string
+  steps: string
+  seed: string
+}
+export type Cue = { start: number; end: number; text: string }
+export type FrameNote = { id: string; frame: number; text: string; done: boolean }
+export type CueTrack = { assetId: string; source: number; frames: number; items: Cue[] }
+export type CueVariant = { assetId: string; caption?: string; cues?: CueTrack }
+export type ImageJob = { id: string; prompt: string; size: string; model: string }
+export type ImageVersion = Omit<ImageJob, 'id'> & { assetId: string }
+export type Painting = { prompt: string; size: string; versions: ImageVersion[]; job?: ImageJob }
 export type Info = {
+  usage?: 'trial' | 'off'
+  branchOf?: string
+  paint?: Painting
   kind: Kind
   title: string
   assetId?: string
@@ -30,6 +51,7 @@ export type Info = {
   ratio?: string
   seed?: number
   extracted?: { assetId: string; index: number; time: number }
+  marker?: { label: string; color: string }
   frame?: { id: string; name: string }
   scene?: { id: string; index: number; name: string; x: number; y: number; canvas: string; project: string }
   shot?: {
@@ -47,12 +69,23 @@ export type Info = {
   runId?: string
   finalized?: boolean
   takeNotes?: Record<string, { favorite?: boolean; note?: string }>
+  timeNotes?: Record<string, FrameNote[]>
+  originalReference?: OriginalReference
   caption?: string
+  cues?: CueTrack
+  cueVariants?: CueVariant[]
   cuts?: Array<{ assetId: string; start: number; end: number }>
   keepUntilNext?: { selected: string; latest: string }
 }
 export type Card = Node<Info, 'studio'>
-export type Graph = { id: string; name: string; nodes: Card[]; edges: Edge[]; revision?: number }
+export type Graph = {
+  id: string
+  name: string
+  nodes: Card[]
+  edges: Edge[]
+  revision?: number
+  shotOrder?: string[]
+}
 export type Project = { id: string; name: string; count: number; updated: number }
 export type Input = {
   files: { id: string; title: string; label: string }[]
@@ -70,6 +103,8 @@ export type Run = {
   queueId?: string
   variant?: boolean
   endpoint?: string
+  profileId?: string
+  protocol?: string
   videoId?: string
   assetId?: string
   error?: string
@@ -106,6 +141,7 @@ export type Batch = {
   error?: string
 }
 export type BatchRequest = {
+  connection: Connection
   variants?: Variants
   id: string
   items: { nodeId: string; expected: Input }[]
@@ -114,21 +150,49 @@ export type BatchRequest = {
 }
 export const batchActive = (q?: Batch | null) => !!q && ['running', 'paused', 'stopping'].includes(q.status)
 export type Activity = { queue?: Batch | null; assets: Asset[]; runs: Run[]; busy?: string }
-export type CatalogEntry = {
-  id: string
+export type CatalogVersion = {
   name: string
   category: string
   revision: number
+  versionName?: string
   items: Array<{ id: string; label: string }>
 }
+export type CatalogEntry = CatalogVersion & { id: string; history?: CatalogVersion[] }
 export type Initial = Activity & {
+  videoAdapters?: unknown[]
+  imageSettings?: import('./imageSettings').ImageSettings
+  connection: Connection
   catalog?: CatalogEntry[]
   projects: Project[]
   graph: Graph
   notice?: string
 }
-export type Health = { ok: boolean; error?: string; model?: string; endpoint?: string }
+export type Connection = {
+  base?: string
+  id: string
+  revision: string
+  name: string
+  protocol?: string
+  model?: string
+}
+export type VideoLimits = ReturnType<typeof import('../shared/protocols.mjs').videoLimits>
+export type Health = {
+  limits?: VideoLimits
+  models?: string[]
+  modelListed?: boolean
+  ok: boolean
+  error?: string
+  model?: string
+  endpoint?: string
+  connection?: Connection
+  changed?: boolean
+}
 export type Panel =
+  | 'marker'
+  | 'presets'
+  | 'impact'
+  | 'episode'
+  | 'paint'
   | 'catalog'
   | 'snapshots'
   | 'frame'
@@ -154,17 +218,23 @@ export type Panel =
   | 'prompt'
   | 'new'
 export type Overlay = {
+  preset?: { prompt: string; start: number; end: number }
+  imageSetup?: boolean
+  desk?: 'unknown' | 'all' | 'pending' | 'gap' | 'final' | 'changed' | 'issue'
+  advanceTo?: string
   ids?: string[]
   previewId?: string
+  frameNoteId?: string
   mention?: { start: number; end: number; text: string }
   entryId?: string
+  replaceCardId?: string
   query?: string
   type: Panel
   owner?: string
   time?: number
   id?: string
   point?: XYPosition
-  reviewed?: boolean
+  reviewed?: string
 }
 export type RepeatChoice = { version: string; seed?: number }
 export type Menu = {
@@ -198,12 +268,17 @@ export async function api<T>(path: string, body?: unknown, keepalive = false): P
   const request = await fetch(
     '/api/' + path,
     body === undefined
-      ? path.startsWith('jobs?')
+      ? path.startsWith('jobs?') || path.startsWith('images/')
         ? { signal: AbortSignal.timeout(10000) }
         : {}
       : {
           method: 'POST',
-          signal: path === 'jobs' ? AbortSignal.timeout(15000) : undefined,
+          signal:
+            path === 'jobs'
+              ? AbortSignal.timeout(15000)
+              : path === 'images'
+                ? AbortSignal.timeout(170000)
+                : undefined,
           headers: {
             'X-Canvas': '1',
             'Content-Type': file ? 'application/octet-stream' : 'application/json',
@@ -223,6 +298,7 @@ export const upload = (file: File) => api<Asset>('assets?name=' + encodeURICompo
 export const clean = (g: Graph) => ({
   id: g.id,
   name: g.name,
+  shotOrder: loadOrder(g),
   nodes: g.nodes.map(({ id, position, data }) => ({ id, position, data })),
   edges: g.edges.map(({ id, source, target }) => ({ id, source, target })),
 })
@@ -248,35 +324,35 @@ export function withPairs(g: Graph, selected: string[]) {
   })
   return ids
 }
-export function cloneSet(g: Graph, ids: string[], dx: number, dy: number) {
+export function cloneSet(g: Graph, ids: string[], dx: number, dy: number, runs: Run[] = [], trial = false) {
   const selected = withPairs(g, ids)
   const frames = new Map<string, string>()
   const next = new Map(Array.from(selected, (i) => [i, uid()]))
-  const nodes = g.nodes
-    .filter((n) => selected.has(n.id))
-    .map((n) => {
-      const data = { ...n.data }
-      if (data.owner) {
-        data.owner = next.get(data.owner)
-        delete data.runId
-        delete data.finalized
-        delete data.takeNotes
-        delete data.keepUntilNext
-      }
-      if (data.cuts) delete data.cuts
-      if (data.frame) {
-        if (!frames.has(data.frame.id)) frames.set(data.frame.id, uid())
-        data.frame = { ...data.frame, id: frames.get(data.frame.id)! }
-      }
-      if (data.scene) data.scene = { ...data.scene, x: data.scene.x + dx, y: data.scene.y + dy }
-      return {
-        id: next.get(n.id)!,
-        type: 'studio' as const,
-        selected: true,
-        position: { x: n.position.x + dx, y: n.position.y + dy },
-        data,
-      }
-    })
+  const nodes = reusableCards(
+    g.nodes.filter((n) => selected.has(n.id)),
+    runs,
+  ).map((n) => {
+    const data = n.data
+    if (data.owner) data.owner = next.get(data.owner)
+    if (data.kind === 'generate') {
+      if (trial) {
+        data.branchOf = data.branchOf ?? n.id
+        data.usage = 'trial'
+      } else if (data.branchOf) data.branchOf = next.get(data.branchOf)
+    }
+    if (data.frame) {
+      if (!frames.has(data.frame.id)) frames.set(data.frame.id, uid())
+      data.frame = { ...data.frame, id: frames.get(data.frame.id)! }
+    }
+    if (data.scene) data.scene = { ...data.scene, x: data.scene.x + dx, y: data.scene.y + dy }
+    return {
+      id: next.get(n.id)!,
+      type: 'studio' as const,
+      selected: true,
+      position: { x: n.position.x + dx, y: n.position.y + dy },
+      data,
+    }
+  })
   const edges = g.edges
     .filter((e) => selected.has(e.target))
     .map((e) => edge(next.get(e.source) || e.source, next.get(e.target)!))
@@ -302,34 +378,51 @@ export function arrange(g: Graph) {
     }
     x += Math.max(...items.map((n) => n.measured?.width ?? 360)) + 120
   }
-  return { ...g, nodes }
+  // The default timeline uses insertion order for shots without time codes.
+  const positions = new Map(nodes.map((n) => [n.id, n.position]))
+  return { ...g, nodes: g.nodes.map((n) => ({ ...n, position: positions.get(n.id) ?? n.position })) }
 }
 
-const orderStorageKey = (id: string) => 'h3-timeline-order-' + id
 export function loadOrder(graph: Graph) {
-  try {
-    return timelineOrder(graph, JSON.parse(localStorage.getItem(orderStorageKey(graph.id)) || '[]'))
-  } catch {
-    return []
-  }
+  return timelineOrder(graph, graph.shotOrder)
 }
-export function saveOrder(projectId: string, ids: string[]) {
+
+// Legacy browser order is an optional import, never implicit project state.
+// Keep the original record even after migration so another window can recover it.
+export function legacyOrder(graph: Graph) {
+  const legacyName = 'h3-timeline-order-' + graph.id
   try {
-    if (ids.length) localStorage.setItem(orderStorageKey(projectId), JSON.stringify(ids))
-    else localStorage.removeItem(orderStorageKey(projectId))
-    return true
+    const raw = localStorage.getItem(legacyName)
+    if (!raw || localStorage.getItem(legacyName + '-migrated') === raw) return
+    const ids = timelineOrder(graph, JSON.parse(raw))
+    if (!ids.length) return
+    return {
+      ids,
+      acknowledge: () => {
+        try {
+          localStorage.setItem(legacyName + '-migrated', raw)
+        } catch {
+          // Order is stored by the project. This only dismisses the local prompt.
+        }
+      },
+    }
   } catch {
-    return false
+    return undefined
   }
 }
 type Progress = (n: number, total: number) => void
 export async function pack(g: Graph, activity: Activity, progress: Progress) {
-  const { writePackage } = await import('../shared/package.mjs')
   const doc = portableProject(clean(g), activity.assets, activity.runs, loadOrder(g))
+  return downloadBundle(doc, activity.assets, g.name + '.h3.zip', progress)
+}
+
+export async function downloadBundle(doc: unknown, assets: Asset[], filename: string, progress: Progress) {
+  const { writePackage } = await import('../shared/package.mjs')
   const blob = await writePackage(
     doc,
     async ({ id }: Asset) => {
-      const asset = getAsset(activity.assets, id)!
+      const asset = getAsset(assets, id)
+      if (!asset) throw Error('缺少素材，请刷新画布再试')
       const response = await fetch(asset.url)
       if (!response.ok) throw Error('读取素材失败 ' + asset.name)
       return response.blob()
@@ -337,26 +430,35 @@ export async function pack(g: Graph, activity: Activity, progress: Progress) {
     progress,
   )
   const url = URL.createObjectURL(blob)
-  download(url, g.name + '.h3.zip')
+  download(url, filename)
   setTimeout(() => URL.revokeObjectURL(url), 30000)
 }
 
 export async function unpack(file: File, assets: Asset[], progress: Progress) {
+  const { doc, repaired } = await uploadBundle(file, assets, progress)
+  return { ...(await api<Graph>('import-project', doc)), repaired }
+}
+
+export async function uploadBundle(file: File, assets: Asset[], progress: Progress, template = false) {
   const { readPackage } = await import('../shared/package.mjs')
+  const indexed = new Set(assets.map((a) => a.id))
+  let repaired = 0
   const doc = await readPackage(
     file,
     async (entry: Asset, read: () => Promise<Blob>) => {
-      const existing = assets.find((a) => a.id === entry.id && /^[a-f0-9]{64}$/.test(a.id))
-      if (existing) return existing.id
       const data = new File([await read()], entry.name)
-      const asset = entry.generated
-        ? await api<Asset>('import-result?name=' + encodeURIComponent(entry.name), data)
-        : await upload(data)
+      const hash = /^[a-f0-9]{64}$/.test(entry.id)
+      const path = entry.generated ? 'import-result' : 'assets'
+      const asset = await api<Asset>(
+        path + '?name=' + encodeURIComponent(entry.name) + (hash ? '&expected=' + entry.id : ''),
+        data,
+      )
+      if (hash && indexed.has(entry.id)) repaired++
       return asset.id
     },
     progress,
+    async (ids: string[]) => (ids.length ? api<string[]>('assets/verify', { ids }) : []),
+    template,
   )
-  const { timelineOrder: order, ...project } = doc
-  const imported = await api<Graph>('import-project', project)
-  return { id: imported.id, orderSaved: !order.length || saveOrder(imported.id, order) }
+  return { doc, repaired }
 }

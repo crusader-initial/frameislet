@@ -1,32 +1,56 @@
 import { output } from './graph.mjs'
+import { fps, frameCount, frameRange } from './finishing.mjs'
 
 /** @typedef {NonNullable<import('../src/model').Info['cuts']>[number]} Cut */
+
+// A 1.7.0 project can contain arbitrary seconds. Read it on the 24 fps
+// grid without rewriting the project or its snapshots. The normalized
+// last boundary may sit just beyond the original media duration.
+/** @param {Cut|undefined} cut @param {number} duration */
+function alignRange(cut, duration) {
+  const last = frameCount(duration)
+  if (
+    !cut ||
+    !Number.isFinite(duration) ||
+    duration <= 0 ||
+    !Number.isFinite(cut.start) ||
+    !Number.isFinite(cut.end) ||
+    cut.start < 0 ||
+    (cut.end > duration && cut.end !== last / fps) ||
+    cut.end - cut.start < 1 / fps - 1e-6
+  )
+    return undefined
+  const { source, limit } = frameRange(cut.start, cut.end)
+  if (limit > last) return undefined
+  return { assetId: cut.assetId, start: source / fps, end: limit / fps }
+}
 
 // A range belongs to one file on one shot. Selecting a different take should
 // never silently reuse the range from a different source clip.
 /** @param {Cut[] | undefined} cuts @param {string} assetId @param {number} duration */
 export function clipRange(cuts, assetId, duration) {
-  const cut = cuts?.find((c) => c.assetId === assetId)
-  if (
-    !cut ||
-    !Number.isFinite(cut.start) ||
-    !Number.isFinite(cut.end) ||
-    cut.start < 0 ||
-    cut.end > duration ||
-    cut.end - cut.start < 1 / 24 - 1e-6 ||
-    (cut.start === 0 && cut.end === duration)
+  const cut = alignRange(
+    cuts?.find((c) => c.assetId === assetId),
+    duration,
   )
-    return undefined
-  return cut
+  return cut?.start === 0 && cut.end === frameCount(duration) / fps ? undefined : cut
+}
+
+/** @param {{cut?:Cut, duration:number}} shot @param {boolean} out */
+export function boundaryTime(shot, out) {
+  const start = shot.cut?.start || 0
+  const { source, limit } = frameRange(start, shot.cut?.end ?? start + shot.duration)
+  return (out ? limit - 1 : source) / fps
 }
 
 /** @param {Cut[] | undefined} cuts @param {Cut} change @param {number} duration */
 export function saveRange(cuts, change, duration) {
   const rest = (cuts || []).filter((c) => c.assetId !== change.assetId)
-  if (change.start === 0 && change.end === duration) return rest.length ? rest : undefined
-  if (!clipRange([change], change.assetId, duration)) throw Error('请至少保留一帧画面')
+  const cut = alignRange(change, duration)
+  if (!cut) throw Error('请至少保留一帧画面')
+  if (cut.start === 0 && cut.end === frameCount(duration) / fps) return rest.length ? rest : undefined
   if (rest.length >= 500) throw Error('单镜最多保存 500 个不同文件的裁切，请先恢复其他版本的原长')
-  return [...rest, change]
+  return [...rest, cut]
 }
 
 /** @param {{video?:unknown}[]} shots @param {number} index
@@ -53,10 +77,11 @@ export function timelineOrder(graph, ids) {
  * @param {import('../src/model').Graph} graph
  * @param {import('../src/model').Asset[]} assets
  * @param {import('../src/model').Run[]} runs
- * @param {string[]} order
+ * @param {string[]} [order]
+ * @param {'all'|'episode'} [scope]
  */
-export function timeline(graph, assets, runs, order = []) {
-  const index = new Map(order.map((id, i) => [id, i]))
+export function timeline(graph, assets, runs, order = graph.shotOrder || [], scope = 'episode') {
+  const index = new Map(timelineOrder(graph, order).map((id, i) => [id, i]))
   const missing = Number.MAX_SAFE_INTEGER
   const position = (value) => value ?? missing
   const results = new Map(
@@ -74,10 +99,10 @@ export function timeline(graph, assets, runs, order = []) {
     }
   }
   let planned = 0,
-    actual = 0,
-    preview = 0
+    actualFrames = 0,
+    previewFrames = 0
   const shots = graph.nodes
-    .filter((n) => n.data.kind === 'generate')
+    .filter((n) => n.data.kind === 'generate' && (scope === 'all' || !n.data.usage))
     .sort(
       (a, b) =>
         position(index.get(a.id)) - position(index.get(b.id)) ||
@@ -94,9 +119,15 @@ export function timeline(graph, assets, runs, order = []) {
           : undefined
       const plan = Number.isFinite(data.duration) && Number(data.duration) > 0 ? Number(data.duration) : 0
       const cut = video?.duration ? clipRange(data.cuts, video.id, video.duration) : undefined
-      const duration = cut ? cut.end - cut.start : video?.duration || plan
+      const frames = cut
+        ? frameRange(cut.start, cut.end).frames
+        : video
+          ? frameCount(video.duration)
+          : plan * fps
       const item = {
         id,
+        usage: data.usage,
+        branchOf: data.branchOf,
         title: data.title || '未命名镜头',
         scene: data.scene?.name,
         shot: data.shot,
@@ -105,16 +136,23 @@ export function timeline(graph, assets, runs, order = []) {
         video,
         cut,
         plan,
-        duration,
-        start: preview,
+        duration: frames / fps,
+        start: previewFrames / fps,
       }
       planned += plan
-      preview += duration
-      if (video) actual += duration
+      previewFrames += frames
+      if (video) actualFrames += frames
       return item
     })
   const clips = timelineClips(shots)
-  return { shots, clips, planned, actual, preview, gaps: shots.length - clips.length }
+  return {
+    shots,
+    clips,
+    planned,
+    actual: actualFrames / fps,
+    preview: previewFrames / fps,
+    gaps: shots.length - clips.length,
+  }
 }
 
 /** @param {{id:string,video?:{id:string},cut?:Cut}[]} shots */

@@ -1,0 +1,143 @@
+.preset-open {
+  font-size: 12px;
+  gap: 5px;
+  height: 25px;
+  color: #c8b6f6;
+  padding: 0 5px;
+}
+.preset-open svg,
+.presets button svg {
+  height: 15px;
+  width: 15px;
+  flex: none;
+}
+.image-prompt-heading,
+.preset-toolbar,
+.preset-tools,
+.preset-actions,
+.preset-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.image-prompt-heading label {
+  gap: 8px;
+}
+.dialog.panel-presets {
+  width: min(600px, 94vw);
+}
+.presets {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.presets h4,
+.presets p {
+  margin: 0;
+}
+.presets input,
+.presets select,
+.presets textarea {
+  margin: 0;
+  border: 1px solid #40404b;
+  background: #18181d;
+  font: inherit;
+  font-size: 14px;
+  color: inherit;
+  padding: 10px;
+  border-radius: 8px;
+  min-width: 0;
+}
+.presets input {
+  flex: 1;
+}
+.presets select {
+  width: auto;
+  max-width: 45%;
+}
+.presets textarea {
+  line-height: 1.7;
+  min-height: min(200px, 30dvh);
+  max-height: 40dvh;
+  resize: vertical;
+}
+.preset-tools button,
+.presets button.minor,
+.presets button.primary {
+  padding: 0 12px;
+  height: 35px;
+  font-size: 13px;
+  gap: 6px;
+}
+.preset-toolbar,
+.preset-actions {
+  flex-wrap: wrap;
+}
+.preset-actions {
+  justify-content: flex-end;
+}
+.preset-actions button:first-child {
+  margin-right: auto;
+}
+.preset-row {
+  background: #28282f;
+  border: 1px solid var(--stroke);
+  border-radius: 10px;
+  padding: 0 12px;
+}
+.preset-summary {
+  width: 100%;
+  min-height: 46px;
+  text-align: left;
+  padding: 8px 0;
+  border-radius: 0;
+}
+.preset-summary strong {
+  flex: 1;
+  font-size: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.preset-summary[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.preset-summary[aria-expanded='true'] small,
+.presets [role='status'] {
+  color: var(--purple);
+}
+.preset-row > :not(.preset-summary) {
+  margin: 0 0 12px;
+}
+.preset-row .full-prompt,
+.preset-selection {
+  display: block;
+  max-height: 24dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.preset-selection {
+  max-height: 80px;
+}
+.presets [role='alert'],
+.presets .preset-warn,
+.presets .preset-delete {
+  color: #ffbb8d;
+}
+@media (max-width: 460px) {
+  .panel-presets .panel-body {
+    padding: 12px;
+  }
+  .preset-row {
+    padding: 0 9px;
+  }
+  .presets button.minor,
+  .presets button.primary {
+    font-size: 12px;
+    gap: 4px;
+    padding: 0 8px;
+  }
+}

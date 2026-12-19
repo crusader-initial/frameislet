@@ -1,5 +1,19 @@
+import { validCues, validCueVariants } from './cues.mjs'
+import { validFrameNotes } from './rework.mjs'
+
 export const defaults = { ratio: '16:9', duration: 5, steps: 12, seed: 3100 }
 export const ratios = ['16:9', '9:16', '1:1', '4:3', '3:4']
+export const paintSizes = [
+  '1024x1024',
+  '1024x1536',
+  '1536x1024',
+  '1024x1792',
+  '1792x1024',
+  '512x512',
+  '256x256',
+]
+export const paintPromptLimit = 4000
+export const paintVersionLimit = 50
 export const list = {
   boat: {
     name: 'boat.png',
@@ -147,9 +161,10 @@ export function inputs(graph, id, assets, runs) {
       const data = graph.nodes.find((n) => n.id === e.source).data
       const kind = data.kind === 'result' ? 'video' : data.kind
       const label = labels[kind] + ++count[kind]
-      const asset = assets.find(
-        (a) => a.id === (data.kind === 'result' ? output(data, runs)?.assetId || data.assetId : data.assetId),
-      )
+      // A pending image has a numbered slot, but never supplies a stale or
+      // guessed reference. Only the explicitly selected version is submitted.
+      const id = data.kind === 'result' ? output(data, runs)?.assetId || data.assetId : data.assetId
+      const asset = id ? assets.find((a) => a.id === id) : undefined
       return { label, kind, source: e.source, title: data.title, text: data.text, asset }
     })
 }
@@ -224,6 +239,60 @@ export function canLink(graph, source, target) {
 }
 export const validId = (s) => typeof s === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(s)
 export const TAKE_NOTE_LIMIT = 500
+function validPaint(d) {
+  const p = d.paint
+  if (p === undefined) return true
+  const inputs = (v) =>
+    typeof v?.prompt === 'string' && v.prompt.length <= paintPromptLimit && paintSizes.includes(v.size)
+  const snapshot = (v, name) =>
+    inputs(v) &&
+    v.prompt.trim() &&
+    typeof v.model === 'string' &&
+    v.model.trim() &&
+    v.model.length <= 256 &&
+    !/[\x00-\x1f\x7f]/.test(v.model) &&
+    validId(v[name]) &&
+    Object.keys(v).length === 4
+  return (
+    d.kind === 'image' &&
+    d.extracted === undefined &&
+    inputs(p) &&
+    Object.keys(p).every((k) => ['prompt', 'size', 'versions', 'job'].includes(k)) &&
+    Array.isArray(p.versions) &&
+    p.versions.length <= paintVersionLimit &&
+    p.versions.every((v) => snapshot(v, 'assetId')) &&
+    new Set(p.versions.map((v) => v.assetId)).size === p.versions.length &&
+    (p.versions.length ? p.versions.some((v) => v.assetId === d.assetId) : d.assetId === undefined) &&
+    (p.job === undefined || (p.versions.length < paintVersionLimit && snapshot(p.job, 'id')))
+  )
+}
+
+// Pending requests are local to their original project. Copies carry only
+// the editable draft and completed versions, never a handle that can be polled.
+export function detachedPaint(paint) {
+  const { prompt, size, versions } = paint
+  return { prompt, size, versions: versions.map((v) => ({ ...v })) }
+}
+export function checkPaintMedia(paint, available) {
+  if (paint?.versions.some((v) => available.get(v.assetId) !== 'image'))
+    throw Error('图像生成卡的历史图片丢失或类型不匹配，请检查本地素材')
+}
+function validOriginalReference(d) {
+  const ref = d.originalReference
+  if (ref === undefined) return true
+  const token = (s) => typeof s === 'string' && /^[0-9a-f]{16}$/.test(s)
+  return (
+    d.kind === 'result' &&
+    !!d.assetId &&
+    ref !== null &&
+    typeof ref === 'object' &&
+    Object.keys(ref).length === 7 &&
+    ['import', 'confirmed'].includes(ref.source) &&
+    [ref.prompt, ref.ratio, ref.duration, ref.steps, ref.seed].every(token) &&
+    Array.isArray(ref.files) &&
+    ref.files.every((f) => token(f?.id) && token(f?.label) && Object.keys(f).length === 2)
+  )
+}
 function validReview(d) {
   if (d.finalized === undefined && d.takeNotes === undefined) return true
   if (d.kind !== 'result') return false
@@ -260,14 +329,39 @@ export function validateGraph(g) {
   )
     throw Error('画布格式错误')
   const ids = new Set()
+  const imageJobs = new Set()
   for (const n of g.nodes) {
     const d = n.data
+    if (
+      (d.usage !== undefined && (d.kind !== 'generate' || !['trial', 'off'].includes(d.usage))) ||
+      (d.branchOf !== undefined && (d.kind !== 'generate' || !validId(d.branchOf) || d.branchOf === n.id))
+    )
+      throw Error('镜头用途或试验来源无效')
+    if (!validPaint(d)) throw Error('图像生成卡的提示词、尺寸、版本或任务无效')
+    if (d.paint?.job) {
+      if (imageJobs.has(d.paint.job.id)) throw Error('同一个图像任务不能绑定多张卡片')
+      imageJobs.add(d.paint.job.id)
+    }
     if (
       d.caption !== undefined &&
       (d.kind !== 'generate' || typeof d.caption !== 'string' || d.caption.length > 1000)
     )
       throw Error('字幕必须是 1000 字以内的文本')
+    if (d.cues !== undefined && (d.kind !== 'generate' || !validId(d.cues?.assetId) || !validCues(d.cues)))
+      throw Error('逐句字幕无效，请检查文本长度、帧范围与重叠')
+    if (d.cueVariants !== undefined && (d.kind !== 'generate' || !validCueVariants(d.cueVariants, validId)))
+      throw Error('版本字幕无效，请检查来源文件、字幕和打点')
     if (!validReview(d)) throw Error('定稿、收藏或版本备注无效')
+    if (
+      d.marker !== undefined &&
+      (!['plum', 'amber', 'mint', 'rose', 'blue'].includes(d.marker?.color) ||
+        typeof d.marker.label !== 'string' ||
+        !d.marker.label.trim() ||
+        d.marker.label.length > 24)
+    )
+      throw Error('颜色标签无效')
+    if (!validFrameNotes(d, validId, ORIGINAL)) throw Error('画面批注无效，请检查版本、帧数、字数与重复项')
+    if (!validOriginalReference(d)) throw Error('原片输入参照无效')
     if (
       d.cuts !== undefined &&
       (d.kind !== 'generate' ||
@@ -347,7 +441,7 @@ export function validateGraph(g) {
           typeof d.ratio !== 'string' ||
           ![d.seed, d.duration, d.steps].every(Number.isFinite))) ||
       (d.kind === 'text' && typeof d.text !== 'string') ||
-      (['image', 'video', 'audio'].includes(d.kind) && !validId(d.assetId))
+      (['image', 'video', 'audio'].includes(d.kind) && !d.paint && !validId(d.assetId))
     )
       throw Error('无效节点')
     ids.add(n.id)

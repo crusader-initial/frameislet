@@ -1,12 +1,31 @@
-import { t } from './language'
+import { t, statusLabel } from './language'
 import { useEffect, useState } from 'react'
 import { Cable, Check, LoaderCircle, Plus, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react'
-import { api, type Health } from './model'
+import { api, type Health, type Connection } from './model'
 import './provider-profiles.css'
+import { ImageConnection } from './ImageConnection'
+import type { ImageSettings } from './imageSettings'
+import { videoProtocols, videoDescriptor, videoLimits, configureAdapters } from '../shared/protocols.mjs'
+import { VideoAdapters, CapabilitySummary, type AdapterAction } from './VideoAdapters'
+import type { parseAdapter } from '../shared/videoLimits.mjs'
 
-type Profile = { id: string; name: string; base: string; model: string; hasKey: boolean; pollSeconds: number }
-type Profiles = { activeId: string; revision: string; items: Profile[] }
-type Action = 'test' | 'save' | 'activate' | 'remove' | 'reset' | 'load'
+type Profile = {
+  recoveries?: Array<{ id: string; status: string; projectId: string }>
+  protocol?: string
+  id: string
+  name: string
+  base: string
+  model: string
+  hasKey: boolean
+  pollSeconds: number
+}
+type Profiles = {
+  adapters?: ReturnType<typeof parseAdapter>[]
+  activeId: string
+  revision: string
+  items: Profile[]
+}
+type Action = 'test' | 'save' | 'activate' | 'remove' | 'reset' | 'load' | 'adapters'
 type Confirmation = { action: 'reset' | 'remove' } | { action: 'discard'; id: string }
 const blank: Profile = { id: 'new', name: '', base: '', model: '', hasKey: false, pollSeconds: 5 }
 
@@ -24,10 +43,47 @@ function normalize(value: string) {
     return ''
   }
 }
-export function Settings({ health, connect, busy }: { health?: Health; connect: () => void; busy?: string }) {
+type VideoProps = { health?: Health; connect: (connection: Connection) => void; busy?: string }
+type SettingsProps = VideoProps & {
+  imageChanged?: (settings: ImageSettings) => void
+  initialTab?: 'image' | 'video'
+}
+export function Settings({ imageChanged, initialTab = 'video', ...video }: SettingsProps) {
+  const [tab, select] = useState(initialTab)
+  const [imageOpened, visitImage] = useState(initialTab === 'image')
+  return (
+    <>
+      <div className="connection-tabs" role="group" aria-label={t('生成类型', 'Generation type')}>
+        <button type="button" aria-pressed={tab === 'video'} onClick={() => select('video')}>
+          {t('视频服务', 'Video service')}
+        </button>
+        <button
+          type="button"
+          aria-pressed={tab === 'image'}
+          onClick={() => {
+            visitImage(true)
+            select('image')
+          }}
+        >
+          {t('图像服务', 'Image service')}
+        </button>
+      </div>
+      <div hidden={tab !== 'video'}>
+        <VideoConnection {...video} />
+      </div>
+      {imageOpened && (
+        <div hidden={tab !== 'image'}>
+          <ImageConnection changed={imageChanged} />
+        </div>
+      )}
+    </>
+  )
+}
+function VideoConnection({ health, connect, busy }: VideoProps) {
   const [profiles, setProfiles] = useState<Profiles>()
   const [saved, setSaved] = useState<Profile>()
   const [name, setName] = useState('')
+  const [protocol, setProtocol] = useState('h3')
   const [base, setBase] = useState('')
   const [model, setModel] = useState('')
   const [seconds, setSeconds] = useState('')
@@ -35,25 +91,43 @@ export function Settings({ health, connect, busy }: { health?: Health; connect: 
   const [clearKey, clear] = useState(false)
   const [working, work] = useState<Action>()
   const [feedback, show] = useState<{ text: string; ok: boolean }>()
+  const [probe, received] = useState<Health & { testedModel?: string }>()
   const [confirm, ask] = useState<Confirmation>()
+  const descriptor = videoDescriptor(protocol)
   const active = profiles?.items.find((item) => item.id === profiles.activeId)
   const fallback = saved?.id === 'default'
   const creating = saved?.id === 'new'
-  const switching = !!saved && normalize(base) !== normalize(saved.base)
+  const switching =
+    !!saved && (normalize(base) !== normalize(saved.base) || protocol !== (saved.protocol || 'h3'))
   const keep = saved?.hasKey && !switching && !clearKey
   const dirty =
     !!saved &&
     (name !== (fallback ? '' : saved.name) ||
       base !== saved.base ||
+      protocol !== (saved.protocol || 'h3') ||
       model !== saved.model ||
       seconds !== String(saved.pollSeconds) ||
       !!key ||
       clearKey)
+  const tested =
+    probe ||
+    (!switching &&
+    !key &&
+    !clearKey &&
+    saved?.id === active?.id &&
+    active?.id === health?.connection?.id &&
+    !health?.changed
+      ? health
+      : undefined)
+  const models = tested?.models
+  const discovered = (probe ? probe.testedModel : saved?.model) === model.trim() ? tested?.limits : undefined
   const activating = !creating && !dirty && profiles?.activeId !== saved?.id
 
   function fill(value: Profile) {
+    received(undefined)
     setSaved(value)
     setName(value.id === 'default' ? '' : value.name)
+    setProtocol(value.protocol || 'h3')
     setBase(value.base)
     setModel(value.model || '')
     setSeconds(String(value.pollSeconds))
@@ -70,6 +144,38 @@ export function Settings({ health, connect, busy }: { health?: Health; connect: 
     const entry = profiles?.items.find((item) => item.id === id)
     fill(entry || blank)
   }
+  function selectProtocol(id: string) {
+    if (protocol === id) return
+    received(undefined)
+    show(undefined)
+    setProtocol(id)
+    setKey('')
+    clear(false)
+    ask(undefined)
+  }
+  async function adapters(change: AdapterAction) {
+    if (working || busy || !profiles) throw Error(t('稍后再试', 'Try again later'))
+    work('adapters')
+    try {
+      const list = await api<Profiles>('settings/adapters', { ...change, revision: profiles.revision })
+      const selected = list.items.find((item) => item.id === list.activeId)
+      if (!selected) throw Error(t('请重新加载设置。', 'Reload settings.'))
+      configureAdapters(list.adapters)
+      setProfiles(list)
+      if (change.action === 'remove' && protocol === change.id) selectProtocol('h3')
+      if (!health?.changed)
+        connect({
+          id: selected.id,
+          base: selected.base,
+          revision: list.revision,
+          name: selected.name,
+          protocol: selected.protocol,
+          model: selected.model,
+        })
+    } finally {
+      work(undefined)
+    }
+  }
   async function perform(action: Action) {
     if (working || (busy && action !== 'test' && action !== 'load')) return
     work(action)
@@ -77,6 +183,7 @@ export function Settings({ health, connect, busy }: { health?: Health; connect: 
     show(undefined)
     const ref = { id: saved?.id, revision: profiles?.revision }
     const body = {
+      protocol,
       base: base.trim(),
       model: model.trim(),
       pollSeconds: Number(seconds),
@@ -90,12 +197,21 @@ export function Settings({ health, connect, busy }: { health?: Health; connect: 
           profileId: saved?.id,
           revision: profiles?.revision,
         })
+        received({ ...h, testedModel: body.model })
         show({
-          ok: h.ok,
+          ok: h.ok && h.modelListed !== false,
           text: h.ok
-            ? t('检测通过 · ', 'Test passed · ') +
-              (h.model || 'H3') +
-              t(' · 未提交生成任务', ' · No render submitted')
+            ? (h.modelListed === false
+                ? t(
+                    '服务已连接，模型 ID 未在列表中。请检查拼写或确认服务支持该别名。',
+                    'Connected. Model ID not listed. Check the spelling or confirm the alias.',
+                  )
+                : h.modelListed === true
+                  ? t('服务已连接，模型 ID 已匹配。', 'Connected. Model ID matched.')
+                  : t(
+                      '服务已连接，生成时使用服务默认模型。',
+                      'Connected. Rendering uses the service default.',
+                    )) + t('未提交生成任务。', ' No render submitted.')
             : h.error || t('连接失败，请检查服务地址', 'Connection failed. Check the service URL.'),
         })
       } else {
@@ -111,10 +227,18 @@ export function Settings({ health, connect, busy }: { health?: Health; connect: 
         const selected = list.items.find((item) => item.id === list.activeId)
         if (!selected)
           throw Error(t('当前连接不存在，请刷新重试', 'Connection missing. Refresh and try again.'))
+        configureAdapters(list.adapters)
         setProfiles(list)
         fill(selected)
         if (action !== 'load') {
-          connect()
+          connect({
+            id: selected.id,
+            base: selected.base,
+            revision: list.revision,
+            name: selected.name,
+            protocol: selected.protocol,
+            model: selected.model,
+          })
           show({
             ok: true,
             text:
@@ -149,7 +273,7 @@ export function Settings({ health, connect, busy }: { health?: Health; connect: 
           </>
         ) : (
           <>
-            <p className="warning">{feedback?.text}</p>
+            <p className="warning">{statusLabel(feedback?.text)}</p>
             <button className="minor" onClick={() => void perform('load')}>
               {t('重试', 'Retry')}
             </button>
@@ -178,13 +302,55 @@ export function Settings({ health, connect, busy }: { health?: Health; connect: 
           <strong title={profileName(active)}>
             {t('正在使用 ·', 'Active ·')} {profileName(active)}
           </strong>
-          <small title={active.base}>{active.base}</small>
+          <small title={active.base}>
+            {videoDescriptor(active.protocol).name} · {active.base}
+          </small>
         </div>
-        <span className="row" title={health?.error}>
+        <span className="row" title={statusLabel(health?.error)}>
           <i className={'dot ' + (health?.ok ? '' : 'off')} />
           {health?.ok ? t('已连接', 'Online') : health ? t('未连接', 'Offline') : t('检测中', 'Checking')}
         </span>
       </div>
+      {health?.changed && (
+        <div className="reset-box profile-confirm" role="alert">
+          <p>
+            {t(
+              '连接已在其他窗口更改或服务已重启。请核对上方接收素材与提示词的连接。',
+              'Settings changed elsewhere or the service restarted. Check the destination above.',
+            )}
+          </p>
+          {profiles.revision === health.connection?.revision ? (
+            <button
+              type="button"
+              className="minor"
+              disabled={!!working}
+              onClick={() => {
+                connect({
+                  id: active.id,
+                  base: active.base,
+                  revision: profiles.revision,
+                  name: active.name,
+                  protocol: active.protocol,
+                  model: active.model,
+                })
+                show({
+                  ok: true,
+                  text: t(
+                    '已核对连接，请返回后重新提交。',
+                    'Confirmed. Return to your shot and submit again.',
+                  ),
+                })
+              }}
+            >
+              {t('确认使用当前连接', 'Confirm destination')}
+            </button>
+          ) : (
+            <button type="button" className="minor" disabled={!!working} onClick={() => void perform('load')}>
+              {t('重新读取连接', 'Reload settings')}
+            </button>
+          )}
+        </div>
+      )}
       <fieldset disabled={!!working}>
         <div className="profile-choices">
           <select
@@ -210,13 +376,34 @@ export function Settings({ health, connect, busy }: { health?: Health; connect: 
               title={t('移除这套连接', 'Remove connection')}
               aria-label={t('移除这套连接', 'Remove connection')}
               className="profile-remove"
-              disabled={!!busy}
+              disabled={!!busy || !!saved.recoveries?.length}
               onClick={() => ask({ action: 'remove' })}
             >
               <Trash2 />
             </button>
           )}
         </div>
+        {!!saved.recoveries?.length && (
+          <details className="profile-hold">
+            <summary>
+              {t(
+                '有 ' + saved.recoveries.length + ' 个任务依赖这套连接，暂不能移除',
+                'This connection is required by ' + saved.recoveries.length + ' unfinished jobs',
+              )}
+            </summary>
+            <p>
+              {t(
+                '请在生成记录中恢复查询或重新下载。可以切换连接，也可清除密钥。',
+                'Resume or download in History. You can switch connections or clear the key.',
+              )}
+            </p>
+            {saved.recoveries.map((r, i) => (
+              <small key={i}>
+                {r.status === 'download_failed' ? t('待下载', 'Download') : t('待核对', 'Review')} · {r.id}
+              </small>
+            ))}
+          </details>
+        )}
         {confirm && confirm.action !== 'reset' && (
           <div className="reset-box profile-confirm">
             <p>
@@ -273,32 +460,39 @@ export function Settings({ health, connect, busy }: { health?: Health; connect: 
             />
           </label>
           <label>
+            {t('视频协议', 'Video protocol')}
+            <select value={protocol} onChange={(e) => selectProtocol(e.target.value)}>
+              {Object.entries(videoProtocols).map(([id, item]) => (
+                <option value={id} key={id}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
             {t('服务地址', 'Service URL')}
             <input
               type="url"
               required
-              placeholder="http://127.0.0.1:18802"
+              placeholder={descriptor.placeholder}
               value={base}
               spellCheck={false}
               onChange={(e) => {
+                received(undefined)
                 setBase(e.target.value)
                 setKey('')
                 clear(false)
               }}
             />
           </label>
-          <small>
-            {t(
-              '兼容 H3 · Ref2VA 的根地址，可含网关前缀。自动追加 /v1/videos。',
-              'H3 · Ref2VA base URL, including any gateway prefix. /v1/videos is added automatically.',
-            )}
-          </small>
+          <small>{t(descriptor.help[0], descriptor.help[1])}</small>
           <div className="provider-fields">
             <label>
               {t('模型 ID', 'Model ID')}
               <input
                 maxLength={256}
                 value={model}
+                autoComplete="off"
                 placeholder={t('使用服务默认值', 'Service default')}
                 onChange={(e) => setModel(e.target.value)}
                 spellCheck={false}
@@ -330,15 +524,49 @@ export function Settings({ health, connect, busy }: { health?: Health; connect: 
                     ? t('保存后清除密钥', 'Key will be removed on save')
                     : t('无需鉴权时留空', 'Leave blank for no authentication')
               }
-              onChange={(e) => setKey(e.target.value)}
+              onChange={(e) => {
+                received(undefined)
+                setKey(e.target.value)
+              }}
             />
           </label>
+          {models && (
+            <>
+              {models.length > 0 && (
+                <label className="profile-models">
+                  <select
+                    aria-label={t('从服务选择模型', 'Select a model from the service')}
+                    value=""
+                    onChange={(e) => setModel(e.target.value)}
+                  >
+                    <option disabled value="">
+                      {t('从服务选择模型', 'Choose a model')} · {models.length}
+                    </option>
+                    {models.map((id) => (
+                      <option key={id} value={id}>
+                        {id}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {model.trim() && !models.includes(model.trim()) && !feedback && (
+                <p className="warning" role="status">
+                  {t(
+                    '服务未列出这个模型 ID，请确认是否为有效别名。',
+                    'This model ID is not listed. Check your alias.',
+                  )}
+                </p>
+              )}
+            </>
+          )}
           {saved.hasKey && !switching && (
             <label className="provider-clear">
               <input
                 type="checkbox"
                 checked={clearKey}
                 onChange={(e) => {
+                  received(undefined)
                   clear(e.target.checked)
                   setKey('')
                 }}
@@ -347,13 +575,20 @@ export function Settings({ health, connect, busy }: { health?: Health; connect: 
             </label>
           )}
         </div>
+        <CapabilitySummary limits={discovered || videoLimits(protocol)} discovered={!!discovered} />
+        <VideoAdapters
+          items={profiles.adapters || []}
+          disabled={!!working || !!busy || !!health?.changed}
+          select={selectProtocol}
+          apply={adapters}
+        />
         <div className="provider-note">
           <ShieldCheck />
           <small>
             {switching && saved.hasKey
               ? t(
-                  '已切换地址，原密钥不会随请求发送。保存后需为新地址单独配置。',
-                  'URL changed. The stored key stays with the old URL. Enter a new key if needed.',
+                  '服务地址或协议已变更。原密钥不会发送，请按需填写新密钥。',
+                  'URL or protocol changed. The stored key will not be sent. Enter a new key if needed.',
                 )
               : t(
                   '密钥保存在本机服务端文件中，不随工程导出。远程连接请使用 HTTPS。',
@@ -363,7 +598,7 @@ export function Settings({ health, connect, busy }: { health?: Health; connect: 
         </div>
         {feedback ? (
           <p role="status" className={feedback.ok ? 'positive' : 'warning'}>
-            {feedback.text}
+            {statusLabel(feedback.text)}
           </p>
         ) : busy ? (
           <p>
@@ -380,7 +615,7 @@ export function Settings({ health, connect, busy }: { health?: Health; connect: 
             )}
           </p>
         ) : (
-          health?.error && <p className="warning">{health.error}</p>
+          health?.error && <p className="warning">{statusLabel(health.error)}</p>
         )}
         {confirm?.action === 'reset' ? (
           <div className="reset-box">

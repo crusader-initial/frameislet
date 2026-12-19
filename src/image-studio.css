@@ -1,0 +1,277 @@
+.dialog.panel-paint {
+  width: min(884px, 96vw);
+}
+.image-studio {
+  display: grid;
+  grid-template-columns: minmax(0, 1.18fr) minmax(295px, 1fr);
+  align-items: start;
+  gap: 24px;
+  overflow-wrap: anywhere;
+}
+.image-input,
+.image-proof {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.image-proof {
+  gap: 10px;
+}
+.image-preview {
+  background: radial-gradient(ellipse at center, #292637, #161619);
+  border: 1px solid #393641;
+  border-radius: 13px;
+  overflow: hidden;
+  height: clamp(215px, 42dvh, 385px);
+  display: grid;
+  place-items: center;
+  color: #b8b7c5;
+  text-align: center;
+}
+.image-preview > div {
+  display: grid;
+  gap: 11px;
+  place-items: center;
+  max-width: 290px;
+  padding: 18px;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.image-preview > div > svg {
+  width: 36px;
+  height: 36px;
+  color: var(--purple);
+}
+.image-preview strong {
+  font-size: 16px;
+  color: #eae9ed;
+}
+.image-preview button {
+  width: 100%;
+  height: 100%;
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+}
+.image-preview img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.image-preview button svg {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  border-radius: 6px;
+  width: 30px;
+  height: 30px;
+  padding: 6px;
+  background: #121217cc;
+}
+.image-strip {
+  display: flex;
+  gap: 6px;
+  overflow: auto;
+  position: relative;
+  padding: 2px 0 5px;
+}
+.image-strip button {
+  position: relative;
+  width: 66px;
+  height: 58px;
+  flex: none;
+  border: 2px solid transparent;
+  overflow: hidden;
+  background: #141417;
+}
+.image-strip button[aria-pressed='true'] {
+  border-color: var(--purple);
+}
+.image-strip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.image-strip span {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  left: 0;
+  bottom: 0;
+  border-radius: 0 6px 0 0;
+  background: #000c;
+  color: white;
+  padding: 1px 5px;
+  font-size: 11px;
+}
+.image-strip span svg {
+  height: 13px;
+  width: 13px;
+  color: var(--green);
+}
+.image-chosen,
+.image-input label,
+.image-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.image-chosen button {
+  margin-left: auto;
+}
+.image-input label {
+  justify-content: space-between;
+}
+.image-input select,
+.image-input textarea {
+  border: 1px solid #404047;
+  border-radius: 9px;
+  font: inherit;
+  background: #151519;
+  padding: 9px;
+  min-width: 0;
+  color: inherit;
+}
+.image-input textarea {
+  width: 100%;
+  resize: vertical;
+  line-height: 1.65;
+  min-height: 136px;
+  max-height: 40dvh;
+}
+.image-input textarea:focus,
+.image-input select:focus {
+  border-color: var(--purple);
+}
+.image-config {
+  border: 1px solid #404047;
+  padding: 11px 13px;
+  text-align: left;
+  justify-content: space-between;
+  white-space: normal;
+  background: #26262e;
+  gap: 10px;
+}
+.image-config span {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.image-config svg {
+  flex: none;
+  color: var(--purple);
+  width: 18px;
+}
+.image-config small {
+  overflow-wrap: anywhere;
+}
+.image-studio .minor,
+.image-studio .primary {
+  min-height: 36px;
+  white-space: normal;
+}
+.image-studio .primary {
+  min-height: 42px;
+}
+.image-studio .minor svg,
+.image-studio .primary svg {
+  flex: none;
+  width: 16px;
+}
+.image-studio p {
+  margin: 0;
+  line-height: 1.65;
+  font-size: 13px;
+}
+.image-studio .image-original {
+  white-space: pre-wrap;
+  max-height: 100px;
+  overflow: auto;
+  margin: 6px 0 10px;
+}
+.image-studio summary {
+  font-size: 12px;
+  color: var(--purple);
+}
+.image-feedback {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #ffffff07;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.image-feedback.ok {
+  color: var(--green);
+}
+.image-feedback.pending {
+  color: var(--purple);
+}
+.image-feedback.unknown,
+.image-feedback.issue,
+.image-studio .image-warn {
+  color: #ffce91;
+}
+.image-studio .image-warn button {
+  color: var(--purple);
+}
+.paint-open {
+  margin: 6px 8px 0;
+  width: calc(100% - 16px);
+  justify-content: space-between;
+  padding: 8px 10px;
+  background: #2c2b36;
+  font-size: 13px;
+  color: #ccc9d6;
+}
+.paint-open strong {
+  font-weight: 500;
+  color: var(--purple);
+}
+.paint-placeholder {
+  width: calc(100% - 16px);
+  white-space: normal;
+  padding: 16px;
+  overflow-wrap: anywhere;
+}
+.paint-placeholder span {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+@media (max-width: 710px) {
+  .image-studio {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 15px;
+  }
+  .image-preview {
+    height: clamp(158px, 27dvh, 240px);
+  }
+  .image-studio .image-preview > div {
+    gap: 6px;
+    padding: 12px;
+  }
+  .image-input textarea {
+    min-height: 100px;
+  }
+  .image-preview > div > svg {
+    height: 24px;
+  }
+  .image-input {
+    gap: 10px;
+  }
+  .image-chosen button {
+    margin-left: 0;
+  }
+}
+@media (max-width: 386px) {
+  .rail .icon.new-image {
+    display: none;
+  }
+}

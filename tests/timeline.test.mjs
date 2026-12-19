@@ -6,8 +6,64 @@ import { tmpdir } from 'node:os'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { portableProject, remapPackage, restoreProject } from '../shared/archive.mjs'
 import { edge, generator, node, validateGraph, template, samples } from '../shared/graph.mjs'
-import { timeline, exportProblem, nextShot, saveRange } from '../shared/timeline.mjs'
+import { timeline, exportProblem, nextShot, saveRange, boundaryTime } from '../shared/timeline.mjs'
+import { decisions, editList, subtitles } from '../shared/finishing.mjs'
 import { resolveClips, renderClips } from '../server/timeline.mjs'
+import { createStore } from '../server/store.mjs'
+
+test('工程排序经保存、重启、快照和旧版工程包导入保持一致，过时窗口不能覆盖', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'timeline-order-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const one = createStore(dir)
+  const draft = template({ title: '顺序', files: ['boat.png'], prompt: '纸船' })
+  const first = draft.nodes[1]
+  const [second, end] = generator('two', 'result', 0, 0, '水面')
+  draft.nodes.push(second, end)
+  draft.edges.push(edge(second.id, end.id))
+  const original = [first.id, second.id]
+  const reverse = [...original].reverse()
+  const seq = (g) => timeline(g, samples, []).shots.map((s) => s.id)
+  const before = one.saveProject(draft, 0)
+  assert.deepEqual(seq(before), original)
+  assert.equal(before.shotOrder, undefined)
+  const oldSnap = one.snapshots.capture({
+    projectId: before.id,
+    name: '旧版',
+    order: reverse,
+    revision: before.revision,
+  })
+  const firstEdit = one.saveProject(
+    { ...before, shotOrder: ['old', second.id, second.id, first.id] },
+    before.revision,
+  )
+  assert.deepEqual(firstEdit.shotOrder, reverse)
+  assert.throws(() => one.saveProject({ ...before, shotOrder: original }, before.revision), { status: 409 })
+  const two = createStore(dir)
+  const reopened = two.projects.rows.find((g) => g.id === before.id)
+  assert.deepEqual(seq(reopened), reverse)
+  const afterOldClient = two.saveProject(before, reopened.revision)
+  assert.deepEqual(seq(afterOldClient), reverse)
+  const params = { projectId: before.id, revision: afterOldClient.revision, order: original, name: '当前' }
+  const snap = two.snapshots.capture(params)
+  assert.deepEqual(two.snapshots.rows.find((r) => r.id === snap.id).order, reverse)
+  const archive = portableProject(reopened, samples, [])
+  assert.deepEqual(archive.timelineOrder, reverse)
+  const imported = two.importProject(remapPackage(archive, new Map([['boat', 'boat']])))
+  assert.deepEqual(seq(imported), reverse)
+  assert.deepEqual(imported.shotOrder, reverse)
+  const reset = two.saveProject({ ...afterOldClient, shotOrder: [] }, afterOldClient.revision)
+  assert.deepEqual(seq(reset), original)
+  two.snapshots.restore({ ...params, id: oldSnap.id, revision: reset.revision })
+  const restored = two.projects.rows.find((g) => g.id === before.id)
+  assert.deepEqual(seq(restored), reverse)
+  assert.deepEqual(two.snapshots.rows.find((r) => r.source === 'restore').order, [])
+  const stripped = {
+    ...restored,
+    nodes: restored.nodes.filter((n) => ![second.id, end.id].includes(n.id)),
+    edges: restored.edges.filter((e) => e.source !== second.id),
+  }
+  assert.deepEqual(two.saveProject(stripped, restored.revision).shotOrder, [first.id])
+})
 
 function fixture() {
   const graph = { id: 'project-1', name: '演示', revision: 2, nodes: [], edges: [] }
@@ -168,6 +224,49 @@ test('单镜和双镜循环始终限制在指定区间，顺序播放可以跳�
   assert.equal(nextShot(shots, 2, [1, 2], false), 1)
   assert.equal(nextShot(shots, 2, [1, 2], true), 2)
 })
+test('旧版小数切点在所有路径使用同一对帧边界，读取不会修改原工程', () => {
+  const { graph, assets, runs, store, request } = fixture()
+  const raw = { assetId: 'second', start: 0.04, end: 1.05 }
+  const gen = graph.nodes.find((n) => n.id === 'c')
+  gen.data.cuts = [raw]
+  const before = structuredClone(graph)
+  const sheet = timeline(graph, assets, runs)
+  const shot = sheet.shots[2]
+  assert.deepEqual(graph, before)
+  assert.deepEqual(shot.cut, { assetId: 'second', start: 1 / 24, end: 25 / 24 })
+  assert.equal(boundaryTime(shot, false), 1 / 24)
+  assert.equal(boundaryTime(shot, true), 24 / 24)
+  assert.equal(shot.duration, 1)
+  assert.deepEqual(saveRange([], raw, 1.5), [shot.cut])
+  const items = decisions(sheet.shots)
+  assert.equal(items[1].frames, 24)
+  assert.equal(items[1].source, 1)
+  assert.match(editList(items, 'cut'), /00:00:00:01 00:00:01:01 00:00:01:00 00:00:02:00/)
+  assert.match(subtitles(items, new Map([['c', '雨']])), /00:00:01,000 --> 00:00:02,000/)
+  const current = resolveClips(store, { ...request, clips: sheet.clips })
+  const legacy = resolveClips(store, {
+    ...request,
+    clips: [request.clips[0], { ...request.clips[1], ...raw }],
+  })
+  assert.deepEqual(current, legacy)
+  assert.equal(current[1].start, 1 / 24)
+  assert.equal(current[1].duration, 1)
+})
+test('逐镜对齐非整数帧片长，保留最后一帧并能恢复原长', () => {
+  const { graph, assets, runs } = fixture()
+  assets[0].duration = 1.009
+  assets[1].duration = 1.493
+  const original = timeline(graph, assets, runs)
+  assert.equal(original.actual, 2.5)
+  assert.equal(original.shots[1].start, 1)
+  const [last] = saveRange([], { assetId: 'second', start: 35 / 24, end: 1.5 }, 1.493)
+  assert.equal(last.start, 35 / 24)
+  assert.equal(saveRange([last], { assetId: 'second', start: 0, end: 1.5 }, 1.493), undefined)
+  graph.nodes.find((n) => n.id === 'c').data.cuts = [last]
+  const shot = timeline(graph, assets, runs).shots.at(-1)
+  assert.equal(shot.duration, 1 / 24)
+  assert.equal(boundaryTime(shot, true), boundaryTime(shot, false))
+})
 test('裁切只影响指定镜头的对应文件，切换版本或恢复原长不损失其他范围', () => {
   const { graph, assets, runs, store, request } = fixture()
   const gen = graph.nodes.find((n) => n.id === 'a')
@@ -296,4 +395,70 @@ test('FFmpeg 按相同入点截取画面和声音，导出不额外保留片头�
     'pipe:1',
   ])
   assert.ok(audio.subarray(100, 7400).some((n) => n !== 0))
+})
+
+test('FFmpeg 非整帧切点精确输出第 1 到 24 帧及同步音频采样', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'canvas-frame-cut-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const ffmpeg = process.env.FFMPEG || 'ffmpeg'
+  const input = join(root, 'ramp.mp4')
+  // Encode each frame number in its luma, and mark the first and last
+  // retained audio samples with sharp pulses in the lossless source.
+  execFileSync(ffmpeg, [
+    '-v',
+    'error',
+    '-f',
+    'lavfi',
+    '-i',
+    'nullsrc=s=64x64:r=24:d=2,geq=lum=20+N*4:cb=128:cr=128',
+    '-f',
+    'lavfi',
+    '-i',
+    "aevalsrc='0.8*(eq(n,2000)+eq(n,49999))':s=48000:d=2",
+    '-c:v',
+    'libx264',
+    '-crf',
+    '0',
+    '-c:a',
+    'alac',
+    input,
+  ])
+  const dest = await renderClips(
+    [{ path: input, width: 64, height: 64, start: 0.04, duration: 1.05 - 0.04 }],
+    root,
+    new AbortController().signal,
+  )
+  const video = execFileSync(ffmpeg, [
+    '-v',
+    'error',
+    '-i',
+    dest,
+    '-an',
+    '-vf',
+    'extractplanes=y',
+    '-f',
+    'rawvideo',
+    'pipe:1',
+  ])
+  const pixels = 64 * 64
+  assert.equal(video.length, 24 * pixels)
+  for (let i = 0; i < 24; i++)
+    assert.ok(Math.abs(video[i * pixels] - (20 + (i + 1) * 4)) < 3, 'frame ' + (i + 1))
+  // Read the uncompressed render before AAC priming in the final MP4.
+  const audio = execFileSync(ffmpeg, [
+    '-v',
+    'error',
+    '-i',
+    join(root, '0.mkv'),
+    '-vn',
+    '-ac',
+    '1',
+    '-f',
+    's16le',
+    'pipe:1',
+  ])
+  assert.equal(audio.length, 48000 * 2)
+  assert.ok(audio.readInt16LE(0) > 12000)
+  assert.ok(audio.readInt16LE(audio.length - 2) > 12000)
+  assert.ok(audio.subarray(2, -2).every((v) => v === 0))
 })

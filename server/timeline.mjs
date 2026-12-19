@@ -9,7 +9,7 @@ import { timeline, exportProblem } from '../shared/timeline.mjs'
 import { validId } from '../shared/graph.mjs'
 import { fail } from './store.mjs'
 import { exportRequest, resolveMix, mixArguments } from './finishing.mjs'
-import { frameCount, sourceFrame } from '../shared/finishing.mjs'
+import { fps, frameCount, frameRange } from '../shared/finishing.mjs'
 
 const exec = promisify(execFile)
 
@@ -30,10 +30,16 @@ export function resolveClips(store, request) {
     const shot = available.get(clip?.nodeId)
     const video = shot?.video
     if (!video || video.id !== clip.assetId) fail('镜头已更新或不可用，请重新确认时间线', 409)
-    if (shot.cut?.start !== clip.start || shot.cut?.end !== clip.end)
-      fail('裁切范围已更新，请重新确认时间线', 409)
+    if (shot.cut?.start !== clip.start || shot.cut?.end !== clip.end) {
+      // Old tabs send the exact, unsnapped boundaries stored in the project.
+      const original = graph.nodes
+        .find((n) => n.id === shot.id)
+        ?.data.cuts?.find((c) => c.assetId === video.id)
+      if (!original || original.start !== clip.start || original.end !== clip.end)
+        fail('裁切范围已更新，请重新确认时间线', 409)
+    }
     available.delete(clip.nodeId)
-    total += frameCount(shot.duration) / 24
+    total += frameCount(shot.duration)
     if (!video.width || !video.height || video.width * video.height > 4096 * 4096)
       fail('镜头尺寸超出本机粗剪范围')
     return {
@@ -44,7 +50,7 @@ export function resolveClips(store, request) {
       start: shot.cut?.start || 0,
     }
   })
-  const problem = exportProblem(files.length, total)
+  const problem = exportProblem(files.length, total / fps)
   if (problem) fail(problem)
   return files
 }
@@ -100,12 +106,15 @@ export async function renderClips(files, folder, signal, mix) {
         )
       ).trim() !== ''
     const name = i + '.mkv'
-    // A video can end before its soundtrack, or vice versa. Normalize and pad
-    // both streams before cutting. The output duration still bounds the mux.
+    // Pad both streams before cutting. One frame spans precisely 2,000 samples.
+    // Use the frame visible at each grid instant, also for mixed FPS sources.
     const start = clip.start || 0
-    const trim = start ? 'trim=start_frame=' + sourceFrame(start) + ',setpts=PTS-STARTPTS,' : ''
-    const audioTrim = start ? ',atrim=start=' + start.toFixed(6) + ',asetpts=PTS-STARTPTS' : ''
-    const duration = (frameCount(clip.duration) / 24).toFixed(6)
+    const { source: firstFrame, limit, frames } = frameRange(start, start + clip.duration)
+    const samples = 48000 / fps
+    const trim = 'trim=start_frame=' + firstFrame + ':end_frame=' + limit + ',setpts=PTS-STARTPTS,'
+    const audioTrim =
+      ',atrim=start_sample=' + firstFrame * samples + ':end_sample=' + limit * samples + ',asetpts=N/SR/TB'
+    const duration = (frames / fps).toFixed(6)
     await command(
       ffmpeg,
       [
@@ -125,7 +134,9 @@ export async function renderClips(files, folder, signal, mix) {
         '-map_chapters',
         '-1',
         '-vf',
-        'setpts=PTS-STARTPTS,fps=24,tpad=stop_mode=clone:stop=-1,' +
+        'setpts=PTS-STARTPTS,fps=' +
+          fps +
+          ':round=up,tpad=stop_mode=clone:stop=-1,' +
           trim +
           'scale=' +
           w +
@@ -162,7 +173,9 @@ export async function renderClips(files, folder, signal, mix) {
       ],
       signal,
     )
-    entries.push("file '" + name + "'")
+    // Matroska timestamps are rounded to milliseconds. An explicit duration
+    // keeps the concat demuxer from accumulating those errors across cuts.
+    entries.push("file '" + name + "'", 'duration ' + duration)
   }
   const manifest = join(folder, 'shots.txt')
   await writeFile(manifest, entries.join('\n') + '\n')

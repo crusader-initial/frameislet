@@ -1,0 +1,104 @@
+[data-marker='plum'] {
+  --marker: #c7abff;
+}
+[data-marker='amber'] {
+  --marker: #ffbc77;
+}
+[data-marker='mint'] {
+  --marker: #7ad9bb;
+}
+[data-marker='rose'] {
+  --marker: #ff91ac;
+}
+[data-marker='blue'] {
+  --marker: #82c4ff;
+}
+.card .marker-chip {
+  color: var(--marker);
+  background: color-mix(in srgb, var(--marker) 15%, transparent);
+  border-radius: 5px;
+  max-width: 92px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+  white-space: nowrap;
+  font-size: 11px;
+  padding: 3px 6px;
+}
+.marker-editor {
+  display: grid;
+  gap: 20px;
+}
+.marker-editor label {
+  display: grid;
+  gap: 8px;
+}
+.marker-editor p {
+  color: #acaab9;
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 0;
+}
+.marker-colors {
+  display: flex;
+  gap: 12px;
+}
+.marker-colors button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--marker);
+  color: #191922;
+}
+.marker-colors button[aria-pressed='true'] {
+  outline: 1px solid var(--marker);
+  outline-offset: 3px;
+}
+.room-heading.floating {
+  position: absolute;
+  top: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 30px);
+  gap: 7px;
+  padding-inline: 10px;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.room-heading strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.room-heading > button:first-child {
+  display: flex;
+  color: var(--purple);
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+  flex: none;
+}
+.room-heading small {
+  color: #b1adbe;
+}
+.room-heading svg {
+  width: 17px;
+  height: 17px;
+}
+.selection-bar.floating {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.selection-bar.floating .icon {
+  flex: none;
+}
+@media (max-width: 600px) {
+  .room-heading.floating {
+    top: 63px;
+  }
+  .room-heading small {
+    display: none;
+  }
+}
