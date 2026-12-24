@@ -73,6 +73,7 @@ export function inputChanges(before, current) {
 
 /** @param {Run} run @param {import('../src/model').Connection=} receiver */
 export function sameModel(run, receiver) {
+  if (run.sourceOnly) return false
   if (!receiver) return true
   return (
     (run.protocol || 'h3') === (receiver.protocol || 'h3') &&
@@ -96,11 +97,13 @@ export function inspectTakes(graph, assets, runs, receiver) {
     const changes =
       current?.id === ORIGINAL
         ? originalChanges
-        : current?.run && input
+        : current?.run && !current.run.sourceOnly && input
           ? inputChanges(current.run.input, input)
           : []
     // A V0 reference records the local editing state, not a past model request.
-    const identical = versions.filter((v) => v.run && input && !inputChanges(v.run.input, input).length)
+    const identical = versions.filter(
+      (v) => v.run && !v.run.sourceOnly && input && !inputChanges(v.run.input, input).length,
+    )
     const matches = identical.filter((v) => v.run && sameModel(v.run, receiver))
     const repeat = matches.at(-1) || identical.at(-1)
     const otherModel = !!repeat && !matches.length
@@ -124,7 +127,7 @@ export function inspectTakes(graph, assets, runs, receiver) {
 
 /** @param {Run[]} runs @param {string} id @param {number} seed */
 export function freshSeed(runs, id, seed) {
-  const used = new Set(runs.filter((r) => r.nodeId === id).map((r) => r.input.seed))
+  const used = new Set(runs.filter((r) => r.nodeId === id && !r.sourceOnly).map((r) => r.input.seed))
   used.add(seed)
   let next = Math.floor(Math.random() * 2147483647)
   while (used.has(next)) next = (next + 1) % 2147483647

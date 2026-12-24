@@ -13,7 +13,19 @@ const sessionName = 'frameislet_session'
 const lifetime = 12 * 60 * 60 * 1000
 const retryWindow = 5 * 60 * 1000
 const isRole = (role) => role === 'admin' || role === 'member'
-const exposed = ({ id, username, role, disabled }) => ({ id, username, role, disabled })
+const exposed = ({ id, username, role, disabled, quotaMiB = 0 }) => ({
+  id,
+  username,
+  role,
+  disabled,
+  quotaMiB,
+})
+// Keep existing accounts unlimited until an administrator explicitly sets a limit.
+const validQuota = (value) =>
+  Number.isSafeInteger(value) && value >= 0 && Number.isSafeInteger(value * 1024 ** 2)
+function checkQuota(value) {
+  if (!validQuota(value)) fail('素材配额须为非负整数，单位 MiB，0 表示不限额')
+}
 const normalized = (s) => (typeof s === 'string' && s.length <= 160 ? s.trim().normalize('NFKC') : '')
 const keyOf = (s) => normalized(s).toLowerCase()
 const validName = (s) => /^[\p{L}\p{N}_.-]{2,48}$/u.test(s) && /[\p{L}\p{N}]/u.test(s)
@@ -41,6 +53,7 @@ function checkRows(rows) {
         validName(row.username) &&
         isRole(row.role) &&
         typeof row.disabled === 'boolean' &&
+        (row.quotaMiB === undefined || validQuota(row.quotaMiB)) &&
         typeof row.salt === 'string' &&
         /^[a-f0-9]{32}$/.test(row.salt) &&
         typeof row.digest === 'string' &&
@@ -267,32 +280,45 @@ export function createAccounts(root, env = process.env, onDisabled = () => {}) {
     authorize(req, true)
     const username = normalized(req.body?.username)
     const role = req.body?.role ?? 'member'
+    const { quotaMiB = 0 } = req.body || {}
+    checkQuota(quotaMiB)
     if (!validName(username)) fail('账号须为 2 到 48 个字符，使用文字、数字和 ._-，含至少一个文字或数字')
     if (!isRole(role)) fail('无效的账号角色')
     const data = await secret(req.body?.password)
     authorize(req, true)
     if (byName(keyOf(username))) fail('账号已存在', 409)
-    save([...rows, { id: randomUUID(), username, role, disabled: false, ...data }])
+    save([...rows, { id: randomUUID(), username, role, disabled: false, quotaMiB, ...data }])
     res.json({ users: list() })
   })
   router.post(usersPath + '/:id', async (req, res) => {
     const admin = authorize(req, true)
     const prev = lookup(req.params.id)
     if (!prev) fail('账号不存在', 404)
-    if (admin.id === prev.id) fail('不能在成员管理中修改自己，请使用个人修改密码', 409)
-    const { password, role, disabled, revoke: invalidate } = req.body || {}
+    const { password, role, disabled, revoke: invalidate, quotaMiB } = req.body || {}
+    const quotaOnly = quotaMiB !== undefined && Object.keys(req.body).length === 1
+    if (admin.id === prev.id && !quotaOnly)
+      fail('只能在成员管理中修改自己的素材配额，请在个人账号中改密', 409)
+    if (quotaMiB !== undefined) checkQuota(quotaMiB)
     if (role !== undefined && !isRole(role)) fail('无效的账号角色')
     if (disabled !== undefined && typeof disabled !== 'boolean') fail('无效的账号状态')
-    if (password === undefined && role === undefined && disabled === undefined && invalidate !== true)
+    if (
+      password === undefined &&
+      role === undefined &&
+      disabled === undefined &&
+      invalidate !== true &&
+      quotaMiB === undefined
+    )
       fail('未指定修改内容')
     const next = { ...prev }
+    if (quotaMiB !== undefined) next.quotaMiB = quotaMiB
     if (role !== undefined) next.role = role
     if (disabled !== undefined) next.disabled = disabled
     if (password !== undefined) Object.assign(next, await secret(password))
     authorize(req, true)
     if (lookup(prev.id) !== prev) fail('账号已变化，请刷新后重试', 409)
     save(rows.map((r) => (r === prev ? next : r)))
-    revoke(prev.id)
+    // Quota changes take effect on the next write, including in an ongoing import.
+    if (!quotaOnly) revoke(prev.id)
     if (next.disabled && !prev.disabled) onDisabled(prev.id)
     res.json({ users: list() })
   })

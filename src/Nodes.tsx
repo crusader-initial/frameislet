@@ -670,7 +670,7 @@ const takeDate = new Intl.DateTimeFormat(t('zh-CN', 'en-GB'), {
   hourCycle: 'h23',
 })
 const takeFacts = (v: ShotVersion) =>
-  v.run
+  v.run && !v.run.sourceOnly
     ? t('种子 ', 'Seed ') + v.run.input.seed + ' · ' + takeDate.format(v.run.created)
     : t('导入原片', 'Imported')
 
@@ -687,7 +687,7 @@ function TakeDetails({
 }) {
   if (peek) {
     const same = !peek.current && selected?.asset.id === peek.asset.id
-    const seed = selected?.run?.input.seed
+    const seed = selected?.run?.sourceOnly ? undefined : selected?.run?.input.seed
     return (
       <div className="take-details">
         <span className="take-peek">
@@ -701,7 +701,7 @@ function TakeDetails({
           </span>
         )}
         <div className="take-facts">
-          {peek.run ? (
+          {peek.run && !peek.run.sourceOnly ? (
             <>
               <span>
                 {t('种子', 'Seed')} {seed !== undefined && seed !== peek.run.input.seed && <em>{seed} → </em>}

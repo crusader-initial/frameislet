@@ -1,4 +1,5 @@
 import express from 'express'
+import { registerImportChunks } from './importChunks.mjs'
 import { createCatalog, createPresets } from './catalog.mjs'
 import { catalogUsage } from './catalogUsage.mjs'
 import { createQueue } from './queue.mjs'
@@ -7,22 +8,28 @@ import { registerTimeline } from './timeline.mjs'
 import { library } from './library.mjs'
 import { createStore, fail } from './store.mjs'
 import { createClient, createH3 } from './h3.mjs'
+import { withRenderTiming } from '../shared/renderTiming.mjs'
 import { createImages } from './images.mjs'
 
 export function createWorkspace(root, userId, hub) {
   const app = express.Router()
-  const store = createStore(root)
+  const store = createStore(root, () => hub.quotaMiB?.(userId) || 0)
   const { settings } = hub
   const lane = hub.dispatch?.workspace(userId, store)
   const images = createImages(root, store, hub.configRoot, lane)
-  let h3, queue
+  let h3, queue, pollInterval
   function connect() {
     h3?.close()
-    h3 = createH3(store, settings.config(), lane)
+    const config = settings.config()
+    pollInterval = config.interval
+    h3 = createH3(store, config, lane)
     queue = createQueue(store, h3)
   }
   connect()
   const runsFor = (id) => (lane ? lane.runs(store.projectRuns(id)) : store.projectRuns(id))
+  // Only an owner's personal view may include estimates from other projects.
+  // The shared view calls runsFor directly and receives no cross-project data.
+  const activityFor = (id) => withRenderTiming(runsFor(id), store.jobs.rows, pollInterval)
   const admin = (req, res, next) => {
     if (hub.dispatch && req.user?.role !== 'admin') fail('仅团队管理员可管理模型连接', 403)
     next()
@@ -76,7 +83,10 @@ export function createWorkspace(root, userId, hub) {
   app.post('/api/presets', (req, res) => res.json(presets.save(req.body)))
   app.post('/api/presets/remove', (req, res) => res.json(presets.remove(req.body)))
   const templates = library(root, store.allAssets)
-  app.get('/api/storage', (req, res) => res.json(storageReport(store, templates, catalog.list())))
+  app.get('/api/storage/quota', (_req, res) => res.json(store.quota()))
+  app.get('/api/storage', (_req, res) =>
+    res.json({ ...storageReport(store, templates, catalog.list()), quota: store.quota() }),
+  )
   app.post('/api/frame', async (req, res) => {
     const frame = await extractFrame(store, req.body)
     res.set({
@@ -139,14 +149,14 @@ export function createWorkspace(root, userId, hub) {
       catalog: entries,
       graph: store.publicGraph(graph),
       assets: store.allAssets(),
-      runs: runsFor(graph.id),
+      runs: activityFor(graph.id),
       busy: queue.busy(),
       queue: queue.current(),
     })
   })
   app.get('/api/jobs', (req, res) =>
     res.json({
-      runs: runsFor(req.query.project),
+      runs: activityFor(req.query.project),
       assets: store.allAssets(),
       busy: queue.busy(),
       queue: queue.current(),
@@ -185,6 +195,7 @@ export function createWorkspace(root, userId, hub) {
       res.json(await store.addAsset(req.body, name, result, req.query.expected))
     },
   )
+  registerImportChunks(app, root, store, hub)
   registerTimeline(app, store)
   app.use(
     '/media',

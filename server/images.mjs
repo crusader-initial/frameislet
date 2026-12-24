@@ -252,7 +252,7 @@ export function createImages(root, store, configRoot = root, lane) {
       return { id: job.id, asset }
     } catch (e) {
       // Suppress response bodies, headers, local paths and echoed credentials.
-      const known = e.status === 502
+      const known = e.status === 502 || e.status === 507
       const uncertain = !received || e.name === 'TimeoutError'
       const error = uncertain ? interrupted : known ? e.message : '图片未能保存，请检查本机素材目录或 FFmpeg'
       lane?.finish(job, 'image')
@@ -270,6 +270,7 @@ export function createImages(root, store, configRoot = root, lane) {
       () => {
         try {
           lane.assertEnabled()
+          store.checkQuota(1)
           if (job.receiver !== receiver()) fail('排队期间图像服务已变化，请重新检查连接。', 409)
           lane.begin(job)
           record(job)
@@ -336,6 +337,7 @@ export function createImages(root, store, configRoot = root, lane) {
     if (!config.enabled) fail('请先在模型连接中启用图像服务', 409)
     if (active) fail('已有图片生成中，请等待当前任务完成', 409)
     lane?.assertEnabled()
+    if (lane) store.checkQuota(1)
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     const job = {
       id,

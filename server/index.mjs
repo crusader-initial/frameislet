@@ -88,6 +88,7 @@ const hub = {
   settings,
   dispatch,
   configRoot,
+  quotaMiB: (id) => accounts?.get(id)?.quotaMiB || 0,
   checkUser(req) {
     if (team && accounts.identify(req)?.id !== req.user.id) fail('请重新登录', 401)
   },
@@ -138,7 +139,13 @@ if (team) {
   app.use('/api/team', express.json({ limit: '64kb' }), accounts.router)
   app.get('/api/team/usage', (req, res) => {
     const people = req.user.role === 'admin' ? accounts.list() : [req.user]
-    res.json(dispatch.usage(people))
+    const report = dispatch.usage(people)
+    for (const entry of report.users) {
+      const store = studios.get(entry.id)?.store
+      const limitBytes = hub.quotaMiB(entry.id) * 1024 ** 2 || null
+      entry.quota = store?.quota() || { usedBytes: 0, limitBytes, availableBytes: limitBytes }
+    }
+    res.json(report)
   })
 } else app.get('/api/team/session', (req, res) => res.json({ mode: 'personal', user: null, scope: '' }))
 

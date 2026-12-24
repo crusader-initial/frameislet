@@ -26,7 +26,9 @@ import { team, type TeamUser } from './team'
 type Person = Pick<TeamUser, 'id' | 'username'>
 type Share = NonNullable<typeof team.share>
 type Shares = { incoming: Share[]; outgoing: (Share & { memberId: string; member: string })[] }
-type Users = { users: TeamUser[] }
+type Member = TeamUser & { quotaMiB: number }
+type Users = { users: Member[] }
+type Quota = { usedBytes: number; limitBytes: number | null; availableBytes: number | null }
 type Usage = {
   slots: number
   active: number
@@ -38,6 +40,7 @@ type Usage = {
     seconds: number
     active: number
     waiting: number
+    quota: Quota
     position?: number
   })[]
 }
@@ -243,6 +246,37 @@ function duration(seconds: number) {
   return Math.floor(n / 3600) + t(' 小时 ', 'h ') + (Math.floor(n / 60) % 60) + t(' 分', 'm')
 }
 
+function bytes(n: number) {
+  const power = n < 1024 ? 0 : n < 1024 ** 2 ? 1 : n < 1024 ** 3 ? 2 : 3
+  return Number((n / 1024 ** power).toFixed(2)) + ' ' + ['B', 'KiB', 'MiB', 'GiB'][power]
+}
+
+function QuotaUsage({ quota }: { quota: Quota }) {
+  const { usedBytes, limitBytes, availableBytes } = quota
+  return (
+    <div className="tm-quota">
+      <small>
+        {t('素材空间', 'Media')} {bytes(usedBytes)} /{' '}
+        {limitBytes ? bytes(limitBytes) : t('不限额', 'Unlimited')}
+      </small>
+      {limitBytes && (
+        <>
+          <progress
+            value={Math.min(usedBytes, limitBytes)}
+            max={limitBytes}
+            aria-label={t('素材配额使用情况', 'Media quota used')}
+          />
+          <small>
+            {availableBytes === 0
+              ? t('配额已用完', 'Quota reached')
+              : bytes(availableBytes ?? 0) + t(' 可用', ' free')}
+          </small>
+        </>
+      )}
+    </div>
+  )
+}
+
 function UsagePanel() {
   const { data, info } = useRows(() => api<Usage>('team/usage'), 5000)
   const me = data?.users.find((u) => u.id === team.user?.id)
@@ -303,6 +337,7 @@ function UsagePanel() {
                     </div>
                   ))}
                 </dl>
+                {u.quota && <QuotaUsage quota={u.quota} />}
               </div>
             ))}
             {!data.users.length && <div className="tm-empty">{t('暂无生成记录', 'No jobs yet')}</div>}
@@ -490,16 +525,58 @@ function Sharing({
     </>
   )
 }
-type AccountChange = 'create' | 'password' | 'role' | 'disabled' | 'revoke'
+type AccountChange = 'create' | 'password' | 'role' | 'disabled' | 'revoke' | 'quota'
+
+function QuotaEditor({ member }: { member?: Member }) {
+  const [value, setValue] = useState(String(member?.quotaMiB ?? 0))
+  const { data, info } = useRows(async () =>
+    member ? ((await api<Usage>('team/usage')).users.find((u) => u.id === member.id)?.quota ?? null) : null,
+  )
+  return (
+    <>
+      {member && data === undefined && info}
+      {data && <QuotaUsage quota={data} />}
+      <label className="tm-field">
+        {t('素材配额（MiB，0 表示不限额）', 'Media quota in MiB (0 for unlimited)')}
+        <input
+          type="number"
+          name="quotaMiB"
+          required
+          min={0}
+          max={Math.floor(Number.MAX_SAFE_INTEGER / 1024 ** 2)}
+          step={1}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+        />
+      </label>
+      <p>
+        {t(
+          '1024 MiB = 1 GiB。按账号统计素材和生成结果，重复文件只计算一次。共享画布的上传计入所有者配额。',
+          '1024 MiB = 1 GiB. Includes uploads and renders, counted once per account. Shared canvas uploads count toward the owner’s quota.',
+        )}
+      </p>
+      {data && Number(value) > 0 && Number(value) * 1024 ** 2 <= data.usedBytes && (
+        <p className="tm-notice">
+          {t(
+            '新配额已用完。已有素材仍可使用，增加配额后才能上传新文件或发起生成。',
+            'This quota is already full. Existing files stay available. Increase the quota to upload new files or render.',
+          )}
+        </p>
+      )}
+    </>
+  )
+}
+
 function Members({ busy, run }: Action) {
   const { data, info, write } = useRows(() => api<Users>('team/users'))
   const [filter, search] = useState('')
-  const [edit, choose] = useState<{ user?: TeamUser; change: AccountChange }>()
+  const [edit, choose] = useState<{ user?: Member; change: AccountChange }>()
   const [role, select] = useState<TeamUser['role']>('member')
   const focus = edit?.user
   const op = edit?.change
   const titles = {
     create: t('创建账号', 'Create account'),
+    quota: t('调整配额', 'Set quota'),
     password: t('重置密码', 'Reset password'),
     role: focus?.role === 'admin' ? t('改为成员', 'Make member') : t('设为管理员', 'Make admin'),
     disabled: focus?.disabled ? t('启用账号', 'Enable account') : t('停用账号', 'Disable account'),
@@ -509,16 +586,19 @@ function Members({ busy, run }: Action) {
     e.preventDefault()
     const form = e.currentTarget
     run(async () => {
+      const quotaMiB = Number(field(form, 'quotaMiB'))
       const payload =
         op === 'create'
-          ? { username: field(form, 'username').trim(), password: field(form, 'password'), role }
-          : op === 'password'
-            ? { password: field(form, 'password') }
-            : op === 'disabled'
-              ? { disabled: !focus?.disabled }
-              : op === 'role'
-                ? { role: focus?.role === 'admin' ? 'member' : 'admin' }
-                : { revoke: true }
+          ? { username: field(form, 'username').trim(), password: field(form, 'password'), role, quotaMiB }
+          : op === 'quota'
+            ? { quotaMiB }
+            : op === 'password'
+              ? { password: field(form, 'password') }
+              : op === 'disabled'
+                ? { disabled: !focus?.disabled }
+                : op === 'role'
+                  ? { role: focus?.role === 'admin' ? 'member' : 'admin' }
+                  : { revoke: true }
       const response = await api<Users>(
         'team/users' + (focus ? '/' + encodeURIComponent(focus.id) : ''),
         payload,
@@ -578,6 +658,7 @@ function Members({ busy, run }: Action) {
             <p>{passwordNote}</p>
           </>
         )}
+        {(op === 'quota' || op === 'create') && <QuotaEditor member={focus} />}
         {((op === 'role' && focus?.role === 'member') || (op === 'create' && role === 'admin')) && (
           <p className="tm-notice">
             {t(
@@ -594,7 +675,7 @@ function Members({ busy, run }: Action) {
             )}
           </p>
         )}
-        {focus && !(op === 'disabled' && focus.disabled) && (
+        {focus && op !== 'quota' && !(op === 'disabled' && focus.disabled) && (
           <p className="tm-notice">
             {t(
               '此账号在所有设备上的会话都会失效，请提醒对方先保存工作。',
@@ -647,10 +728,14 @@ function Members({ busy, run }: Action) {
             <small>
               {roleName(u.role)} · {u.disabled ? t('已停用', 'Disabled') : t('已启用', 'Enabled')}
             </small>
+            <small>{u.quotaMiB ? bytes(u.quotaMiB * 1024 ** 2) : t('不限额', 'Unlimited')}</small>
           </span>
-          {u.id !== team.user?.id && (
-            <div className="tm-user-options">
-              {(['password', 'role', 'revoke', 'disabled'] as const).map((change) => (
+          <div className="tm-user-options">
+            <button type="button" onClick={() => choose({ user: u, change: 'quota' })}>
+              {titles.quota}
+            </button>
+            {u.id !== team.user?.id &&
+              (['password', 'role', 'revoke', 'disabled'] as const).map((change) => (
                 <button
                   key={change}
                   type="button"
@@ -668,8 +753,7 @@ function Members({ busy, run }: Action) {
                       : titles[change]}
                 </button>
               ))}
-            </div>
-          )}
+          </div>
         </div>
       ))}
       {users?.length === 0 && <p>{t('没有匹配的成员。', 'No matching members.')}</p>}

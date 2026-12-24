@@ -10,8 +10,10 @@ import { createSettings } from '../server/settings.mjs'
 import { describeRun, needsReview } from '../shared/generation.mjs'
 import { template, samples } from '../shared/graph.mjs'
 import { planQueue } from '../shared/queue.mjs'
+import { videoProtocols } from '../shared/protocols.mjs'
 
-function fake(t) {
+function fake(t, protocol = 'h3') {
+  const path = videoProtocols[protocol].path
   const root = mkdtempSync(join(tmpdir(), 'frameislet-recovery-'))
   const file = join(root, 'mock')
   writeFileSync(file, 'test fixture')
@@ -39,7 +41,7 @@ function fake(t) {
     projectRuns: () => store.jobs.rows,
   }
   const settings = createSettings(root, {}, () => store.jobs.rows)
-  settings.saveProfile({ base: 'http://example.invalid', name: 'Mock' })
+  settings.saveProfile({ base: 'http://example.invalid', name: 'Mock', protocol })
   const connection = settings.connection()
   const h = createH3(store, { ...settings.config(), interval: 2 })
   const queue = createQueue(store, h)
@@ -55,15 +57,19 @@ function fake(t) {
     if (action === 'GET /health') return Response.json({ status: 'ok' })
     if (action === 'GET /v1/models')
       return state.list === 200 ? Response.json({ data: [{ id: 'Mock' }] }) : reject(state.list)
-    if (action === 'POST /v1/videos') {
+    if (action === 'POST ' + path) {
       state.posts++
       if (state.create === 0) throw Error('offline')
       if (state.create !== 200) return reject(state.create, state.remoteId)
       return Response.json({ id: 'remote', status: 'queued' })
     }
-    if (action === 'GET /v1/videos/remote')
-      return state.poll === 200 ? Response.json({ status: 'completed' }) : reject(state.poll)
-    if (action === 'GET /v1/videos/remote/content')
+    if (action === 'GET ' + path + '/remote') {
+      const reply = state.nextPoll?.(store.jobs.rows[0]) ?? state.poll
+      if (typeof reply === 'object') return Response.json(reply)
+      if (typeof reply === 'string') return Response.json({ status: reply })
+      return reply === 200 ? Response.json({ status: 'completed' }) : reject(reply)
+    }
+    if (action === 'GET ' + path + '/remote/content')
       return state.download === 200 ? new Response(Buffer.from('0000ftyp')) : reject(state.download)
     throw Error('unexpected request ' + action)
   })
@@ -89,6 +95,156 @@ function fake(t) {
   }
   return { state, h, queue, store, settings, connection, submit, start, done }
 }
+
+test('只有成功的状态查询推进响应时间和次数，下载重试不改确认、查询和推理时间', async (t) => {
+  const { state, submit, done, h, connection } = fake(t)
+  const completed = {
+    status: 'completed',
+    inference_time_s: 1120.125,
+    peak_memory_mb: 79850,
+    stage_durations: { queue_wait_ms: 0.25, stage_0_gen_ms: 1119123.75, debug: 'ignore' },
+    debug: 'ignore',
+  }
+  const replies = ['queued', 'in_progress', 502, 'unknown', 'in_progress', completed]
+  const polls = []
+  state.nextPoll = ({ pollCount, lastPollAt, acceptedAt, startedAt }) => {
+    polls.push({ pollCount, lastPollAt, acceptedAt, startedAt })
+    return replies.shift()
+  }
+  state.download = 500
+  submit('timing')
+  const job = await done()
+  assert.equal(job.status, 'download_failed')
+  assert.equal(job.pollCount, 4)
+  assert.deepEqual(
+    polls.map((p) => p.pollCount),
+    [0, 1, 2, 2, 2, 3],
+  )
+  assert.equal(polls[0].lastPollAt, undefined)
+  assert.ok(polls.every((p) => p.acceptedAt === job.acceptedAt && p.acceptedAt >= job.created))
+  assert.equal(polls[1].startedAt, undefined)
+  assert.ok(polls[1].lastPollAt >= job.acceptedAt)
+  assert.equal(polls[2].lastPollAt, job.startedAt)
+  assert.deepEqual(polls[3], polls[2])
+  assert.deepEqual(polls[4], polls[2])
+  assert.equal(job.remoteCompletedAt, job.lastPollAt)
+  assert.ok(job.lastPollAt >= job.startedAt)
+  assert.deepEqual(job.metrics, {
+    inferenceSeconds: 1120.125,
+    peakMemoryMB: 79850,
+    queueMs: 0.25,
+    generationMs: 1119123.75,
+  })
+  const timing = ({ acceptedAt, startedAt, remoteCompletedAt, lastPollAt, pollCount, metrics }) => ({
+    acceptedAt,
+    startedAt,
+    remoteCompletedAt,
+    lastPollAt,
+    pollCount,
+    metrics,
+  })
+  const before = timing(job)
+  state.download = 200
+  h.resume(job.id, undefined, connection)
+  assert.equal((await done()).status, 'completed')
+  assert.deepEqual(timing(job), before)
+  assert.equal(state.posts, 1)
+  assert.equal(polls.length, 6)
+})
+
+test('H3 诊断仅采纳完成响应的有限数值，空字段、异常类型与超限值不影响成片', async (t) => {
+  const { state, submit, done } = fake(t)
+  const cases = [
+    [{}, undefined],
+    [{ inference_time_s: null, peak_memory_mb: true, stage_durations: null }, undefined],
+    [
+      {
+        inference_time_s: '10',
+        peak_memory_mb: -1,
+        stage_durations: { queue_wait_ms: [1], stage_0_gen_ms: {} },
+      },
+      undefined,
+    ],
+    [
+      {
+        inference_time_s: 1e15,
+        peak_memory_mb: 1e15,
+        stage_durations: { queue_wait_ms: 1e15, stage_0_gen_ms: 1e15 },
+      },
+      undefined,
+    ],
+    [
+      {
+        inference_time_s: 0,
+        peak_memory_mb: false,
+        stage_durations: { queue_wait_ms: 0, stage_0_gen_ms: -1 },
+      },
+      { inferenceSeconds: 0, queueMs: 0 },
+    ],
+  ]
+  for (const [i, [fields, expected]] of cases.entries()) {
+    const replies = [
+      { status: 'in_progress', inference_time_s: 8, peak_memory_mb: 2000 },
+      { status: 'completed', ...fields },
+    ]
+    state.nextPoll = () => replies.shift()
+    submit('metric' + i)
+    const job = await done()
+    assert.equal(job.status, 'completed')
+    assert.deepEqual(job.metrics, expected)
+    assert.equal(Object.hasOwn(job, 'metrics'), !!expected)
+  }
+})
+
+test('其他视频协议不解释 H3 专用耗时与峰值', async (t) => {
+  const { state, submit, done } = fake(t, 'frameislet-json')
+  state.poll = { status: 'completed', inference_time_s: 8, peak_memory_mb: 2000 }
+  submit('other')
+  const job = await done()
+  assert.equal(job.status, 'completed')
+  assert.equal(job.metrics, undefined)
+})
+
+test('已知任务恢复后沿用计数，旧记录只记录新响应，不伪造提交时间或累计次数', async (t) => {
+  const { state, submit, done, h, connection } = fake(t)
+  state.poll = 503
+  submit('legacy')
+  const job = await done()
+  assert.equal(job.status, 'paused')
+  assert.equal(job.lastPollAt, undefined)
+  assert.equal(job.pollCount, 0)
+  const acceptedAt = job.acceptedAt
+  state.nextPoll = () => {
+    state.nextPoll = undefined
+    return 'in_progress'
+  }
+  h.resume(job.id, undefined, connection)
+  assert.equal((await done()).status, 'paused')
+  assert.equal(job.pollCount, 1)
+  assert.equal(job.acceptedAt, acceptedAt)
+  assert.equal(job.lastPollAt, job.startedAt)
+  delete job.acceptedAt
+  delete job.pollCount
+  delete job.lastPollAt
+  state.poll = 200
+  h.resume(job.id, undefined, connection)
+  assert.equal((await done()).status, 'completed')
+  assert.ok(job.lastPollAt >= job.startedAt)
+  assert.equal(job.pollCount, undefined)
+  assert.equal(job.acceptedAt, undefined)
+  assert.equal(state.posts, 1)
+})
+
+test('服务明确返回失败状态也属于成功查询，提交本身不算轮询', async (t) => {
+  const { state, submit, done } = fake(t)
+  state.nextPoll = () => 'failed'
+  submit('failed')
+  const job = await done()
+  assert.equal(job.status, 'failed')
+  assert.equal(job.pollCount, 1)
+  assert.ok(job.lastPollAt >= job.acceptedAt)
+  assert.equal(job.remoteCompletedAt, undefined)
+})
 
 test('创建明确拒绝时队列允许手动重试，401/403/413/429 给出对应处理方式', async (t) => {
   const { state, start, queue, done } = fake(t)
@@ -118,6 +274,8 @@ test('同样的 HTTP 错误发生在轮询或下载时保护远端任务，明�
   const job = await done()
   assert.equal(job.status, 'uncertain')
   assert.equal(job.videoId, 'remote')
+  assert.equal(job.acceptedAt, undefined)
+  assert.equal(job.pollCount, 0)
   const end = () => h.endTracking({ projectId: 'scene', id: job.id, confirmed: true })
   assert.throws(end, { status: 409 })
   state.poll = 401
@@ -129,6 +287,8 @@ test('同样的 HTTP 错误发生在轮询或下载时保护远端任务，明�
   state.download = 413
   h.resume(job.id, undefined, connection)
   assert.equal((await done()).status, 'download_failed')
+  assert.equal(job.pollCount, 1)
+  assert.equal(job.acceptedAt, undefined)
   assert.throws(end, { status: 409 })
   assert.equal(state.posts, 1)
 })

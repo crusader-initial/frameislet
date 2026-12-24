@@ -402,6 +402,24 @@ body:has(.tm-login) {
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
+.tm-quota {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-variant-numeric: tabular-nums;
+}
+.tm-person .tm-quota {
+  grid-column: 1 / -1;
+  margin-top: 5px;
+}
+.tm-quota progress {
+  flex: 1 1 90px;
+  min-width: 0;
+  max-width: 100%;
+  height: 8px;
+  accent-color: var(--purple);
+}
 .tm-empty {
   display: flex;
   gap: 8px;

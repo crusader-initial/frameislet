@@ -19,3 +19,11 @@
 !scripts/demo.mjs
 scripts/episode.mjs
 public/samples
+
+!scripts/extension.mjs
+!extensions/
+!extensions/frameislet-import/
+!extensions/frameislet-import/*.js
+!extensions/frameislet-import/popup.html
+!extensions/frameislet-import/popup.css
+!extensions/frameislet-import/manifest.json

@@ -786,7 +786,7 @@ function Player({
                       {take.versions.map((v) => (
                         <option key={v.id} value={v.id}>
                           {takeLabel(v.label)}
-                          {v.run ? t(' · 种子 ', ' · Seed ') + v.run.input.seed : ''}
+                          {v.run && !v.run.sourceOnly ? t(' · 种子 ', ' · Seed ') + v.run.input.seed : ''}
                         </option>
                       ))}
                     </select>

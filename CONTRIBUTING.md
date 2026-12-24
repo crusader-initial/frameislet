@@ -40,6 +40,8 @@ node -e "console.log(require('node:crypto').createHash('sha256').update(JSON.str
 
 仅推送与 `package.json` 完全一致的版本标签（例如 `v1.14.0`）并通过所有检查后，发布任务才会使用仓库写权限创建 GitHub Release。该任务只下载已校验的源码包与摘要，不执行源码。分支推送、合并请求与手动运行均不会发布。确保仓库允许 Actions 创建 Release，不需要设置模型密钥。
 
+团队版增量包与迁移工具包由维护者另外上传。用 `npm run import:kit` 和 `npm run upgrade:kit` 生成文件，执行 `node scripts/upgrade-kit.mjs --verify`，复核包内文件和许可。提交前同步 `scripts/update.sh` 的目标版本与官方升级包 SHA-256。打标签后仅附加该版本的 `*-import-kit.zip`、`*-upgrade-from-1.18.0.tar.gz` 和相应两份校验文件，检查下载内容与脚本匹配。不要上传整个输出目录。
+
 GitHub 自动提供的仓库源码归档包含该标签下的所有跟踪文件。请只在公开源码仓库打标签，提交前先核对文件，不能依赖打包脚本替你筛选 Git 历史。
 
 ## 版本号

@@ -104,7 +104,6 @@ import {
   pack,
   shortName,
   upload,
-  unpack,
   withPairs,
   batchActive,
   type BatchRequest,
@@ -152,6 +151,7 @@ import type { CatalogEntry } from './model'
 const TeamPanel = lazy(() => import('./TeamPanel').then((m) => ({ default: m.TeamPanel })))
 const Login = lazy(() => import('./TeamPanel').then((m) => ({ default: m.Login })))
 const SharedViewer = lazy(() => import('./SharedViewer'))
+const ImportCenter = lazy(() => import('./ImportCenter'))
 const Storyboard = lazy(() => import('./Storyboard'))
 const Episode = lazy(() => import('./Episode'))
 const Catalog = lazy(() => import('./Catalog'))
@@ -330,7 +330,6 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   const [processing, showProcessing] = useState('')
   const flow = useReactFlow<Card>()
   const files = useRef<HTMLInputElement>(null)
-  const projectFile = useRef<HTMLInputElement>(null)
   const uploadTo = useRef<{ id?: string; point?: XYPosition }>({})
   const clipboard = useRef<{ g: Graph; ids: string[]; runs: Run[]; offset: number } | undefined>(undefined)
   const gesture = useRef<string>('')
@@ -783,40 +782,20 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       showProcessing('')
     }
   }
-  async function archive(file?: File) {
-    showProcessing(file ? t('正在导入工程…', 'Importing project…') : t('正在整理素材…', 'Preparing media…'))
+  async function archive() {
+    showProcessing(t('正在整理素材…', 'Preparing media…'))
     try {
       const progress = (n: number, total: number) =>
-        showProcessing(
-          (file ? t('正在导入', 'Importing ') : t('正在打包全部版本', 'Packaging all versions ')) +
-            ' · ' +
-            n +
-            ' / ' +
-            total,
-        )
-      if (file) {
-        await flush()
-        const imported = await unpack(file, assets, progress)
-        await load(
-          imported.id,
-          imported.repaired
-            ? t(
-                '已从工程包修复 ' + imported.repaired + ' 份缺失或损坏的素材',
-                'Restored ' + imported.repaired + ' missing or damaged media files from the archive.',
-              )
-            : undefined,
-        )
-      } else {
-        // A conflicted tab must still be able to export its unsaved edits.
-        const latest = await api<Activity>('jobs?project=' + graph.id)
-        await pack(live.current, latest, progress)
-        notify(
-          t(
-            '已开始下载。分享前请检查自定义标题、原素材名和历史提示词。',
-            'Download started. Review titles, original media names and prompt history before sharing.',
-          ),
-        )
-      }
+        showProcessing(t('正在打包全部版本', 'Packaging all versions') + ' · ' + n + ' / ' + total)
+      // A conflicted tab must still be able to export its unsaved edits.
+      const latest = await api<Activity>('jobs?project=' + graph.id)
+      await pack(live.current, latest, progress)
+      notify(
+        t(
+          '已开始下载。分享前请检查自定义标题、原素材名和历史提示词。',
+          'Download started. Review titles, original media names and prompt history before sharing.',
+        ),
+      )
     } catch (e) {
       notify(message(e))
     } finally {
@@ -1073,7 +1052,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     const g = live.current
     const take = takes.get(id)?.versions.find((v) => v.id === version)
     if (!take) return
-    if (take.run) return restoreShot(take.run, true)
+    if (take.run && !take.run.sourceOnly) return restoreShot(take.run, true)
     const copy = cloneSet(
       {
         ...g,
@@ -1097,6 +1076,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     notify(t('已用原片和当前输入创建试验分支。', 'Trial created with the original and current inputs.'))
   }
   function restoreShot(run: Run, trial = false) {
+    if (run.sourceOnly) return notify(t('导入成片没有原始生成参数', 'No render settings were imported.'))
     const { files, ...params } = run.input
     const reference = files.map((f) => getAsset(assets, f.id))
     if (reference.some((a) => !a))
@@ -1483,7 +1463,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     // Capture first. React Flow handles Enter on a focused node by changing
     // selection before window-level keyboard shortcuts run.
     function renderKey(e: KeyboardEvent) {
-      if (tab) return
+      if (tab || panel?.type === 'import') return
       if (
         e.key !== 'Enter' ||
         !(e.metaKey || e.ctrlKey) ||
@@ -1513,7 +1493,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       else notify(t('先选中一个生成节点', 'Select a render card first.'))
     }
     function keys(e: KeyboardEvent) {
-      if (tab) return
+      if (tab || panel?.type === 'import') return
       if (e.isComposing || e.defaultPrevented) return
       if (e.key === 'Escape') {
         if (frame && !panel && !menu && !action && !navigation && !isField(e.target)) exitRoom()
@@ -1582,7 +1562,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       e.preventDefault()
     }
     function paste(e: ClipboardEvent) {
-      if (tab) return
+      if (tab || panel?.type === 'import') return
       if (panel?.type === 'shot' && e.clipboardData?.files.length) {
         e.preventDefault()
         void importFiles(Array.from(e.clipboardData.files), panel.id)
@@ -1696,8 +1676,11 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                   {item(<FilePlus2 />, t('新建画布', 'New canvas'), () => open({ type: 'new' }))}
                   {item(<Pencil />, t('重命名画布', 'Rename canvas'), () => open({ type: 'rename' }))}
                   {item(<LayoutGrid />, t('从模板新建', 'From template'), () => open({ type: 'templates' }))}
-                  {item(<FolderOpen />, t('导入工程包', 'Import project'), () =>
-                    projectFile.current?.click(),
+                  {item(
+                    <FolderOpen />,
+                    t('导入中心', 'Import center'),
+                    () => open({ type: 'import' }),
+                    t('工程包 / CSV', 'ZIP / CSV'),
                   )}
                   <hr />
                   <div className="menu-caption">
@@ -1768,7 +1751,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                 () => void archive(),
                 t('含历史版本', 'All takes'),
               )}
-              {item(<FolderOpen />, t('导入工程包', 'Import project'), () => projectFile.current?.click())}
+              {item(<FolderOpen />, t('导入工程包', 'Import project'), () => open({ type: 'import' }))}
               {item(<Video />, t('下载单镜成片', 'Download shot'), () => {
                 const id = downloadOwner(graph)
                 const take = id && takes.get(id)?.current
@@ -1959,7 +1942,15 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         onDrop={(e) => {
           e.preventDefault()
           setHoverDrop(false)
-          if (!e.dataTransfer.files.length) return
+          if (!e.dataTransfer.files.length || panel?.type === 'import') return
+          if (
+            !shared &&
+            !panel &&
+            Array.from(e.dataTransfer.files).some((f) => /\.(zip|csv|json)$/i.test(f.name))
+          ) {
+            open({ type: 'import', files: Array.from(e.dataTransfer.files) })
+            return
+          }
           const target = (e.target as Element).closest('.react-flow__node')?.getAttribute('data-id')
           const dropped = graph.nodes.find((n) => n.id === target)
           if (
@@ -2420,6 +2411,12 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                     <Upload />
                     {t('上传素材', 'Upload media')}
                   </button>
+                  {!shared && (
+                    <button className="minor" onClick={() => open({ type: 'import' })}>
+                      <FolderOpen />
+                      {t('导入中心', 'Import center')}
+                    </button>
+                  )}
                   <button className="minor tm-private" onClick={() => open({ type: 'templates' })}>
                     <LayoutGrid />
                     {t('浏览模板', 'Browse templates')}
@@ -2608,11 +2605,13 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                 )
               return null
             })}
-            {panel.type === 'storyboard' ||
-            panel.type === 'episode' ||
-            panel.type === 'review' ||
-            panel.type === 'shot' ||
-            panel.type === 'timeline' ? null : ['frame', 'variants', 'snapshots', 'storage'].includes(
+            {panel.type === 'import' ? (
+              <ImportCenter initial={panel.files} close={back} target={{ flush, load, request: api }} />
+            ) : panel.type === 'storyboard' ||
+              panel.type === 'episode' ||
+              panel.type === 'review' ||
+              panel.type === 'shot' ||
+              panel.type === 'timeline' ? null : ['frame', 'variants', 'snapshots', 'storage'].includes(
                 panel.type,
               ) ? (
               <StudioTools
@@ -2713,16 +2712,6 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           accept=".png,.jpg,.jpeg,.webp,.mov,.mp4,.wav,.mp3"
           onChange={(e) => {
             void importFiles(Array.from(e.target.files || []), uploadTo.current.id, uploadTo.current.point)
-            e.target.value = ''
-          }}
-        />
-        <input
-          ref={projectFile}
-          type="file"
-          accept=".zip"
-          hidden
-          onChange={(e) => {
-            if (e.target.files?.[0]) void archive(e.target.files[0])
             e.target.value = ''
           }}
         />

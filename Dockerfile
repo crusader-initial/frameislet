@@ -8,7 +8,8 @@ FROM base AS build
 COPY --chown=node:node package*.json ./
 RUN npm ci --no-audit --no-fund
 COPY --chown=node:node tsconfig.json index.html ./
-COPY --chown=node:node scripts/demo.mjs scripts/
+COPY --chown=node:node scripts/demo.mjs scripts/extension.mjs scripts/
+COPY --chown=node:node extensions/frameislet-import/ extensions/frameislet-import/
 COPY --chown=node:node public/mark.svg public/
 COPY --chown=node:node shared/ shared/
 COPY --chown=node:node src/ src/

@@ -47,7 +47,7 @@ import { Button, Prompt, Studio, Thumb } from './Nodes'
 import { describeRun, needsReview, unresolvedRun, isPending, elapsedTime } from '../shared/generation.mjs'
 import { freshSeed } from '../shared/takes.mjs'
 import './takes.css'
-import { RunHelp } from './Generation'
+import { RunHelp, FinishedTiming } from './Generation'
 
 import { Settings } from './Settings'
 import ImageStudio from './ImageStudio'
@@ -59,6 +59,7 @@ import { Guide, EnglishGuide } from './Guide'
 import { changeLabels, language, statusLabel, t, takeLabel } from './language'
 import { Library } from './Workspace'
 const titles = {
+  import: t('导入中心', 'Import center'),
   storyboard: t('分镜表', 'Storyboard'),
   marker: t('颜色标签', 'Color label'),
   impact: t('引用与影响', 'Dependencies'),
@@ -472,6 +473,7 @@ function Version({
         <small>{new Date(run.created).toLocaleString(t('zh-CN', 'en-GB'), { hour12: false })}</small>
       </div>
       {!take && <RunHelp run={run} offline={offline} />}
+      <FinishedTiming run={run} />
       {run.videoId && (
         <div className="job-id">
           <span>
@@ -586,19 +588,30 @@ function Version({
           {run.model || t('服务默认模型', 'Default model')}
         </small>
       )}
-      <p className="full-prompt">{p.prompt}</p>
-      <div className="source-summary">
-        {p.files.map((f) => (
-          <button key={f.label} onClick={() => open({ type: 'media', id: f.id })} title={f.title}>
-            {f.label} · {f.title}
-          </button>
-        ))}
-      </div>
-      <small>
-        {p.ratio}　{p.duration}s　{p.steps}
-        {t(' 步　种子 ', ' steps · Seed ')}
-        {p.seed}
-      </small>
+      {run.sourceOnly ? (
+        <p>
+          {t(
+            '源平台未提供生成参数，可切换、对比或下载此版本。',
+            'No render settings were provided. You can select, compare or download this take.',
+          )}
+        </p>
+      ) : (
+        <>
+          <p className="full-prompt">{p.prompt}</p>
+          <div className="source-summary">
+            {p.files.map((f) => (
+              <button key={f.label} onClick={() => open({ type: 'media', id: f.id })} title={f.title}>
+                {f.label} · {f.title}
+              </button>
+            ))}
+          </div>
+          <small>
+            {p.ratio}　{p.duration}s　{p.steps}
+            {t(' 步　种子 ', ' steps · Seed ')}
+            {p.seed}
+          </small>
+        </>
+      )}
       <div className="row wrap">
         {node && (
           <Button
@@ -624,7 +637,7 @@ function Version({
             {node.data.finalized ? t('查看候选', 'Preview take') : t('使用该版本', 'Use take')}
           </button>
         )}
-        {node && (
+        {node && !run.sourceOnly && (
           <button
             className="minor"
             onClick={() => {
@@ -641,16 +654,18 @@ function Version({
             {t('复用参数', 'Reuse settings')}
           </button>
         )}
-        <button
-          className="minor"
-          title={t(
-            '从本次的完整提示词、参考素材和参数创建新的镜头，不自动生成',
-            'Create a shot with the full prompt, references and settings from this job. Rendering stays manual.',
-          )}
-          onClick={() => restoreShot(run)}
-        >
-          {t('还原为新镜头', 'Restore as new shot')}
-        </button>
+        {!run.sourceOnly && (
+          <button
+            className="minor"
+            title={t(
+              '从本次的完整提示词、参考素材和参数创建新的镜头，不自动生成',
+              'Create a shot with the full prompt, references and settings from this job. Rendering stays manual.',
+            )}
+            onClick={() => restoreShot(run)}
+          >
+            {t('还原为新镜头', 'Restore as new shot')}
+          </button>
+        )}
         {asset && (
           <Button title={t('下载本版本', 'Download take')} onClick={() => download(asset.url, asset.name)}>
             <ArrowDownToLine />

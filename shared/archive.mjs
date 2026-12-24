@@ -15,6 +15,32 @@ import { changeToken, recordOriginals } from './takes.mjs'
 
 // The package contains completed takes in newest-first order. Remote job IDs,
 // endpoints, errors and resumable state never cross the package boundary.
+// A video from another editor may have no historical request at all. Use a
+// distinct, non-submittable record; never substitute the shot's current draft.
+export function sourceOnlyTake() {
+  return {
+    sourceOnly: true,
+    model: '导入成片',
+    input: { files: [], prompt: '', ratio: '', duration: 0, steps: 0, seed: 0 },
+  }
+}
+function readSourceOnly(version) {
+  const { input } = version
+  if (
+    version.sourceOnly !== true ||
+    version.trial !== undefined ||
+    !Array.isArray(input?.files) ||
+    input.files.length ||
+    input.prompt !== '' ||
+    input.ratio !== '' ||
+    input.duration !== 0 ||
+    input.steps !== 0 ||
+    input.seed !== 0
+  )
+    throw Error('导入成片不能包含未经验证的生成参数或试片信息')
+  return sourceOnlyTake()
+}
+
 function copyInput(input, resolve) {
   if (!Array.isArray(input?.files) || typeof input.prompt !== 'string') throw Error('缺少版本参数')
   const { prompt, ratio, duration, steps, seed } = input
@@ -170,11 +196,10 @@ export function portableProject(source, assets, runs, order = source.shotOrder |
       const id = 'take-' + (i + 1)
       ids.set(r.id, { id, nodeId: r.nodeId })
       const assetId = include(r.assetId)
+      const take = { id, nodeId: r.nodeId, assetId, created: r.created }
+      if (r.sourceOnly) return { ...take, ...readSourceOnly(r) }
       return {
-        id,
-        nodeId: r.nodeId,
-        assetId,
-        created: r.created,
+        ...take,
         model: r.model,
         input: copyInput(r.input, include),
         ...exportTrial(r, groups),
@@ -256,13 +281,12 @@ export function remapPackage(doc, ids) {
     doc.version === 1
       ? []
       : doc.versions.map((v) => {
+          const take = { id: v.id, nodeId: v.nodeId, created: v.created, assetId: resolve(v.assetId) }
+          if (v.sourceOnly !== undefined) return { ...take, ...readSourceOnly(v) }
           const input = copyInput(v.input, resolve)
           return {
-            id: v.id,
-            nodeId: v.nodeId,
-            created: v.created,
+            ...take,
             model: v.model,
-            assetId: resolve(v.assetId),
             input,
             ...importTrial(v, input, groups),
           }
@@ -300,9 +324,12 @@ export function restoreProject({ graph: source, versions, timelineOrder: order }
       (v.model !== undefined && typeof v.model !== 'string')
     )
       throw Error('工程包的成片版本无效')
-    const input = copyInput(v.input, (id) => id)
-    const problem = check(input, assets)
-    if (problem) throw Error('历史版本的参考无效，' + problem)
+    const source = v.sourceOnly === undefined ? undefined : readSourceOnly(v)
+    const input = source?.input ?? copyInput(v.input, (id) => id)
+    if (!source) {
+      const problem = check(input, assets)
+      if (problem) throw Error('历史版本的参考无效，' + problem)
+    }
     const run = {
       id: uid(),
       projectId: graph.id,
@@ -313,7 +340,7 @@ export function restoreProject({ graph: source, versions, timelineOrder: order }
       status: 'completed',
       progress: 100,
       input,
-      ...importTrial(v, input, groups, kinds),
+      ...(source || importTrial(v, input, groups, kinds)),
     }
     ids.set(v.id, run)
     return run

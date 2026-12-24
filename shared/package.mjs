@@ -113,3 +113,15 @@ export async function readPackage(file, save, progress = (_current, _total) => {
     return remapPackage(doc, ids)
   })
 }
+
+// Same validation as readPackage, but without verifying or sending any bytes.
+export function inspectProject(file) {
+  return withPackage(file, false, (doc, entries) => ({
+    ...doc,
+    media: doc.media.map((m) => ({
+      ...m,
+      path: 'media/' + m.id,
+      size: entries.get('media/' + m.id).uncompressedSize,
+    })),
+  }))
+}

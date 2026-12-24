@@ -9,6 +9,22 @@ import { defaultBase, normalizeBase } from './settings.mjs'
 
 export const pending = (job) =>
   ['submitting', 'queued', 'in_progress', 'downloading', 'retrying'].includes(job.status)
+
+// Only retain known numeric diagnostics from a completed H3 response. Ignore
+// implausible values without rejecting the render or persisting vendor payloads.
+function h3Metrics(data) {
+  const metrics = {}
+  const add = (name, value, max) => {
+    if (Number.isFinite(value) && value >= 0 && value <= max) metrics[name] = value
+  }
+  const day = 24 * 60 * 60
+  add('inferenceSeconds', data.inference_time_s, day)
+  add('peakMemoryMB', data.peak_memory_mb, 4 * 1024 * 1024)
+  add('queueMs', data.stage_durations?.queue_wait_ms, day * 1000)
+  add('generationMs', data.stage_durations?.stage_0_gen_ms, day * 1000)
+  return Object.keys(metrics).length ? metrics : undefined
+}
+
 export function createClient({ base = defaultBase, key = '', model = '', protocol = 'h3' } = {}) {
   const adapter = videoAdapter(protocol)
   base = normalizeBase(base)
@@ -55,6 +71,8 @@ export function createClient({ base = defaultBase, key = '', model = '', protoco
         ),
         {
           httpStatus: response.status,
+          // A successful status lookup can report a terminal model failure.
+          reportedFailure: response.ok && data?.status === 'failed',
           retryAfter: Number.isSafeInteger(delay) && delay > 0 ? delay : undefined,
           terminal:
             data?.status === 'failed' ||
@@ -199,6 +217,14 @@ export function createH3(
       setTimeout(() => poll(job, errors), delay),
     )
   }
+  function observed(job, now = Date.now()) {
+    // Legacy jobs have no trustworthy total. Never infer polls from elapsed time.
+    const count = job.pollCount
+    return {
+      lastPollAt: now,
+      ...(Number.isSafeInteger(count) && count >= 0 ? { pollCount: count + 1 } : {}),
+    }
+  }
   async function poll(job, errors) {
     timers.delete(job.id)
     if (closed || !pending(job)) return
@@ -208,11 +234,14 @@ export function createH3(
       // only fetch the original bytes. Never turn a missing file into a new job.
       const data = job.remoteComplete ? { status: 'completed' } : await request(path)
       if (closed) return
+      const now = Date.now()
       if (data.status === 'completed') {
+        const metrics = protocol === 'h3' && !job.remoteComplete ? h3Metrics(data) : undefined
         update(job, {
           status: 'downloading',
           remoteComplete: true,
-          remoteCompletedAt: job.remoteComplete ? job.remoteCompletedAt : Date.now(),
+          ...(job.remoteComplete ? {} : { ...observed(job, now), remoteCompletedAt: now }),
+          ...(metrics ? { metrics } : {}),
           progress: 100,
           error: '',
         })
@@ -224,7 +253,8 @@ export function createH3(
         if (!['queued', 'in_progress'].includes(data.status)) throw Error('未知任务状态 ' + data.status)
         update(job, {
           status: data.status,
-          startedAt: job.startedAt ?? (data.status === 'in_progress' ? Date.now() : undefined),
+          ...observed(job, now),
+          startedAt: job.startedAt ?? (data.status === 'in_progress' ? now : undefined),
           progress: Number(data.progress) || 0,
           error: '',
         })
@@ -242,7 +272,11 @@ export function createH3(
           : terminal
             ? 'failed'
             : 'paused'
-      update(job, { status, error: redact(e.message) })
+      update(job, {
+        status,
+        ...(e.reportedFailure && !job.remoteComplete ? observed(job) : {}),
+        error: redact(e.message),
+      })
       if (retry) schedule(job, Math.max(interval * (errors + 1), (e.retryAfter || 0) * 1000), errors + 1)
     }
   }
@@ -257,10 +291,11 @@ export function createH3(
       const init = await adapter.prepare({ input: job.input, files, model, pathFor: store.pathFor })
       if (closed) return
       lane?.assertEnabled()
+      if (lane) store.checkQuota(1)
       sent = true
       const data = await request(adapter.path, init, false, 120000)
       if (!validId(data.id) || data.id !== redact(data.id)) throw Error('服务没有返回有效的任务 ID')
-      update(job, { videoId: data.id, status: 'queued' })
+      update(job, { videoId: data.id, status: 'queued', acceptedAt: Date.now() })
       schedule(job, 0)
     } catch (e) {
       const unknown = sent && !e.terminal
@@ -313,6 +348,7 @@ export function createH3(
     const previous = jobs.rows.find((j) => j.id === id)
     if (previous) return previous
     lane?.assertEnabled()
+    if (lane) store.checkQuota(1)
     if (!batch) checkConnection(stamp)
     const running = jobs.rows.filter(pending)
     if (
@@ -371,6 +407,7 @@ export function createH3(
           .map((j) => j.created + 1),
       ),
       ...(lane ? { status: 'queued', teamWaiting: true } : { status: 'submitting' }),
+      pollCount: 0,
       progress: 0,
       input,
     })

@@ -106,9 +106,16 @@ export type TrialCell = {
   imageLabel?: string
 }
 export type Run = {
+  sourceOnly?: boolean
   teamWaiting?: boolean
   teamPosition?: number
   cell?: TrialCell
+  acceptedAt?: number
+  lastPollAt?: number
+  pollCount?: number
+  metrics?: { inferenceSeconds?: number; peakMemoryMB?: number; queueMs?: number; generationMs?: number }
+  teamMs?: number
+  timing?: { at: number; interval: number; sample?: { basis: string; count: number; ms: number } }
   startedAt?: number
   remoteCompletedAt?: number
   id: string
@@ -215,6 +222,7 @@ export type Health = {
   changed?: boolean
 }
 export type Panel =
+  | 'import'
   | 'marker'
   | 'presets'
   | 'impact'
@@ -246,6 +254,7 @@ export type Panel =
   | 'prompt'
   | 'new'
 export type Overlay = {
+  files?: File[]
   preset?: { prompt: string; start: number; end: number }
   imageSetup?: boolean
   desk?: 'unknown' | 'all' | 'pending' | 'gap' | 'final' | 'changed' | 'issue'
@@ -291,14 +300,21 @@ export const kindName = {
   generate: '视频生成',
   result: '生成结果',
 }
-export async function api<T>(path: string, body?: unknown, keepalive = false): Promise<T> {
+export async function api<T>(
+  path: string,
+  body?: unknown,
+  keepalive = false,
+  transferSignal?: AbortSignal,
+): Promise<T> {
   const file = body instanceof Blob
   const request = await teamFetch(
     '/api/' + path,
     body === undefined
-      ? path.startsWith('jobs?') || path.startsWith('images/')
-        ? { signal: AbortSignal.timeout(10000) }
-        : {}
+      ? transferSignal
+        ? { signal: transferSignal }
+        : path.startsWith('jobs?') || path.startsWith('images/')
+          ? { signal: AbortSignal.timeout(10000) }
+          : {}
       : {
           method: 'POST',
           signal:
@@ -306,7 +322,7 @@ export async function api<T>(path: string, body?: unknown, keepalive = false): P
               ? AbortSignal.timeout(15000)
               : path === 'images'
                 ? AbortSignal.timeout(170000)
-                : undefined,
+                : transferSignal,
           headers: {
             'X-Canvas': '1',
             'Content-Type': file ? 'application/octet-stream' : 'application/json',

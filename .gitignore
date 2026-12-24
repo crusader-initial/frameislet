@@ -42,3 +42,9 @@ scripts/episode.mjs
 
 # Only the reviewed public demo may be tracked
 !docs/preview.png
+
+# Local offline updates and private team backups
+.frameislet-backups/
+.frameislet-updates/
+team-before-upgrade.*/
+team-backup-*.tar.gz

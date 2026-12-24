@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>画布迁移助手 · 帧屿</title>
+    <link rel="stylesheet" href="popup.css" />
+    <script type="module" src="popup.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap mast">
+        <strong><span class="brand">帧</span>帧屿 <small>FrameIslet</small></strong
+        ><span>本机整理 · 不自动上传</span>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="intro">
+        <div>
+          <h1>整理画布 <span id="source">通用</span></h1>
+          <p id="sourceHint">请选择已有素材，或手动录入分镜。</p>
+        </div>
+        <button id="scan" class="primary" disabled>读取可见卡片</button>
+      </div>
+      <div class="progress">
+        <div id="notice" role="status" aria-live="polite"></div>
+        <button id="cancel" hidden>停止后续读取</button>
+      </div>
+      <div class="layout">
+        <section aria-label="卡片预览">
+          <div class="tools">
+            <input
+              id="filter"
+              type="search"
+              placeholder="筛选镜号、名称或内容"
+              aria-label="筛选镜号、名称或内容"
+            />
+            <button id="newShot">＋ 镜头</button>
+            <button id="newText">＋ 文本</button>
+            <button id="local">＋ 本地素材</button>
+            <input
+              hidden
+              id="localFiles"
+              type="file"
+              accept=".png,.jpg,.jpeg,.webp,.mp4,.mov,.mp3,.wav"
+              multiple
+            />
+          </div>
+          <div class="smallrow">
+            <span id="count">0 张卡片</span><button id="all">全选当前</button
+            ><button id="none">取消当前</button>
+          </div>
+          <div id="cards"></div>
+          <div id="empty">
+            <b>从原画布开始</b>
+            <p>
+              将需要的卡片移入源页面的可见范围，再点「读取可见卡片」。也可以在源页面选中文字，或在这里手动添加。
+            </p>
+          </div>
+        </section>
+        <aside>
+          <section class="panel">
+            <h2>导出预览</h2>
+            <label>画布名称<input id="name" maxlength="95" value="迁移画布" /></label>
+            <dl id="summary"></dl>
+            <p>仅导出勾选内容。按列表顺序排列镜头、参考与版本。识别不到时，时长和画幅默认 5 秒、9:16。</p>
+            <label class="check"><input type="checkbox" id="position" />保留屏幕位置（缩放后可能重叠）</label>
+            <button id="read" disabled>读取勾选的页面素材</button>
+            <p>
+              只尝试匿名读取当前页面可见的同源素材，每份最多 16 MiB。跨域、需登录或过大的素材请补本地原件。
+            </p>
+            <div class="warn">
+              未渲染内容、连线、分组和历史版本需要手动核对或补充。导出前请检查是否包含不宜分享的内容。
+            </div>
+            <label class="check" id="acceptWrap" hidden
+              ><input type="checkbox" id="accept" />允许缺失素材仅保留占位名称</label
+            >
+            <button id="save" class="primary" disabled>下载通用迁移包</button>
+          </section>
+          <section class="panel">
+            <h2>在帧屿中导入</h2>
+            <p>
+              登录自己的工作区，点击画布名称 → 导入中心，选择刚下载的
+              ZIP，核对预览后确认导入。需要保存完整副本时，再从帧屿导出工程包。
+            </p>
+            <label
+              >帧屿地址（可选）<input id="endpoint" type="url" placeholder="https://studio.example.com"
+            /></label>
+            <button id="open">打开帧屿</button>
+            <p>只打开站点，不传递工程或登录信息。</p>
+          </section>
+        </aside>
+      </div>
+    </main>
+  </body>
+</html>

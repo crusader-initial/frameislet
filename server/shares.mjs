@@ -195,7 +195,10 @@ export function createShares(root, accounts, workspace, settings) {
       if (accounts.identify(req)?.id !== req.user.id) fail('会话已失效', 401)
       const grant = access(req, id, true)
       const { store } = workspace(grant.ownerId)
-      const asset = await store.addAsset(req.body, name)
+      const asset = await store.addAsset(req.body, name).catch((error) => {
+        if (error.status === 507) fail('画布所有者的素材配额不足，请联系所有者或团队管理员。', 507)
+        throw error
+      })
       if (accounts.identify(req)?.id !== req.user.id) fail('会话已失效', 401)
       const current = access(req, id, true)
       if (!current.uploaded.includes(asset.id))

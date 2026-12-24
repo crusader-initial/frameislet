@@ -42,7 +42,7 @@ export function comparisonVersions(graph, assets, runs, id) {
     versions.push({
       key: 'run-' + run.id,
       asset: videos.get(run.assetId),
-      run,
+      run: run.sourceOnly ? undefined : run,
       versionId: run.id,
       owner: run.nodeId,
       resultId: result?.id,

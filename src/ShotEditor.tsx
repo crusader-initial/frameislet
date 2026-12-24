@@ -281,7 +281,7 @@ export default function ShotEditor({
                       {v.favorite ? '★ ' : ''}
                       {takeLabel(v.label)}
                       {v.finalized ? t(' · 定稿', ' · Final') : ''}
-                      {v.run ? t(' · 种子 ', ' · Seed ') + v.run.input.seed : ''}
+                      {v.run && !v.run.sourceOnly ? t(' · 种子 ', ' · Seed ') + v.run.input.seed : ''}
                     </option>
                   ))}
                 </select>

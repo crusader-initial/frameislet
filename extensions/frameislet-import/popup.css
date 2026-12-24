@@ -1,0 +1,296 @@
+:root {
+  font:
+    14px/1.55 system-ui,
+    'PingFang SC',
+    sans-serif;
+  color: #192c32;
+  background: #f4f7f6;
+  --muted: #52666b;
+  --line: #d3dfdc;
+  --brand: #06634f;
+}
+* {
+  box-sizing: border-box;
+}
+body,
+dl,
+dd,
+p,
+h1,
+h2 {
+  margin: 0;
+}
+header {
+  border-bottom: 1px solid var(--line);
+  background: #fff;
+}
+.wrap {
+  max-width: 1210px;
+  margin: auto;
+  padding: 0 26px;
+}
+.mast,
+.intro,
+.tools,
+.smallrow,
+.top,
+.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.mast,
+.intro {
+  justify-content: space-between;
+}
+.mast {
+  height: 64px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.mast strong {
+  font-size: 18px;
+  color: #142f30;
+}
+.brand {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 10px;
+  background: var(--brand);
+  color: #fff;
+  margin-right: 10px;
+}
+.mast small {
+  font-weight: 500;
+  font-size: 14px;
+}
+.intro {
+  padding: 28px 0;
+}
+h1 {
+  font-size: 26px;
+  letter-spacing: -0.03em;
+  margin-bottom: 4px;
+}
+#source {
+  color: var(--brand);
+  background: #d9efe7;
+  font-size: 13px;
+  padding: 4px 10px;
+  border-radius: 18px;
+  vertical-align: middle;
+  letter-spacing: normal;
+}
+h2 {
+  font-size: 17px;
+}
+p,
+.smallrow,
+dt {
+  color: var(--muted);
+  font-size: 13px;
+}
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 330px;
+  gap: 26px;
+  padding-bottom: 50px;
+}
+.panel,
+.row,
+#empty {
+  background: white;
+  border: 1px solid var(--line);
+  padding: 18px;
+  border-radius: 15px;
+  margin-bottom: 14px;
+}
+.panel,
+.row {
+  display: grid;
+  gap: 13px;
+}
+#empty {
+  text-align: center;
+  padding: 64px 18%;
+  border-style: dashed;
+}
+#empty b {
+  font-size: 18px;
+}
+#empty p {
+  margin-top: 10px;
+}
+input,
+textarea,
+select,
+button {
+  font: inherit;
+  color: inherit;
+  background: #fff;
+  padding: 8px 11px;
+  border: 1px solid #bfcecc;
+  border-radius: 8px;
+  min-width: 0;
+}
+input:not([type='checkbox']),
+select,
+textarea {
+  width: 100%;
+}
+input[type='checkbox'] {
+  accent-color: var(--brand);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex-shrink: 0;
+}
+textarea {
+  resize: vertical;
+  min-height: 80px;
+}
+button {
+  cursor: pointer;
+  white-space: nowrap;
+  font-weight: 550;
+}
+button:hover:not(:disabled) {
+  border-color: var(--brand);
+  color: var(--brand);
+  background: #edfbf6;
+}
+button:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+button.primary {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+  padding: 10px 16px;
+}
+button.primary:hover:not(:disabled) {
+  color: white;
+  background: #064b40;
+}
+:focus-visible {
+  outline: 3px solid #53b6a6;
+  outline-offset: 2px;
+}
+label {
+  display: grid;
+  gap: 4px;
+  color: #42595f;
+  font-size: 13px;
+  min-width: 0;
+}
+label input,
+label select,
+label textarea {
+  font-size: 14px;
+  color: #192c32;
+}
+dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 5px;
+}
+dd {
+  text-align: right;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.smallrow {
+  margin: 9px 0;
+}
+.smallrow span {
+  flex: 1;
+}
+.smallrow button,
+.top button {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--brand);
+  font-size: 13px;
+  padding: 4px 6px;
+}
+.top select,
+.top b {
+  width: 86px;
+  flex-shrink: 0;
+}
+.top b {
+  color: var(--brand);
+  font-size: 13px;
+}
+.top input[type='text'],
+.tools input {
+  flex: 1;
+}
+.fields {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr));
+}
+.row.omit {
+  background: #edf2f1;
+}
+.warn,
+#notice {
+  border-radius: 9px;
+  font-size: 13px;
+  background: #fff4d9;
+  color: #775022;
+  padding: 12px;
+}
+.progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: sticky;
+  z-index: 1;
+  top: 6px;
+}
+#notice:not(:empty) {
+  flex: 1;
+  margin-bottom: 16px;
+  box-shadow: 0 2px 8px #122f2d12;
+  overflow-wrap: anywhere;
+}
+.smallrow img {
+  width: 76px;
+  height: 68px;
+  object-fit: contain;
+  background: #eff5f3;
+  border-radius: 8px;
+}
+#notice:not(.failure) {
+  background: #d9efe7;
+  color: #064b40;
+}
+#notice:empty,
+[hidden] {
+  display: none !important;
+}
+@media (max-width: 820px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .intro,
+  .tools,
+  .top {
+    flex-wrap: wrap;
+  }
+  .tools input {
+    flex-basis: 100%;
+  }
+  .wrap {
+    padding-inline: 14px;
+  }
+  .mast small {
+    display: none;
+  }
+}
+.smallrow span {
+  overflow-wrap: anywhere;
+}

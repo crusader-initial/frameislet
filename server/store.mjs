@@ -39,7 +39,7 @@ const formats = {
   wav: ['audio/wav'],
   mp3: ['audio/mpeg'],
 }
-export function createStore(root) {
+export function createStore(root, quotaMiB = () => 0) {
   root = resolve(root)
   const media = join(root, 'media')
   mkdirSync(media, { recursive: true })
@@ -131,7 +131,7 @@ export function createStore(root) {
   ]
   const pathFor = (a) =>
     samples.some((s) => s.id === a.id) ? resolve('public/samples', a.name) : join(media, a.filename)
-  function saveProject(g, revision, importedRuns, editing = false) {
+  function saveProject(g, revision, importedRuns, editing = false, importKey) {
     validateGraph(g)
     const available = new Map(allAssets().map((a) => [a.id, a.kind]))
     let reviewedRuns
@@ -167,17 +167,27 @@ export function createStore(root) {
       revision: revision + 1,
       updated: Date.now(),
       importedRuns: current?.importedRuns ?? importedRuns,
+      importKey: current?.importKey ?? importKey,
     }
     if (editing && current && current.nodes.length) snapshots.checkpoint(current)
     projects.save(clean)
     return publicGraph(clean)
   }
-  function publicGraph({ importedRuns, ...graph }) {
+  function publicGraph({ importedRuns, importKey, ...graph }) {
     return graph
   }
   function importProject(body) {
+    const key = body?.importKey
+    if (key !== undefined) {
+      if (typeof key !== 'string' || !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/.test(key))
+        fail('导入编号无效，请重新选择工程')
+      // A response may be lost after the atomic file rename. A retry of that
+      // import must not duplicate the graph or overwrite edits made since.
+      const committed = projects.rows.find((project) => project.importKey === key)
+      if (committed) return publicGraph(committed)
+    }
     const { graph, restored } = restoreProject(body, allAssets())
-    return saveProject(graph, 0, restored)
+    return saveProject(graph, 0, restored, false, key)
   }
   if (!projects.rows.length && !storageIssues.some((file) => file.startsWith('projects/')))
     saveProject(
@@ -214,6 +224,38 @@ export function createStore(root) {
     }
     return verified
   }
+  // Quotas cover indexed, content-addressed media, excluding built-in samples.
+  // A missing file retains its reservation so repair does not charge it twice.
+  function reservedBytes(a) {
+    if (!a) return 0
+    if (Number.isSafeInteger(a.size) && a.size >= 0) return a.size
+    return statSync(pathFor(a), { throwIfNoEntry: false })?.size || 0
+  }
+  function quota() {
+    const limitBytes = quotaMiB() * 1024 ** 2 || null
+    const usedBytes = assets.rows.reduce((total, a) => total + reservedBytes(a), 0)
+    return {
+      usedBytes,
+      limitBytes,
+      availableBytes: limitBytes === null ? null : Math.max(0, limitBytes - usedBytes),
+    }
+  }
+  function checkQuota(size, id) {
+    if (!Number.isSafeInteger(size) || size < 0) fail('无效的素材大小')
+    if (!quotaMiB()) return
+    const added = size - reservedBytes(id && assets.rows.find((a) => a.id === id))
+    if (added <= 0) return
+    const { availableBytes } = quota()
+    if (added > availableBytes) {
+      const message =
+        '素材配额不足，当前剩余 ' +
+        availableBytes.toLocaleString('en-US') +
+        ' 字节。请联系团队管理员增加配额后重试。'
+      // Polling a completed job again cannot fix this. A member can resume
+      // downloading the same job manually after the admin raises the quota.
+      throw Object.assign(new Error(message), { status: 507, terminal: true })
+    }
+  }
   async function addAsset(buffer, name, generated = false, expected = undefined) {
     const ext = name
       .split('.')
@@ -235,6 +277,7 @@ export function createStore(root) {
       if (existing.kind !== kind || existing.mime !== mime) fail('文件扩展名和已保存的同一素材不同')
       if (await intact(existing)) return existing
     }
+    checkQuota(buffer.length, id)
     const temp = join(media, uid() + '.' + ext)
     writeFileSync(temp, buffer, { mode: 0o600 })
     try {
@@ -292,6 +335,9 @@ export function createStore(root) {
       // Parallel candidates may finish with identical content.
       const known = assets.rows.find((a) => a.id === id)
       if (known && known !== existing && (await intact(known))) return known
+      // Other uploads and quota edits can finish while ffprobe is running.
+      // Keep this last check, rename and metadata write synchronous together.
+      checkQuota(buffer.length, id)
       renameSync(temp, path)
       if (existing)
         return assets.save({
@@ -332,6 +378,8 @@ export function createStore(root) {
     publicGraph,
     pathFor,
     verifyAssets,
+    quota,
+    checkQuota,
     addAsset,
   }
 }

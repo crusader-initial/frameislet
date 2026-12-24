@@ -1,5 +1,6 @@
 import { statusLabel, t, takeLabel } from './language'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { timingStatus } from '../shared/renderTiming.mjs'
 import {
   Check,
   ChevronDown,
@@ -39,18 +40,264 @@ export function TaskProgress({ info }: { info: Status }) {
 
 // Keep the clock separate from the editor so that hundreds of nodes do not
 // re-render every second on an episode canvas.
-function TimeSpent({ run }: { run: Run }) {
+// Anchor the display to the server response. Team users' device clocks may differ.
+function useJobClock(run: Run) {
+  const at = run.timing?.at
+  const offset = useMemo(() => (at == null ? 0 : at - Date.now()), [at])
   const [now, tick] = useState(Date.now)
   useEffect(() => {
-    const t = setInterval(() => tick(Date.now()), 1000)
-    return () => clearInterval(t)
+    const timer = setInterval(() => tick(Date.now()), 1000)
+    return () => clearInterval(timer)
   }, [])
+  return Math.max(at ?? run.created, now + offset)
+}
+
+function TimeSpent({ run }: { run: Run }) {
+  const now = useJobClock(run)
   return (
     <span className="task-time">
       {t('已用', 'Elapsed')} {elapsedTime(now - run.created)}
     </span>
   )
 }
+
+const localTime = (n: number) => new Date(n).toLocaleTimeString('zh-CN', { hour12: false })
+function RenderDetails({
+  run,
+  offline = false,
+  detail = false,
+}: {
+  run: Run
+  offline?: boolean
+  detail?: boolean
+}) {
+  const now = useJobClock(run)
+  const { total, left, age, slow, stale } = timingStatus(run, now, offline)
+  const sample = run.timing?.sample
+  const start = run.startedAt
+  const active = run.status === 'in_progress'
+  const queued = run.status === 'queued'
+  const error = offline || run.status === 'retrying'
+  const delayed = stale && !error && (active || queued)
+  const canEstimate = active && !error && !delayed
+  const observed = sample?.basis === 'processing'
+  const label =
+    sample &&
+    t('同配置 ' + sample.count + ' 条', sample.count + ' similar ' + (sample.count === 1 ? 'run' : 'runs'))
+  const ago =
+    age == null
+      ? ''
+      : age < 60000
+        ? t(Math.floor(age / 1000) + ' 秒前', Math.floor(age / 1000) + 's ago')
+        : t(Math.floor(age / 60000) + ' 分钟前', Math.floor(age / 60000) + ' min ago')
+  const warning = delayed
+    ? t(
+        '最近未收到新状态，请打开生成记录核对任务，避免重复提交。',
+        'No recent reply. Check the job in History before resubmitting.',
+      )
+    : slow
+      ? t(
+          '已明显超过同类耗时。请用任务 ID 核对模型日志，避免重复提交。',
+          'Longer than usual. Check the job ID in the model logs before retrying.',
+        )
+      : null
+  const reference =
+    sample &&
+    t(
+      '按相同服务、模型、时长、画幅、步数和参考类型的最近 ' + sample.count + ' 条成功记录取中位数。',
+      'Median of ' +
+        sample.count +
+        ' successful jobs matching service, model, duration, aspect, steps and reference types.',
+    )
+  return (
+    <div className="render-details">
+      {canEstimate && (
+        <div className="render-forecast" title={reference}>
+          {total != null && left != null ? (
+            <>
+              <b>
+                {left > 0
+                  ? t('预计剩余 ', 'About ') + elapsedTime(Math.ceil(left / 1000) * 1000) + t('', ' left')
+                  : t('已超过预估时间', 'Past estimate')}
+              </b>
+              <span>
+                {t('预计总用时 ', 'Est. total ')}
+                {elapsedTime(total)}
+              </span>
+              <span>{label}</span>
+            </>
+          ) : sample ? (
+            <>
+              <b>
+                {observed ? t('同类处理用时 ', 'Typical processing ') : t('历史总用时 ', 'Past total ')}
+                {elapsedTime(sample.ms)}
+              </b>
+              <span>
+                {label} · {t('仅供参考', 'reference only')}
+              </span>
+            </>
+          ) : (
+            <span>{t('暂无同配置记录，暂不估时', 'No matching history for an estimate')}</span>
+          )}
+        </div>
+      )}
+      <div className="render-signal" data-muted={error || delayed || age == null}>
+        <span>
+          {age != null ? (
+            <>
+              {error || delayed ? t('上次响应 ', 'Last reply ') : t('状态响应 ', 'Status reply ')}
+              {ago}
+            </>
+          ) : run.acceptedAt ? (
+            t('等待首次状态响应', 'Waiting for first status')
+          ) : (
+            t('等待状态更新', 'Awaiting update')
+          )}
+        </span>
+        {run.pollCount != null && (
+          <span>{t('已收到状态 ' + run.pollCount + ' 次', run.pollCount + ' status replies')}</span>
+        )}
+      </div>
+      {warning && (
+        <div className="render-delay" role="status">
+          {warning}
+        </div>
+      )}
+      {detail && (
+        <>
+          {start != null && start >= run.created && (
+            <div>
+              {t('生成前等待 ', 'Before processing ')}
+              {elapsedTime(start - run.created)} · {t('已处理 ', 'Processing ')}
+              {elapsedTime(now - start)}
+            </div>
+          )}
+          {run.lastPollAt != null && (
+            <div>
+              {t('最近一次状态响应 ', 'Latest status ')}
+              {localTime(run.lastPollAt)}
+            </div>
+          )}
+          <small>
+            {reference}{' '}
+            {t(
+              '至少 3 条完整计时才估算剩余时间。总计包含已知等待，不含下载。响应只表示状态接口可用。',
+              'At least 3 timed runs are needed for a countdown. Total includes observed wait, excluding download. Replies show status connectivity only.',
+            )}
+          </small>
+        </>
+      )}
+    </div>
+  )
+}
+
+function hasTiming(run: Run) {
+  return (
+    !run.teamWaiting &&
+    ['queued', 'in_progress', 'retrying'].includes(run.status) &&
+    !!(run.videoId || run.acceptedAt || run.lastPollAt || run.timing)
+  )
+}
+
+function stage(ms: number) {
+  if (ms < 1) return '<1 ms'
+  if (ms < 1000) return Math.round(ms) + ' ms'
+  if (ms < 60000) return (ms / 1000).toFixed(1) + ' s'
+  return elapsedTime(ms)
+}
+
+export function FinishedTiming({ run }: { run: Run }) {
+  const { created, startedAt: start, remoteCompletedAt: end, updated, metrics: m } = run
+  if (run.status !== 'completed' || run.sourceOnly || !updated || updated < created) return null
+  const split = start != null && end != null && start >= created && end >= start && updated >= end
+  if (!split && !m) return null
+  return (
+    <details className="render-breakdown">
+      <summary>
+        {t('生成耗时 ', 'Render time ')}
+        {elapsedTime(updated - created)}
+        {m?.peakMemoryMB != null && (
+          <span>
+            {' '}
+            · {t('峰值显存 ', 'Peak VRAM ')}
+            {(m.peakMemoryMB / 1024).toFixed(1)} GiB
+          </span>
+        )}
+      </summary>
+      {split && (
+        <>
+          <div>
+            <span>{t('生成前等待', 'Before processing')}</span>
+            <b>{stage(start - created)}</b>
+          </div>
+          <div>
+            <span>{t('模型处理', 'Processing')}</span>
+            <b>{stage(end - start)}</b>
+          </div>
+          <div>
+            <span>{t('下载保存', 'Saving')}</span>
+            <b>{stage(updated - end)}</b>
+          </div>
+        </>
+      )}
+      {run.pollCount != null && (
+        <div>
+          <span>{t('成功查询', 'Status replies')}</span>
+          <b>{run.pollCount}</b>
+        </div>
+      )}
+      {split && (
+        <small>
+          {t(
+            '按画布首次查到生成中和完成的时间划分。等待含提交和排队，查询间隔或中断也可能拉长统计时间。',
+            'Observed at the first running and completed responses. Wait includes submission and queues. Polling intervals and outages affect these timings.',
+          )}
+        </small>
+      )}
+      {m && (
+        <>
+          <h5>{t('H3 服务上报', 'Reported by H3')}</h5>
+          {m.inferenceSeconds != null && (
+            <div>
+              <span>{t('推理耗时', 'Inference')}</span>
+              <b>{stage(m.inferenceSeconds * 1000)}</b>
+            </div>
+          )}
+          {m.queueMs != null && (
+            <div>
+              <span>{t('服务内排队', 'Provider queue')}</span>
+              <b>{stage(m.queueMs)}</b>
+            </div>
+          )}
+          {m.generationMs != null && (
+            <div>
+              <span>{t('生成阶段', 'Generation stage')}</span>
+              <b>{stage(m.generationMs)}</b>
+            </div>
+          )}
+          {m.peakMemoryMB != null && (
+            <div>
+              <span>{t('峰值显存', 'Peak VRAM')}</span>
+              <b>{(m.peakMemoryMB / 1024).toFixed(1)} GiB</b>
+            </div>
+          )}
+          <small>
+            {t(
+              '服务计时与画布计时有重叠，不能相加。',
+              'These times overlap with the app timings. Do not add them together.',
+            )}
+            {m.peakMemoryMB != null &&
+              t(
+                ' 显存为服务上报的峰值，不代表所有卡的总占用或实时可用空间。',
+                ' Peak VRAM does not measure total usage across GPUs or current free memory.',
+              )}
+          </small>
+        </>
+      )}
+    </details>
+  )
+}
+
 export function RunHelp({ run, offline }: { run: Run; offline?: boolean }) {
   const info = describeRun(run, offline)
   return (
@@ -63,6 +310,7 @@ export function RunHelp({ run, offline }: { run: Run; offline?: boolean }) {
       </div>
       <TaskProgress info={info} />
       <div className="task-hint">{statusLabel(info.hint)}</div>
+      {hasTiming(run) && <RenderDetails run={run} offline={offline} detail />}
       {run.error && (
         <details>
           <summary>{t('错误详情', 'Error details')}</summary>
@@ -280,6 +528,7 @@ export function GenerationNotice({
           </div>
           <TaskProgress info={info} />
           <div className="task-hint">{hint}</div>
+          {run && hasTiming(run) && !batch?.variants && <RenderDetails run={run} offline={offline} />}
           {(canLocate || batch || run) && (
             <div className="task-actions">
               {canLocate && (

@@ -4,6 +4,14 @@
 
 FrameIslet is a local-first workspace for storyboards and AI video, with an optional intranet team mode. It runs on your computer. You can explore a practice board, cut clips and export offline. Video rendering requires an H3 Ref2VA service or a FrameIslet JSON gateway. Optional text-to-image generation uses a separate Images JSON endpoint.
 
+## Updating an existing offline team server
+
+For the official Linux amd64 1.18.0 image, fetch the v1.19.0 tag and check it out, then run `bash scripts/update.sh --check` from the repository root. Schedule downtime and wait for jobs and transfers to finish before running `bash scripts/update.sh`. The updater verifies the download, backs up the team volume, preserves Compose overrides and checks health. Automatic rollback stops if the new service may have changed the data. See [recovery and offline instructions](docs/UPGRADE.md).
+
+## Import center (1.19)
+
+Open your canvas menu → **Import center** to preview native projects, a CSV with local files, or a portable manifest ZIP. Match shot codes, reconnect missing files and review warnings before creating a private copy. Imports verify existing media and resume interrupted chunks. Admins can set per-account media quotas. A companion Chrome extension assists with visible Xiaoyunque and LibTV card content. Restricted media, hidden layers and missing links can require manual input. See the [format guide](docs/IMPORT.md) and [extension guide](extensions/frameislet-import/README.md). Run `npm run import:kit` to build the portable converter for existing 1.18 installations. The pinned 1.18 Docker download does not include the new center. Use the current source or the [offline upgrade](docs/UPGRADE.md).
+
 ## Team mode
 
 On Linux x86_64 with Docker Compose v2, run `bash scripts/team-offline.sh --check` from the v1.18.0 checkout to download the pinned GitHub Release, verify its SHA-256 checksum and test your setup. Then run `bash scripts/team-offline.sh` to start the team server. The bundle works without Docker Hub.
@@ -92,6 +100,14 @@ Open **Review desk** to filter shots and approve takes without leaving the edito
 3. Add notes and mark a take as final. New renders become candidates until you explicitly replace the final. Upstream finals continue to feed dependent shots.
 4. Search with Ctrl or Cmd + K. In Review, filter by status or dialogue and preflight matching shots. Confirming a render sends the selected inputs to your configured service.
 5. In Timeline press E to edit the current shot. Esc returns to playback. Compare adjacent frames, loop a pair or set trim points. Choose a range, split and retime captions, preview the audio mix and export an MP4 or a ZIP with the same cut, SRT, styled ASS and a video-only 24 fps CMX 3600 EDL. Subtitles are separate. Relink source media in your editor. The browser remembers project preferences. Reselect temporary audio files after reload.
+
+## Single-shot timing
+
+Expand **Render activity** to see the latest status reply and the number of successful polls. Replies confirm that the status endpoint is reachable. If replies stop, the countdown disappears. Check the job ID in **History** before submitting again. A separate warning appears if replies continue but the job takes much longer than usual.
+
+Estimates use up to 30 recent successful jobs from your own account matching the service, model, duration, steps, aspect ratio and number of references of each type. A countdown needs at least three measurements from the first running status to completion. The estimated total includes the current wait before processing and excludes download time. Smaller samples and older end-to-end times are shown for reference only.
+
+Expand **Render time** in **History** for newly timed jobs. Polling affects the observed split between waiting, processing and saving. H3 may also report inference time, provider queue time, generation time and peak VRAM. These timings overlap. Peak VRAM cannot tell you the current free memory across all GPUs.
 
 ## Connections and privacy
 
