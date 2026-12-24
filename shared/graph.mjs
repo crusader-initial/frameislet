@@ -51,7 +51,16 @@ export const samples = Object.entries(list).map(([id, item]) => ({
   url: '/samples/' + item.name,
 }))
 export const labels = { image: '图', video: '视频', audio: '音频', text: '文本' }
-export const uid = () => crypto.randomUUID()
+// WebCrypto.randomUUID is unavailable over plain HTTP on a LAN. This fallback
+// is for canvas IDs only. Session IDs are always minted by the server.
+export function uid() {
+  if (crypto.randomUUID) return crypto.randomUUID()
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 15) | 64
+  bytes[8] = (bytes[8] & 63) | 128
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+}
 export function node(id, x, y, data) {
   return { id, type: 'studio', position: { x, y }, data }
 }

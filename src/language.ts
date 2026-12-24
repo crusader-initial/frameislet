@@ -19,6 +19,34 @@ export const takeLabel = (label?: string) => (label === 'V0 原版' ? t(label, '
 // Shared state strings are also used by the server. Localize only their
 // presentation and leave the state values used by comparisons untouched.
 const en: Record<string, string> = {
+  团队排队中: 'Team queue',
+  等待团队生成名额: 'Waiting for a team slot',
+  '还未发送给模型，排到后会自动提交。':
+    'Waiting for a slot. The job will be sent to the model automatically.',
+  团队队列已暂停: 'Team queue paused',
+  '恢复队列后再等待生成名额。': 'Resume the queue to wait for a slot.',
+  已停止排队: 'Removed from the queue',
+  '本次未向模型发送生成请求。': 'No request was sent to the model.',
+  '团队模式仅能恢复本账号已关联的远端任务。': 'You can only resume remote jobs linked to this account.',
+  账号或密码错误: 'Incorrect username or password.',
+  账号已存在: 'Username taken.',
+  '账号须为 2 到 48 个字符，使用文字、数字和 ._-，含至少一个文字或数字':
+    'Use 2–48 letters, numbers and ._- with at least one letter or number.',
+  '密码须为 12 到 128 个字符，至少包含字母、数字和符号中的两类':
+    'Use 12–128 characters including at least two of letters, numbers and symbols.',
+  '登录尝试过多，请在 5 分钟后重试': 'Too many attempts. Try again in five minutes.',
+  请先登录团队账号: 'Sign in to your team workspace.',
+  需要团队管理员权限: 'Team administrator privileges required.',
+  '登录账号已切换，请刷新页面': 'Account changed. Reload the page.',
+  '账号服务繁忙，请稍后重试': 'Account service busy. Try again in a moment.',
+  新密码应与原密码不同: 'Choose a password different from your current password.',
+  '账号已变化，请重新登录': 'Account changed. Sign in again.',
+  '账号已变化，请刷新后重试': 'Account changed. Reload and try again.',
+  请选择有效的成员和共享权限: 'Select an active member and a valid permission.',
+  只能共享自己的项目: 'You can only share canvases you own.',
+  '共享已失效，请返回我的画布': 'Access expired. Return to your canvases.',
+  这张画布仅可查看: 'This canvas is view-only.',
+  此授权仅限指定的画布: 'This invitation only grants access to the selected canvas.',
   已结束跟踪: 'Tracking ended',
   已结束本机跟踪: 'Local tracking ended',
   '记录已保留。此操作不会取消远端任务，也不会再次提交。':
@@ -304,6 +332,7 @@ const en: Record<string, string> = {
 // Only translate known system messages. Keep prompts, filenames and server
 // diagnostics untouched, even when they contain words that match UI labels.
 const patterns: [RegExp, string][] = [
+  [/^等待团队生成名额 · 第 (\d+) 位$/, 'Team queue · #$1'],
   [/^服务建议等待 (\d+) 秒后手动重试。$/, 'The service recommends waiting $1 s before retrying manually.'],
   [/^生成中 (\d+%)$/, 'Rendering $1'],
   [/^当前模型支持画幅 ([\d:、]+)$/, 'Supported aspect ratios · $1'],

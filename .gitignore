@@ -12,6 +12,9 @@ coverage/
 .env
 .env.*
 !.env.example
+!.env.team.example
+.frameislet-accounts.json*
+shares.json*
 .npmrc
 .h3-settings.json*
 .image-settings.json*

@@ -1,3 +1,4 @@
+import { teamFetch } from './team'
 import { t, statusLabel } from './language'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -546,7 +547,7 @@ function Frames({ panel, add }: Props) {
     select(pos)
     show(undefined)
     void action.run(async () => {
-      const res = await fetch('/api/frame', {
+      const res = await teamFetch('/api/frame', {
         method: 'POST',
         headers: { 'X-Canvas': '1', 'Content-Type': 'application/json' },
         body: JSON.stringify({ assetId: asset.id, position: pos, time: at }),

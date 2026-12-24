@@ -112,7 +112,7 @@ export default function Episode({ close, focus }: { close: () => void; focus?: s
                 {t('继续审片', 'Resume')}
               </button>
               <button
-                className="minor"
+                className="minor tm-private"
                 disabled={!gaps.length || !!busy}
                 onClick={() => open({ type: 'queue', ids: gaps.map((s) => s.id) })}
               >
@@ -130,7 +130,7 @@ export default function Episode({ close, focus }: { close: () => void; focus?: s
                   {t('处理异常', 'Check issues')} · {issues}
                 </button>
               )}
-              <button className="minor" onClick={() => open({ type: 'timeline' })}>
+              <button className="minor tm-private" onClick={() => open({ type: 'timeline' })}>
                 <ListVideo />
                 {t('时间线', 'Timeline')}
               </button>

@@ -154,6 +154,7 @@ export function createClient({ base = defaultBase, key = '', model = '', protoco
 export function createH3(
   store,
   { base: address, key, model = '', interval = 5000, connection, protocol = 'h3' } = {},
+  lane,
 ) {
   const adapter = videoAdapter(protocol)
   const { base, request, health, redact, limits, beforeSend } = createClient({
@@ -182,8 +183,13 @@ export function createH3(
   function update(job, patch) {
     if (closed) return
     Object.assign(job, patch, { updated: Date.now() })
+    if (!pending(job)) {
+      // Allow the batch to suspend its unissued siblings on failure before
+      // returning the slot to the shared scheduler.
+      queueMicrotask(() => onSettled?.(job))
+      lane?.finish(job)
+    }
     jobs.save(job)
-    if (!pending(job)) queueMicrotask(() => onSettled?.(job))
   }
   function schedule(job, delay = interval, errors = 0) {
     if (closed) return
@@ -243,12 +249,14 @@ export function createH3(
   async function send(job, files) {
     let sent = false
     try {
+      lane?.assertEnabled()
       await beforeSend()
       if (closed) return
       const problem = videoProblem(job.input, files, protocol, limits())
       if (problem) throw Error(problem)
       const init = await adapter.prepare({ input: job.input, files, model, pathFor: store.pathFor })
       if (closed) return
+      lane?.assertEnabled()
       sent = true
       const data = await request(adapter.path, init, false, 120000)
       if (!validId(data.id) || data.id !== redact(data.id)) throw Error('服务没有返回有效的任务 ID')
@@ -264,10 +272,47 @@ export function createH3(
       })
     }
   }
+  function enqueue(job) {
+    lane.enqueue(job, () => {
+      if (closed) return lane.remove(job)
+      try {
+        lane.assertEnabled()
+        const files = job.videoId
+          ? []
+          : job.input.files.map((f) => store.allAssets().find((a) => a.id === f.id))
+        if (files.some((f) => !f)) fail('排队期间参考素材已丢失，请重新检查镜头。')
+        // Flush the boundary between safe local waiting and a possibly
+        // submitted request before making any network call.
+        lane.begin(job)
+        if (job.videoId) {
+          update(job, { status: job.remoteComplete ? 'downloading' : 'queued' })
+          schedule(job, 0)
+        } else {
+          update(job, { status: 'submitting' })
+          void send(job, files)
+        }
+      } catch (e) {
+        update(job, { status: job.videoId ? 'paused' : 'failed', error: e.message })
+      }
+    })
+  }
+  function waiting(job, action) {
+    if (!lane || !job?.teamWaiting) return
+    if (action === 'stop') {
+      update(job, { status: 'failed', teamCancelled: true, error: '已停止排队' })
+    } else if (action === 'pause') {
+      lane.remove(job)
+      if (!job.teamPaused) update(job, { teamPaused: true })
+    } else {
+      if (job.teamPaused) update(job, { teamPaused: undefined })
+      enqueue(job)
+    }
+  }
   function submit({ id, projectId, nodeId, revision, expected, connection: stamp, reviewed }, batch) {
     if (!validId(id)) fail('无效的运行 ID')
     const previous = jobs.rows.find((j) => j.id === id)
     if (previous) return previous
+    lane?.assertEnabled()
     if (!batch) checkConnection(stamp)
     const running = jobs.rows.filter(pending)
     if (
@@ -308,7 +353,6 @@ export function createH3(
       const issue = videoProblem(input, assets, protocol, limits())
       if (issue) fail(issue)
     }
-    const files = input.files.map((f) => assets.find((a) => a.id === f.id))
     const job = jobs.save({
       id,
       nodeId,
@@ -326,11 +370,16 @@ export function createH3(
           .filter((j) => j.projectId === projectId && j.nodeId === nodeId)
           .map((j) => j.created + 1),
       ),
-      status: 'submitting',
+      ...(lane ? { status: 'queued', teamWaiting: true } : { status: 'submitting' }),
       progress: 0,
       input,
     })
-    void send(job, files)
+    if (lane) enqueue(job)
+    else
+      void send(
+        job,
+        input.files.map((f) => assets.find((a) => a.id === f.id)),
+      )
     return job
   }
   function endTracking({ id, projectId, confirmed } = {}) {
@@ -343,13 +392,23 @@ export function createH3(
   function resume(id, videoId, stamp) {
     checkConnection(stamp)
     const job = jobs.rows.find((j) => j.id === id)
-    if (!job || !['paused', 'uncertain', 'download_failed'].includes(job.status) || active())
+    // An unissued trial held by a paused batch must not prevent its failed
+    // sibling from resuming a GET-only recovery.
+    const occupied = jobs.rows.some((j) => pending(j) && !(lane && j.teamWaiting && j.teamPaused))
+    if (!job || !['paused', 'uncertain', 'download_failed'].includes(job.status) || occupied)
       fail('任务当前无法恢复')
     if (!sameReceiver(job)) fail('请先切回原模型连接 ' + job.endpoint + ' 再恢复任务', 409)
+    lane?.assertEnabled()
+    if (lane && !job.videoId) fail('团队模式仅能恢复本账号已关联的远端任务。', 403)
     videoId = job.videoId || videoId
     if (!validId(videoId)) fail('请填写有效的任务 ID')
-    update(job, { videoId, status: job.remoteComplete ? 'downloading' : 'queued', error: '' })
-    schedule(job, 0)
+    if (lane) {
+      update(job, { videoId, status: 'queued', teamWaiting: true, error: '' })
+      enqueue(job)
+    } else {
+      update(job, { videoId, status: job.remoteComplete ? 'downloading' : 'queued', error: '' })
+      schedule(job, 0)
+    }
     return job
   }
   for (const job of jobs.rows) {
@@ -357,14 +416,36 @@ export function createH3(
     // Keep legacy resumable jobs bound to the service in use before any switch.
     if (!job.endpoint) update(job, { endpoint: base })
     if (!pending(job)) continue
+    if (job.teamWaiting) {
+      const q = job.queueId && store.queues.rows.find((q) => q.id === job.queueId)
+      if (!lane || !sameReceiver(job) || (!job.videoId && (job.model || '') !== model)) {
+        update(job, {
+          status: job.videoId ? 'paused' : 'failed',
+          error: '排队期间模型服务已变化，请核对后手动重试。',
+        })
+      } else if (job.videoId) {
+        // A GET-only recovery may belong to a paused or closed batch.
+        enqueue(job)
+      } else if (
+        job.queueId &&
+        (!q ||
+          !['running', 'paused'].includes(q.status) ||
+          !q.items.some((i) => i.jobId === job.id && i.status === 'running'))
+      ) {
+        waiting(job, 'stop')
+      } else waiting(job, q?.status === 'paused' ? 'pause' : 'resume')
+      continue
+    }
     if (job.status === 'downloading') job.remoteComplete = true
     if (!sameReceiver(job))
       update(job, {
         status: job.remoteComplete ? 'download_failed' : validId(job.videoId) ? 'paused' : 'uncertain',
         error: '模型服务已变更，请切回 ' + job.endpoint + ' 再恢复任务',
       })
-    else if (validId(job.videoId)) schedule(job, 0)
-    else update(job, { status: 'uncertain', error: '服务在提交时中断，请核对远端任务 ID 后恢复。' })
+    else if (validId(job.videoId)) {
+      lane?.attach(job)
+      schedule(job, 0)
+    } else update(job, { status: 'uncertain', error: '服务在提交时中断，请核对远端任务 ID 后恢复。' })
   }
   return {
     base,
@@ -375,6 +456,8 @@ export function createH3(
     limits,
     health,
     submit,
+    waiting,
+    teamPosition: lane?.position,
     endTracking,
     resume,
     active,
@@ -385,6 +468,7 @@ export function createH3(
       closed = true
       onSettled = undefined
       timers.forEach(clearTimeout)
+      if (lane) for (const job of jobs.rows.filter(pending)) lane.remove(job)
     },
   }
 }

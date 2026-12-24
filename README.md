@@ -6,11 +6,21 @@
 
 Connect visual and audio references, queue dependent shots, compare takes in sync, and assemble local MP4 rough cuts. FrameIslet includes a Chinese editor with English controls in beta, an offline demo and adapters for H3 Ref2VA, FrameIslet JSON video gateways and optional image generation. Model weights and an inference server are not included.
 
-一款本地优先的无限画布，用于组织多模态视频生成。把图片、视频、声音、文本和上一镜成片连接到生成节点，检查实际提示词和参考顺序，再提交给你选择的视频服务。断开模型后也可以编辑、保存、复用模板和导出工程。
+一款本地优先的无限画布，支持个人创作和内网团队部署，用于组织多模态视频生成。把图片、视频、声音、文本和上一镜成片连接到生成节点，检查实际提示词和参考顺序，再提交给你选择的视频服务。断开模型后也可以编辑、保存、复用模板和导出工程。
 
 [产品对照和迭代计划](docs/COMPARISON.md) · [参与开发](CONTRIBUTING.md) · [安全与隐私](SECURITY.md) · [MIT](LICENSE)
 
 ![帧屿在空白工作区中打开双图示例，左侧是纸船与水巷，两条连线指向视频生成卡](docs/preview.png)
+
+## 1.18 团队工作区
+
+默认以个人模式运行。团队模式可在一台内网服务器上提供账号和角色管理、独立画布与素材、授权查看或编辑、统一模型设置、按账号轮转的生成队列及用量统计。启动时不会把个人工作区共享出去。
+
+[从 GitHub 直接部署团队版](docs/TEAM.md#从-github-直接部署团队版) · [公司内网部署手册](docs/TEAM.md) · [原生与离线启动](docs/TEAM.md#5-原生启动与常见问题) · [配置示例](.env.team.example) · [Nginx 示例](docs/nginx.team.conf)
+
+Linux x86_64 已安装 Docker Compose v2 时，可在 v1.18.0 目录中执行 `bash scripts/team-offline.sh --check`。该脚本从 GitHub Releases 下载和校验镜像，无需访问 Docker Hub。预检通过后运行 `bash scripts/team-offline.sh`。
+
+从源码部署执行 `cp -n .env.team.example .env.team`，填写实际访问地址、模型地址和端口，准备 HTTPS 反向代理。执行 `bash scripts/team-start.sh`，按提示创建第一位管理员。团队版与个人版使用不同的 Compose 文件和数据卷。团队版单实例运行，按画布修订号检查保存冲突，不提供多人实时合并。
 
 ## 1.17 组合试片
 
@@ -269,7 +279,7 @@ npm start
 - 工作区默认包含 `data/projects`、`data/jobs`、`data/image-jobs`、`data/catalog.json`、`data/queues`、`data/snapshots`、`data/templates`、`data/assets` 和 `data/media`。编辑约 420 毫秒后自动保存。浏览器保存视口和最近项目。多窗口写入冲突时，可先导出本窗口备份再刷新。
 - 「导出工程包」生成 `.h3.zip`，包含当前画布、图像生成卡的全部版本、定稿标记、收藏与备注、字幕和裁切、原片、画布中各成片卡的所有成功版本、当前选择、时间线顺序、历史生成参数和引用素材。同一份媒体只打包一次。**分享前请检查旧提示词和旧参考素材**，只分享选中的视频可直接点击卡片的「下载视频」。
 - 导入会新建画布，也能打开旧版工程包，旧包中已保存的成片会成为 V0。工程包上限 2 GiB，清单上限 8 MiB。任务 ID、失败或进行中的任务、执行队列、试片批次分组、整集快照、本地模板库和服务设置不会随包迁移。完整备份请保留本机工作区。
-- 完整迁移请先停止服务，妥善备份工作区和 `public/samples`。多个服务进程不能共用同一数据目录。画布仅监听回环地址，无多人鉴权。
+- 完整迁移请先停止服务，妥善备份工作区和 `public/samples`。多个服务进程不能共用同一数据目录。个人模式仅监听回环地址，不提供登录。内网共享请使用[团队模式](docs/TEAM.md)。
 - 开发用 `npm run dev`，测试用 `npm test`。自动测试使用本机模拟服务，不要求模型或密钥。从同一目录运行 `npm run release:check`、`npm run release:source`、`npm run release:verify` 生成并复核源码 ZIP 和 SHA-256。请只分享经过复核的源码包，勿直接公开工作目录。项目使用 `private: true` 防止误发到 npm。
 
 许可证适用于本项目原创代码、文档及示例生成脚本。模型权重、推理服务、个人工程、上传的素材和生成结果不随源码分发。

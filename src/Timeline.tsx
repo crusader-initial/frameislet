@@ -1,3 +1,4 @@
+import { teamFetch } from './team'
 import { t, shotUnit, takeLabel, changeLabels } from './language'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -57,7 +58,7 @@ function Boundary({ shot, out, onEdit }: BoundaryProps) {
     async function fetchFrame() {
       try {
         const position = sec ? 'time' : 'first'
-        const res = await fetch('/api/frame', {
+        const res = await teamFetch('/api/frame', {
           method: 'POST',
           signal: controller.signal,
           headers: { 'X-Canvas': '1', 'Content-Type': 'application/json' },

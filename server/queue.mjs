@@ -33,6 +33,7 @@ export function createQueue(store, h3) {
         return {
           ...item,
           jobStatus: job?.status,
+          ...(job?.teamWaiting && { teamWaiting: true, teamPosition: h3.teamPosition(job.id) }),
           progress: job?.progress,
           retryable: item.status === 'failed' && (!item.jobId || retryableJob(job)),
         }
@@ -97,6 +98,11 @@ export function createQueue(store, h3) {
     if (!active(current)) return
     for (const running of current.items.filter((i) => i.status === 'running')) {
       const job = task(running)
+      if (current.status === 'stopping' && job?.teamWaiting && !job.videoId) {
+        h3.waiting(job, 'stop')
+        running.status = 'skipped'
+        continue
+      }
       if (job && pending(job)) continue
       if (job?.status === 'completed' && job.assetId) running.status = 'completed'
       else if (!job) reject(running, '运行记录缺失，请先核对模型服务中的任务，避免重复提交')
@@ -119,6 +125,13 @@ export function createQueue(store, h3) {
         }
       }
     save()
+    if (h3.teamPosition) {
+      for (const item of current.items.filter((i) => i.status === 'running')) {
+        const job = task(item)
+        if (job?.teamWaiting && !job.videoId)
+          h3.waiting(job, current.status === 'paused' ? 'pause' : 'resume')
+      }
+    }
   }
   function start(body = {}) {
     const { id, projectId, revision, endpoint, model, items } = body

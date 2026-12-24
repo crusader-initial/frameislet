@@ -1,0 +1,191 @@
+.shared-view {
+  height: 100dvh;
+  color: #eeedf6;
+  background: #131317;
+  display: flex;
+  flex-direction: column;
+}
+.shared-view > header,
+.shared-view aside header,
+.shared-view header span,
+.shared-view header a,
+.shared-view label,
+.view-card header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.shared-view > header {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--stroke);
+  background: #202024;
+}
+.shared-view header a {
+  color: #d5ccff;
+  text-decoration: none;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.shared-view > header b,
+.view-card strong,
+.shared-view nav button span {
+  flex: 1;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.shared-view > header span {
+  color: var(--green);
+  font-size: 12px;
+  max-width: 40%;
+  overflow: hidden;
+}
+.shared-view > header svg,
+.shared-view aside svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.shared-view > header button,
+.shared-view aside button {
+  padding: 8px;
+  font-size: 13px;
+}
+.shared-view > p {
+  color: #ffad9b;
+  margin: 10px 16px;
+}
+.view-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.view-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.view-card {
+  width: 310px;
+  background: #222228;
+  border: 1px solid #46464f;
+  box-shadow: 0 6px 20px #0002;
+  padding: 14px;
+  border-radius: 14px;
+  cursor: pointer;
+}
+.view-card[data-selected='true'] {
+  border-color: var(--purple);
+}
+.view-card p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 7;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 15px;
+  min-height: 80px;
+  color: #cdcbd7;
+  margin: 12px 0 0;
+}
+.view-card header small {
+  color: var(--purple);
+}
+.view-card > div:not(.react-flow__handle) {
+  display: grid;
+  place-items: center;
+  margin-top: 12px;
+  background: #111114;
+  overflow: hidden;
+  border-radius: 8px;
+}
+.view-card img {
+  width: 100%;
+  height: 152px;
+  object-fit: contain;
+}
+.shared-view aside {
+  width: 300px;
+  border-left: 1px solid #38383e;
+  background: #1c1c22;
+  padding: 16px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.shared-view aside header {
+  justify-content: space-between;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+.shared-view aside label {
+  border: 1px solid #42424d;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #15151a;
+  margin-bottom: 16px;
+}
+.shared-view aside input {
+  min-width: 0;
+  background: none;
+  border: 0;
+  flex: 1;
+}
+.shared-view aside small {
+  font-size: 12px;
+  color: #b1afbf;
+}
+.shared-view aside nav {
+  margin-top: 10px;
+}
+.shared-view aside nav button {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  margin: 1px 0;
+  gap: 10px;
+}
+.shared-view aside nav svg {
+  color: var(--purple);
+}
+.shared-view aside p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  line-height: 1.8;
+  font-size: 13px;
+  color: #d8d6e2;
+}
+.view-preview :is(img, video, audio) {
+  width: 100%;
+  object-fit: contain;
+  border-radius: 8px;
+  max-height: 50dvh;
+}
+@media (max-width: 720px) {
+  .shared-view > header {
+    gap: 6px;
+    padding: 8px;
+    flex-wrap: wrap;
+  }
+  .shared-view > header b {
+    order: 4;
+    flex: 1 0 100%;
+    font-size: 13px;
+  }
+  .shared-view > header span {
+    margin-left: auto;
+  }
+  .view-body {
+    flex-direction: column;
+  }
+  .shared-view aside {
+    width: 100%;
+    height: 40%;
+    padding: 10px 14px;
+    border-top: 1px solid var(--stroke);
+  }
+  .view-preview :is(img, video) {
+    max-height: 26dvh;
+  }
+}

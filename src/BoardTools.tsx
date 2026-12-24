@@ -1,3 +1,4 @@
+import { workspaceKey } from './team'
 import { t, statusLabel, takeLabel } from './language'
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ViewportPortal, useReactFlow, type Edge, type NodeChange, type NodeProps } from '@xyflow/react'
@@ -42,7 +43,7 @@ export function useBoardTools(
   room?: string,
 ) {
   const flow = useReactFlow<Card>()
-  const storage = 'frameislet-views-' + graph.id
+  const storage = workspaceKey('frameislet-views-' + graph.id)
   const [prefs, setPrefs] = useState(() => {
     try {
       return boardPreferences(graph.nodes, JSON.parse(localStorage.getItem(storage) || 'null'))

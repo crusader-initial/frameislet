@@ -1,4 +1,5 @@
 import { useContext, useState, type ReactNode } from 'react'
+import { team } from './team'
 import {
   Columns2,
   HardDrive,
@@ -492,23 +493,34 @@ function Version({
       )}
       {needsReview(run) && (
         <div className="task-recovery">
-          {!run.videoId && (
-            <input
-              aria-label={t('远端任务 ID', 'Remote job ID')}
-              placeholder={t('核对后填写远端任务 ID', 'Enter the verified remote job ID')}
-              value={videoId}
-              onChange={(e) => set(e.target.value)}
-            />
+          {team.mode === 'team' && !run.videoId ? (
+            <p>
+              {t(
+                '请联系管理员核对模型服务记录。团队模式只允许恢复本账号已关联的远端任务。',
+                'Ask your administrator to check service records. Only remote jobs already linked to your account can be resumed.',
+              )}
+            </p>
+          ) : (
+            <>
+              {!run.videoId && (
+                <input
+                  aria-label={t('远端任务 ID', 'Remote job ID')}
+                  placeholder={t('核对后填写远端任务 ID', 'Enter the verified remote job ID')}
+                  value={videoId}
+                  onChange={(e) => set(e.target.value)}
+                />
+              )}
+              <button
+                className="minor"
+                disabled={!run.videoId && !videoId.trim()}
+                onClick={() => resume(run, videoId.trim())}
+              >
+                {run.status === 'download_failed'
+                  ? t('重新下载成片', 'Retry download')
+                  : t('恢复查询', 'Resume tracking')}
+              </button>
+            </>
           )}
-          <button
-            className="minor"
-            disabled={!run.videoId && !videoId.trim()}
-            onClick={() => resume(run, videoId.trim())}
-          >
-            {run.status === 'download_failed'
-              ? t('重新下载成片', 'Retry download')
-              : t('恢复查询', 'Resume tracking')}
-          </button>
           {run.status === 'uncertain' && !run.videoId && (
             <details>
               <summary>{t('结束本机跟踪', 'End local tracking')}</summary>
@@ -786,7 +798,7 @@ export function Panel({
         <>
           {!id && (
             <button
-              className="minor block"
+              className="minor block tm-private"
               style={{ marginBottom: 10 }}
               onClick={() => open({ type: 'storage' })}
             >
@@ -796,7 +808,7 @@ export function Panel({
           )}
           {!replacing && (
             <button
-              className="minor block"
+              className="minor block tm-private"
               style={{ marginBottom: 10 }}
               onClick={() => open({ type: 'catalog', id: id || undefined })}
             >

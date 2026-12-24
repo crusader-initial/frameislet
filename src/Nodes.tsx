@@ -503,7 +503,7 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
       <div className="section-line">
         {t('参考素材', 'References')} <span className="count">{refs.length}</span>
         {expanded && (
-          <button className="quick-add-ref" onClick={() => open({ type: 'catalog', id })}>
+          <button className="quick-add-ref tm-private" onClick={() => open({ type: 'catalog', id })}>
             {t('@ 资产', '@ Assets')}
           </button>
         )}
@@ -985,6 +985,7 @@ function Result({ data, id }: { data: Info; id: string }) {
         <div className="spacer" />
         {asset && (
           <Button
+            className="tm-private"
             title={t('视频取帧', 'Extract frame')}
             onClick={() => open({ type: 'frame', id: asset.id, owner: data.owner })}
           >
@@ -999,7 +1000,7 @@ function Result({ data, id }: { data: Info; id: string }) {
             <Columns2 />
           </Button>
         )}
-        <Button title={t('版本记录', 'Take history')} onClick={history}>
+        <Button className="tm-private" title={t('版本记录', 'Take history')} onClick={history}>
           <History />
         </Button>
         <Button
@@ -1168,7 +1169,11 @@ export function StudioNode({ data, id, selected }: NodeProps<Card>) {
           </Button>
         )}
         {data.kind === 'generate' && (
-          <Button title={t('组合试片', 'Trial matrix')} onClick={() => open({ type: 'variants', id })}>
+          <Button
+            className="tm-private"
+            title={t('组合试片', 'Trial matrix')}
+            onClick={() => open({ type: 'variants', id })}
+          >
             <Dices />
           </Button>
         )}

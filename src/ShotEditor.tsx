@@ -324,6 +324,7 @@ export default function ShotEditor({
                       .join(' · ')}
                   </span>
                   <Button
+                    className="tm-private"
                     title={t('从当前版本取帧', 'Extract a frame from this take')}
                     onClick={() => open({ type: 'frame', id: clip.id, owner: id })}
                   >
@@ -351,7 +352,7 @@ export default function ShotEditor({
               />
             )}
             <div className="editor-actions">
-              <button onClick={() => open({ type: 'history', id })}>
+              <button className="tm-private" onClick={() => open({ type: 'history', id })}>
                 <History />
                 {t('版本记录', 'Take history')}
               </button>
@@ -359,7 +360,7 @@ export default function ShotEditor({
                 <Columns2 />
                 {t('对比', 'Compare')}
               </button>
-              <button onClick={() => open({ type: 'variants', id })}>
+              <button className="tm-private" onClick={() => open({ type: 'variants', id })}>
                 <Dices />
                 {t('试片', 'Trials')}
               </button>

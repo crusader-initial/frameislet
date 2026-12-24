@@ -2,7 +2,15 @@
 
 [简体中文](README.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
 
-FrameIslet is a local, single-user workspace for storyboards and AI video. It runs on your computer. You can explore a practice board, cut clips and export offline. Video rendering requires an H3 Ref2VA service or a FrameIslet JSON gateway. Optional text-to-image generation uses a separate Images JSON endpoint.
+FrameIslet is a local-first workspace for storyboards and AI video, with an optional intranet team mode. It runs on your computer. You can explore a practice board, cut clips and export offline. Video rendering requires an H3 Ref2VA service or a FrameIslet JSON gateway. Optional text-to-image generation uses a separate Images JSON endpoint.
+
+## Team mode
+
+On Linux x86_64 with Docker Compose v2, run `bash scripts/team-offline.sh --check` from the v1.18.0 checkout to download the pinned GitHub Release, verify its SHA-256 checksum and test your setup. Then run `bash scripts/team-offline.sh` to start the team server. The bundle works without Docker Hub.
+
+For a source build, use one server process and a persistent Docker volume. Copy `.env.team.example` to `.env.team` and set the exact browser origin, the model endpoint reachable from the container and the host binding. Configure HTTPS using [this reverse proxy example](docs/nginx.team.conf). Run `bash scripts/team-start.sh` and enter the first admin password privately. See the [deployment guide](docs/TEAM.md) for configuration and backups. The regular Compose file still runs the personal edition. For native Node.js deployment, set `FRAMEISLET_BIND`, `PORT` and `H3_DATA` in `.env.team` and run `bash scripts/team-node.sh` after a production build.
+
+Admins can manage accounts, revoke sessions and configure shared providers. Each account has its own workspace and may grant view or edit access to a project. Editors may update the canvas and upload references. The owner handles generation. Save conflicts require review. Jobs rotate between users with one slot by default. Usage measures tracked slot time, including transfers and polling. Account sessions expire after twelve hours or a server restart. Keep a single application instance per data volume.
 
 ## Trial matrix
 
@@ -80,7 +88,7 @@ Open **Review desk** to filter shots and approve takes without leaving the edito
 ## Make a first cut
 
 1. Open the guide with **?** and create a practice board. Both shots use the same local sample with different in and out points.
-2. Select a generator and press Enter. Inspect its numbered inputs, or type @ to insert a saved character or location. The library is shared by boards on this machine. To replace a file, check the affected shots before confirming.
+2. Select a generator and press Enter. Inspect its numbered inputs, or type @ to insert a saved character or location. The library is shared by boards in your workspace. To replace a file, check the affected shots before confirming.
 3. Add notes and mark a take as final. New renders become candidates until you explicitly replace the final. Upstream finals continue to feed dependent shots.
 4. Search with Ctrl or Cmd + K. In Review, filter by status or dialogue and preflight matching shots. Confirming a render sends the selected inputs to your configured service.
 5. In Timeline press E to edit the current shot. Esc returns to playback. Compare adjacent frames, loop a pair or set trim points. Choose a range, split and retime captions, preview the audio mix and export an MP4 or a ZIP with the same cut, SRT, styled ASS and a video-only 24 fps CMX 3600 EDL. Subtitles are separate. Relink source media in your editor. The browser remembers project preferences. Reselect temporary audio files after reload.

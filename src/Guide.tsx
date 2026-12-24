@@ -1,3 +1,4 @@
+import { workspaceKey } from './team'
 import { useContext, useState } from 'react'
 import { Languages, PlayCircle, Layers, Settings2, ArrowRight } from 'lucide-react'
 import { Studio } from './Nodes'
@@ -96,10 +97,10 @@ export function EnglishGuide() {
 }
 export function Welcome() {
   const { open } = useContext(Studio)
-  const [hidden, dismiss] = useState(() => !!localStorage.getItem('frameislet-intro'))
+  const [hidden, dismiss] = useState(() => !!localStorage.getItem(workspaceKey('frameislet-intro')))
   const done = () => {
     dismiss(true)
-    localStorage.setItem('frameislet-intro', '1')
+    localStorage.setItem(workspaceKey('frameislet-intro'), '1')
   }
   if (hidden) return null
   return (

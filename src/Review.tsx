@@ -182,7 +182,7 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
           </button>
         )}
         <button
-          className="minor"
+          className="minor tm-private"
           disabled={!visible.length && !batchActive(queue)}
           onClick={() =>
             open({
@@ -201,7 +201,7 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
               ? t('预检这 ', 'Check ') + visible.length + ' ' + shotUnit(visible.length)
               : t('批量生成', 'Batch')}
         </button>
-        <button className="minor" onClick={() => open({ type: 'timeline' })}>
+        <button className="minor tm-private" onClick={() => open({ type: 'timeline' })}>
           <GalleryHorizontalEnd />
           {t('整集时间线', 'Episode timeline')}
         </button>

@@ -1,3 +1,4 @@
+import { workspaceKey } from './team'
 import { t } from './language'
 import { BoardContext } from './BoardTools'
 import { useContext, Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
@@ -49,7 +50,7 @@ export function Navigator({
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState<Kind | ''>('')
   const [scene, setScene] = useState('')
-  const historyKey = 'frameislet-recent-nodes-' + graph.id
+  const historyKey = workspaceKey('frameislet-recent-nodes-' + graph.id)
   const [history, setHistory] = useState<string[]>(() => {
     try {
       return recentNodeIds(graph.nodes, JSON.parse(localStorage.getItem(historyKey) || '[]'))
@@ -401,7 +402,7 @@ export function SelectionBar({
           <Group />
         </Button>
       )}
-      <Button title={t('保存为模板', 'Save as template')} onClick={() => save()}>
+      <Button className="tm-private" title={t('保存为模板', 'Save as template')} onClick={() => save()}>
         <BookmarkPlus />
       </Button>
       <Button title={t('复制选中节点', 'Duplicate selection')} onClick={() => duplicate()}>

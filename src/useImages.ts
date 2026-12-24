@@ -1,3 +1,4 @@
+import { team } from './team'
 import { useEffect, useRef, useState } from 'react'
 import { uid, paintVersionLimit } from '../shared/graph.mjs'
 import { settleImage, trackImage } from '../shared/imageResults.mjs'
@@ -8,6 +9,8 @@ import { t, statusLabel } from './language'
 
 type Editing = Pick<ReturnType<typeof useGraph>, 'live' | 'graph' | 'flush' | 'reconcile'>
 type Task = {
+  teamWaiting?: boolean
+  teamPosition?: number
   id: string
   status?: 'completed' | 'pending' | 'failed' | 'uncertain'
   error?: string
@@ -81,7 +84,16 @@ export function useImages(
         id,
         request,
         'pending',
-        t('本机已接收，正在等待图像服务返回。', 'Accepted locally. Waiting for the image service.'),
+        reply.teamWaiting
+          ? t(
+              '团队排队中' +
+                (reply.teamPosition ? ' · 第 ' + reply.teamPosition + ' 位' : '') +
+                '，尚未向图像服务提交。',
+              'Team queue' +
+                (reply.teamPosition ? ' · #' + reply.teamPosition : '') +
+                '. Not yet sent to the image service.',
+            )
+          : t('本机已接收，正在等待图像服务返回。', 'Accepted locally. Waiting for the image service.'),
       )
     } else if (reply.status === 'failed') {
       clear(id, request)
@@ -127,7 +139,7 @@ export function useImages(
         void check(n.id, request)
       }
     }
-    if (!waiting) return
+    if (team.share || !waiting) return
     const timer = window.setInterval(tick, 3000)
     const bootstrap = window.setTimeout(tick, 250)
     return () => {

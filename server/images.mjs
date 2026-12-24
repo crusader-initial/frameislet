@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { validId, paintSizes as sizes, paintPromptLimit as maxPrompt } from '../shared/graph.mjs'
 import { fail } from './store.mjs'
@@ -158,20 +158,24 @@ function endpoint(base) {
   return base + (base.endsWith('/v1') ? '' : '/v1') + '/images/generations'
 }
 
-export function createImages(root, store) {
-  const path = join(root, '.image-settings.json')
+export function createImages(root, store, configRoot = root, lane) {
+  const path = join(configRoot, '.image-settings.json')
   const folder = join(root, 'image-jobs')
-  let config = parse({ enabled: false })
-  let loadError
-  if (existsSync(path)) {
-    try {
-      config = parse(JSON.parse(readFileSync(path, 'utf8')))
-    } catch {
-      loadError = '图像配置文件无法读取，图像生成已停用。请检查 .image-settings.json，保存将覆盖原配置。'
+  let config, loadError, revision, active
+  function reload() {
+    if (active) fail('图像生成中，请在完成后更改图像连接', 409)
+    config = parse({ enabled: false })
+    loadError = undefined
+    revision = randomUUID()
+    if (existsSync(path)) {
+      try {
+        config = parse(JSON.parse(readFileSync(path, 'utf8')))
+      } catch {
+        loadError = '图像配置文件无法读取，图像生成已停用。请检查 .image-settings.json，保存将覆盖原配置。'
+      }
     }
   }
-  let revision = randomUUID()
-  let active
+  reload()
   function settings() {
     const { enabled, base, model, key } = config
     return {
@@ -196,7 +200,11 @@ export function createImages(root, store) {
     return settings()
   }
   const target = (id) => join(folder, digest(id) + '.json')
-  const record = (job) => persist(target(job.id), { ...job, updated: Date.now() })
+  function record(job) {
+    const row = { ...job, updated: Date.now() }
+    persist(target(job.id), row)
+    lane?.image(row)
+  }
   function read(id) {
     if (!validId(id)) fail('无效的图像任务 ID')
     if (!existsSync(target(id))) return
@@ -211,7 +219,13 @@ export function createImages(root, store) {
     const asset = row.assetId && store.allAssets().find((a) => a.id === row.assetId && a.kind === 'image')
     if (row.status === 'completed' && (!asset || !existsSync(store.pathFor(asset))))
       return { id, status: 'failed', error: '图片文件已移除，请检查本地素材库' }
-    return { id, status: row.status, asset: asset || undefined, error: row.error }
+    return {
+      id,
+      status: row.status,
+      asset: asset || undefined,
+      error: row.error,
+      ...(row.teamWaiting && { teamWaiting: true, teamPosition: lane?.position(id, 'image') }),
+    }
   }
   async function run(job, prompt, size) {
     const { base, model, key } = config
@@ -233,6 +247,7 @@ export function createImages(root, store) {
       const ext = fileType(data)
       await verifyFrame(data, ext)
       const asset = await store.addAsset(data, 'image-' + digest(data).slice(0, 24) + '.' + ext, false)
+      lane?.finish(job, 'image')
       record({ ...job, status: 'completed', assetId: asset.id })
       return { id: job.id, asset }
     } catch (e) {
@@ -240,10 +255,66 @@ export function createImages(root, store) {
       const known = e.status === 502
       const uncertain = !received || e.name === 'TimeoutError'
       const error = uncertain ? interrupted : known ? e.message : '图片未能保存，请检查本机素材目录或 FFmpeg'
+      lane?.finish(job, 'image')
       record({ ...job, status: uncertain ? 'uncertain' : 'failed', error })
       fail(error, uncertain ? 504 : 502)
     } finally {
       active = undefined
+    }
+  }
+  const receiver = () => digest(JSON.stringify([config.enabled, config.base, config.model]))
+  function enqueue(job, prompt, size) {
+    active = { id: job.id, job }
+    lane.enqueue(
+      job,
+      () => {
+        try {
+          lane.assertEnabled()
+          if (job.receiver !== receiver()) fail('排队期间图像服务已变化，请重新检查连接。', 409)
+          lane.begin(job)
+          record(job)
+          // Team clients receive an immediate receipt and poll. The provider
+          // timeout starts only once the team actually grants execution.
+          void run(job, prompt, size).catch(() => {})
+        } catch (error) {
+          lane.finish(job, 'image')
+          active = undefined
+          record({ ...job, status: 'failed', error: error.message })
+        }
+      },
+      'image',
+    )
+  }
+  if (lane && existsSync(folder)) {
+    for (const file of readdirSync(folder).filter((f) => f.endsWith('.json'))) {
+      try {
+        const job = JSON.parse(readFileSync(join(folder, file), 'utf8'))
+        if (!validId(job?.id) || digest(job.id) + '.json' !== file) throw Error()
+        if (job.status !== 'pending') lane.image(job)
+        else if (job.teamWaiting) {
+          // Recover only a confirmed, unissued image job from this user's
+          // matching saved card. Never persist a second copy of its prompt.
+          const match = store.projects.rows
+            .flatMap((p) => p.nodes)
+            .map((n) => n.data.paint?.job)
+            .find(
+              (j) => j?.id === job.id && digest(JSON.stringify([job.stamp, j.prompt, j.size])) === job.hash,
+            )
+          if (!active && match && config.enabled && job.receiver === receiver()) {
+            lane.image(job)
+            enqueue(job, match.prompt, match.size)
+          } else {
+            lane.finish(job, 'image')
+            record({ ...job, status: 'failed', error: '排队时图像输入或连接已变化，未发送。请重新检查。' })
+          }
+        } else {
+          if (job.teamStartedAt) job.teamMs = Math.max(0, job.updated - job.teamStartedAt)
+          delete job.teamStartedAt
+          record({ ...job, status: 'uncertain', error: interrupted })
+        }
+      } catch {
+        store.storageIssues.push('image-jobs/' + file)
+      }
     }
   }
   async function submit(input) {
@@ -256,7 +327,7 @@ export function createImages(root, store) {
     const row = read(id)
     if (row) {
       if (row.hash !== hash) fail('图像任务 ID 已使用，输入有变化', 409)
-      if (active?.id === id) return active.promise
+      if (active?.id === id) return lane ? status(id) : active.promise
       const result = status(id)
       if (result.asset) return { id, asset: result.asset }
       fail(result.error || interrupted, 409)
@@ -264,12 +335,30 @@ export function createImages(root, store) {
     if (stamp !== revision) fail('图像连接已变化，请确认新的接收方。提示词未发送。', 409)
     if (!config.enabled) fail('请先在模型连接中启用图像服务', 409)
     if (active) fail('已有图片生成中，请等待当前任务完成', 409)
+    lane?.assertEnabled()
     mkdirSync(folder, { recursive: true, mode: 0o700 })
-    const job = { id, hash, status: 'pending' }
+    const job = {
+      id,
+      hash,
+      status: 'pending',
+      ...(lane && { teamWaiting: true, stamp, receiver: receiver() }),
+    }
     record(job)
+    if (lane) {
+      enqueue(job, prompt.trim(), size)
+      return status(id)
+    }
     const promise = Promise.resolve().then(() => run(job, prompt.trim(), size))
     active = { id, promise }
     return promise
   }
-  return { settings, save, status, submit }
+  function cancelWaiting() {
+    const job = active?.job
+    if (!lane || !job?.teamWaiting) return false
+    lane.finish(job, 'image')
+    active = undefined
+    record({ ...job, status: 'failed', error: '已停止排队' })
+    return true
+  }
+  return { settings, save, status, submit, busy: () => !!active, reload, cancelWaiting }
 }

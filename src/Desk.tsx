@@ -1,3 +1,4 @@
+import { workspaceKey } from './team'
 import { useContext, useEffect, useRef } from 'react'
 import { ChevronRight, Film, Check, RotateCcw, ListVideo, Play, Radio, LockKeyhole } from 'lucide-react'
 import { Studio, Thumb } from './Nodes'
@@ -16,7 +17,7 @@ type View = {
   review: NonNullable<ReturnType<typeof useDesk>>
   go: (id: string, filter?: Filter, whole?: boolean) => void
 }
-export const deskKey = (project: string) => 'frameislet-review-' + project
+export const deskKey = (project: string) => workspaceKey('frameislet-review-' + project)
 
 export function useDesk(shots: Shot[], filter?: Filter, scoped = false) {
   const { takes, runs, attempt, offline } = useContext(Studio)
@@ -190,7 +191,7 @@ export function DeskRail({ id, review, go, preview }: View & { preview: boolean 
   return (
     <footer className="desk-rail" key={filter} ref={rail} hidden={index < 0} inert={index < 0}>
       <div className="desk-actions">
-        <button onClick={() => open({ type: 'timeline', id })}>
+        <button className="tm-private" onClick={() => open({ type: 'timeline', id })}>
           <ListVideo />
           {t('时间线', 'Timeline')}
         </button>
@@ -207,7 +208,7 @@ export function DeskRail({ id, review, go, preview }: View & { preview: boolean 
         <span className="spacer" />
         {next && (
           <button
-            className="minor"
+            className="minor tm-private"
             disabled={!!busy}
             onClick={() => generate(id, undefined, undefined, next.id)}
           >

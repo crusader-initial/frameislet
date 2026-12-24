@@ -410,6 +410,8 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                     ? describeRun(
                         runs.find((r) => r.id === item.jobId) || {
                           status: item.jobStatus,
+                          teamWaiting: item.teamWaiting,
+                          teamPosition: item.teamPosition,
                           progress: item.progress,
                           error: item.error,
                         },

@@ -1,3 +1,4 @@
+import { team, teamFetch } from './team'
 import type { Node, Edge, XYPosition } from '@xyflow/react'
 import { edge, uid } from '../shared/graph.mjs'
 import { portableProject } from '../shared/archive.mjs'
@@ -105,6 +106,8 @@ export type TrialCell = {
   imageLabel?: string
 }
 export type Run = {
+  teamWaiting?: boolean
+  teamPosition?: number
   cell?: TrialCell
   startedAt?: number
   remoteCompletedAt?: number
@@ -127,6 +130,8 @@ export type Run = {
   model?: string
 }
 export type BatchItem = {
+  teamWaiting?: boolean
+  teamPosition?: number
   cell?: TrialCell
   seed?: number
   nodeId: string
@@ -288,7 +293,7 @@ export const kindName = {
 }
 export async function api<T>(path: string, body?: unknown, keepalive = false): Promise<T> {
   const file = body instanceof Blob
-  const request = await fetch(
+  const request = await teamFetch(
     '/api/' + path,
     body === undefined
       ? path.startsWith('jobs?') || path.startsWith('images/')
@@ -413,6 +418,7 @@ export function loadOrder(graph: Graph) {
 // Legacy browser order is an optional import, never implicit project state.
 // Keep the original record even after migration so another window can recover it.
 export function legacyOrder(graph: Graph) {
+  if (team.mode === 'team') return
   const legacyName = 'h3-timeline-order-' + graph.id
   try {
     const raw = localStorage.getItem(legacyName)

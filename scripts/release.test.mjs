@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { execFileSync, spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import {
   mkdtempSync,
@@ -151,4 +152,40 @@ test('锁文件顶层与根包必须和发布版本一致', (t) => {
     assert.throws(() => release(root, '--check'), /同步 package-lock/)
     entry.version = '0.0.0'
   }
+})
+
+// Keep validation in the ordinary test suite, including the tagged release job.
+test('团队部署脚本语法和 CI Compose 配置', { skip: process.platform === 'win32' }, () => {
+  for (const script of ['team-node', 'team-start', 'team-offline']) {
+    execFileSync('bash', ['-n', 'scripts/' + script + '.sh'])
+  }
+  if (process.env.GITHUB_ACTIONS === 'true') {
+    execFileSync('docker', [
+      'compose',
+      '--env-file',
+      '.env.team.example',
+      '-f',
+      'compose.team.yaml',
+      'config',
+      '--quiet',
+    ])
+  }
+})
+
+test('离线部署拒绝损坏的缓存包，保留原文件且不解压', { skip: process.platform === 'win32' }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'frameislet-download-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'scripts'))
+  const cache = join(root, 'output/team-offline')
+  mkdirSync(cache, { recursive: true })
+  const script = readFileSync('scripts/team-offline.sh', 'utf8')
+  writeFileSync(join(root, 'scripts/team-offline.sh'), script)
+  const name = 'frameislet-' + script.match(/^version=([\d.]+)$/m)[1] + '-linux-amd64'
+  const file = join(cache, name + '.tar.gz')
+  writeFileSync(file, 'incomplete')
+  const check = spawnSync('bash', ['scripts/team-offline.sh', '--check'], { cwd: root, encoding: 'utf8' })
+  assert.equal(check.status, 1)
+  assert.match(check.stderr, /SHA-256/)
+  assert.equal(readFileSync(file, 'utf8'), 'incomplete')
+  assert.equal(existsSync(join(cache, name)), false)
 })

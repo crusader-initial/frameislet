@@ -1,4 +1,6 @@
 import { t, statusLabel } from './language'
+import { initTeam, team, workspaceKey } from './team'
+import type { TeamTab } from './TeamPanel'
 import {
   Activity as ToolView,
   lazy,
@@ -27,6 +29,8 @@ import {
   type FitViewOptions,
 } from '@xyflow/react'
 import {
+  UsersRound,
+  ArrowLeft,
   Camera,
   ChevronLeft,
   ChevronRight,
@@ -128,6 +132,7 @@ import { Navigator, SelectionBar } from './Navigator'
 import { Frames, WorkspaceDialog, type WorkspaceAction } from './Workspace'
 import { pairing, prepareResults, changeReferences, setFrame, snapshot } from '../shared/workspace.mjs'
 import './workspace.css'
+import './team.css'
 import { timeline } from '../shared/timeline.mjs'
 import { renderSelection, activeShot, focusGroup, openTool, afterSubmission } from '../shared/experience.mjs'
 import './experience.css'
@@ -144,6 +149,9 @@ import { BoardContext, BoardCard, BoardGuides, BoardViews, useBoardTools } from 
 
 import { attachEntry } from '../shared/catalog.mjs'
 import type { CatalogEntry } from './model'
+const TeamPanel = lazy(() => import('./TeamPanel').then((m) => ({ default: m.TeamPanel })))
+const Login = lazy(() => import('./TeamPanel').then((m) => ({ default: m.Login })))
+const SharedViewer = lazy(() => import('./SharedViewer'))
 const Storyboard = lazy(() => import('./Storyboard'))
 const Episode = lazy(() => import('./Episode'))
 const Catalog = lazy(() => import('./Catalog'))
@@ -156,7 +164,8 @@ const Compare = lazy(() => import('./Compare').then((m) => ({ default: m.Compare
 const Queue = lazy(() => import('./Queue').then((m) => ({ default: m.Queue })))
 const nodeTypes = { studio: BoardCard }
 const savedKey = 'h3-current'
-const viewKey = (id: string) => 'h3-view-' + id
+const viewKey = (id: string) => workspaceKey('h3-view-' + id)
+const sceneKey = (id: string) => workspaceKey('scene-' + id)
 function fitOptions(): FitViewOptions<Card> {
   const small = innerWidth <= 760 || innerHeight <= 590
   return {
@@ -178,7 +187,18 @@ const isField = (el: EventTarget | null) =>
 const message = (e: unknown) =>
   e instanceof Error ? e.message : t('操作未完成', 'Could not complete the action.')
 function Editor({ init, load }: { init: Initial; load: (id: string, notice?: string) => Promise<void> }) {
+  const [tab, showTeam] = useState<TeamTab>()
   const [toast, say] = useState('')
+  const shared = !!team.share
+  const teamMode = team.mode === 'team'
+  function restricted() {
+    notify(
+      t(
+        '共享编辑可修改画布并上传素材。生成、模型和私有库由所有者管理。',
+        'Shared editors can edit and upload. Renders, models and private libraries are managed by the owner.',
+      ),
+    )
+  }
   const toastTime = useRef<number>(0)
   const [undoAt, offerUndo] = useState<number>()
   function notify(msg: string, undo?: number) {
@@ -234,8 +254,8 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   const pendingSubmission = useRef(false)
   const [attempt, setAttempt] = useState<Run>()
   const [offline, setOffline] = useState(false)
-  const trackKey = 'frameislet-task-' + graph.id
-  const readKey = 'frameislet-read-' + graph.id
+  const trackKey = workspaceKey('frameislet-task-' + graph.id)
+  const readKey = workspaceKey('frameislet-read-' + graph.id)
   const [tracked, track] = useState<string | undefined>(() =>
     unreadTask(init.runs[0], sessionStorage.getItem(trackKey), localStorage.getItem(readKey)),
   )
@@ -268,6 +288,29 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   const panel = panels.at(-1),
     parent = panels.at(-2)
   function open(next?: Overlay) {
+    if (
+      shared &&
+      next &&
+      ![
+        'marker',
+        'impact',
+        'storyboard',
+        'episode',
+        'compare',
+        'review',
+        'shot',
+        'script',
+        'assets',
+        'params',
+        'context',
+        'media',
+        'rename',
+        'prompt',
+        'clips',
+      ].includes(next.type)
+    )
+      return restricted()
+    if (next?.type === 'settings' && teamMode && team.user?.role !== 'admin') return showTeam('model')
     setPanels((path) => openTool(path, next))
   }
   function back() {
@@ -297,7 +340,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   }, [])
   const scenes = useMemo(() => collectScenes(graph.nodes), [graph.nodes])
   const [current, setCurrent] = useState<string>(() =>
-    scenes.length ? (sessionStorage.getItem('scene-' + graph.id) ?? scenes[0].id) : '',
+    scenes.length ? (sessionStorage.getItem(sceneKey(graph.id)) ?? scenes[0].id) : '',
   )
   const shots = useMemo(
     () => timeline(graph, assets, runs, loadOrder(graph), 'all').shots,
@@ -310,7 +353,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     if (!shots.length) return notify(t('请先添加镜头', 'Add a shot first.'))
     let last: string | null = null
     try {
-      last = localStorage.getItem('frameislet-review-' + graph.id)
+      last = localStorage.getItem(workspaceKey('frameislet-review-' + graph.id))
     } catch {}
     const start =
       shots.find((s) => s.id === last) ?? shots.find((s) => !takes.get(s.id)?.current?.finalized) ?? shots[0]
@@ -344,7 +387,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     (id) => {
       activeScene.current = id
       setCurrent(id)
-      sessionStorage.setItem('scene-' + graph.id, id)
+      sessionStorage.setItem(sceneKey(graph.id), id)
     },
     frame?.id,
   )
@@ -386,7 +429,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       if (node) {
         activeScene.current = id
         setCurrent(id)
-        sessionStorage.setItem('scene-' + graph.id, id)
+        sessionStorage.setItem(sceneKey(graph.id), id)
         locate(node.id, duration)
         return
       }
@@ -404,7 +447,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     const scale = Math.max(0.035, Math.min(width / (right - x), height / (bottom - y), 1.1))
     activeScene.current = chapter?.id || ''
     setCurrent(activeScene.current)
-    sessionStorage.setItem('scene-' + graph.id, activeScene.current)
+    sessionStorage.setItem(sceneKey(graph.id), activeScene.current)
     void flow.setViewport(
       {
         zoom: scale,
@@ -493,7 +536,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     pick([id])
     activeScene.current = n.data.scene?.id || ''
     setCurrent(activeScene.current)
-    sessionStorage.setItem('scene-' + graph.id, activeScene.current)
+    sessionStorage.setItem(sceneKey(graph.id), activeScene.current)
     locate(id)
   }
   function group(ids = selected(live.current), enter = false) {
@@ -511,6 +554,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     setAction({ type: 'group', ids, frame: existing ? frame : undefined, enter, more })
   }
   function saveTemplate(ids = selected(live.current)) {
+    if (shared) return restricted()
     const first = live.current.nodes.find((n) => ids.includes(n.id))
     if (first)
       setAction({
@@ -827,6 +871,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     }
   }
   async function generate(id: string, reviewed?: string, choice?: RepeatChoice, advanceTo?: string) {
+    if (shared) return restricted()
     if (busy || pendingSubmission.current || uncertainLocal)
       return notify(
         t(
@@ -987,6 +1032,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     return { x, y }
   }
   function addImage(p?: XYPosition) {
+    if (shared) return restricted()
     const c = center()
     const pos = p || free(c.x - 155, c.y - 134)
     const id = uid()
@@ -1437,6 +1483,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     // Capture first. React Flow handles Enter on a focused node by changing
     // selection before window-level keyboard shortcuts run.
     function renderKey(e: KeyboardEvent) {
+      if (tab) return
       if (
         e.key !== 'Enter' ||
         !(e.metaKey || e.ctrlKey) ||
@@ -1466,6 +1513,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       else notify(t('先选中一个生成节点', 'Select a render card first.'))
     }
     function keys(e: KeyboardEvent) {
+      if (tab) return
       if (e.isComposing || e.defaultPrevented) return
       if (e.key === 'Escape') {
         if (frame && !panel && !menu && !action && !navigation && !isField(e.target)) exitRoom()
@@ -1534,6 +1582,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       e.preventDefault()
     }
     function paste(e: ClipboardEvent) {
+      if (tab) return
       if (panel?.type === 'shot' && e.clipboardData?.files.length) {
         e.preventDefault()
         void importFiles(Array.from(e.clipboardData.files), panel.id)
@@ -1635,61 +1684,77 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
             <>
               {item(<Table2 />, t('分镜表', 'Storyboard'), () => open({ type: 'storyboard' }))}
               {item(<ListChecks />, t('制作进度', 'Production'), () => open({ type: 'episode' }))}
-              {item(<SnapshotIcon />, t('整集快照', 'Snapshots'), () => open({ type: 'snapshots' }))}
-              {item(<FolderHeart />, t('项目资产', 'Project assets'), () => open({ type: 'catalog' }))}
-              {item(<HardDrive />, t('素材空间', 'Media storage'), () => open({ type: 'storage' }))}
-              <hr />
-              {item(<FilePlus2 />, t('新建画布', 'New canvas'), () => open({ type: 'new' }))}
-              {item(<Pencil />, t('重命名画布', 'Rename canvas'), () => open({ type: 'rename' }))}
-              {item(<LayoutGrid />, t('从模板新建', 'From template'), () => open({ type: 'templates' }))}
-              {item(<FolderOpen />, t('导入工程包', 'Import project'), () => projectFile.current?.click())}
-              <hr />
-              <div className="menu-caption">{t('本机画布', 'Local canvases')}</div>
-              <div className="project-list">
-                {init.projects.map((p) => (
-                  <button
-                    key={p.id}
-                    onClick={() => {
-                      pop(undefined)
-                      if (graph.id !== p.id) changeProject(p.id)
-                    }}
-                  >
-                    <Workflow />
-                    <span>{p.id === graph.id ? graph.name : p.name}</span>
-                    {p.id === graph.id && <Check />}
-                  </button>
-                ))}
-              </div>
+              {teamMode &&
+                !shared &&
+                item(<UsersRound />, t('共享画布', 'Sharing'), () => showTeam('shares'))}
+              {!shared && (
+                <>
+                  {item(<SnapshotIcon />, t('整集快照', 'Snapshots'), () => open({ type: 'snapshots' }))}
+                  {item(<FolderHeart />, t('项目资产', 'Project assets'), () => open({ type: 'catalog' }))}
+                  {item(<HardDrive />, t('素材空间', 'Media storage'), () => open({ type: 'storage' }))}
+                  <hr />
+                  {item(<FilePlus2 />, t('新建画布', 'New canvas'), () => open({ type: 'new' }))}
+                  {item(<Pencil />, t('重命名画布', 'Rename canvas'), () => open({ type: 'rename' }))}
+                  {item(<LayoutGrid />, t('从模板新建', 'From template'), () => open({ type: 'templates' }))}
+                  {item(<FolderOpen />, t('导入工程包', 'Import project'), () =>
+                    projectFile.current?.click(),
+                  )}
+                  <hr />
+                  <div className="menu-caption">
+                    {teamMode ? t('我的画布', 'My canvases') : t('本机画布', 'Local canvases')}
+                  </div>
+                  <div className="project-list">
+                    {init.projects.map((p) => (
+                      <button
+                        key={p.id}
+                        onClick={() => {
+                          pop(undefined)
+                          if (graph.id !== p.id) changeProject(p.id)
+                        }}
+                      >
+                        <Workflow />
+                        <span>{p.id === graph.id ? graph.name : p.name}</span>
+                        {p.id === graph.id && <Check />}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
             </>
           )}
           {m.type === 'add' && (
             <>
               {item(<Upload />, t('上传素材', 'Upload media'), () => chooseFiles(undefined, m.point))}
               {item(<Type />, t('文本节点', 'Text'), () => addText(m.point), 'T')}
-              {item(<ImagePlay />, t('图像生成', 'Image generator'), () => addImage(m.point), 'I')}
+              {!shared && item(<ImagePlay />, t('图像生成', 'Image generator'), () => addImage(m.point), 'I')}
               {item(<Clapperboard />, t('视频生成', 'Video generator'), () => addGen(m.point), 'G')}
               <hr />
               {item(<Images />, t('素材库', 'Media library'), () => open({ type: 'assets', point: m.point }))}
-              {item(<LayoutGrid />, t('模板库', 'Templates'), () => open({ type: 'templates' }))}
+              {!shared && item(<LayoutGrid />, t('模板库', 'Templates'), () => open({ type: 'templates' }))}
               {item(<Workflow />, t('整理布局', 'Auto layout'), arrangeAll)}
             </>
           )}
           {m.type === 'tools' && (
             <>
-              {item(<SnapshotIcon />, t('整集快照', 'Snapshots'), () => open({ type: 'snapshots' }))}
-              {item(<Dices />, t('组合试片', 'Trial matrix'), () =>
-                open({ type: 'variants', id: downloadOwner(graph) }),
+              {!shared && (
+                <>
+                  {item(<SnapshotIcon />, t('整集快照', 'Snapshots'), () => open({ type: 'snapshots' }))}
+                  {item(<Dices />, t('组合试片', 'Trial matrix'), () =>
+                    open({ type: 'variants', id: downloadOwner(graph) }),
+                  )}
+                  {item(<HardDrive />, t('素材空间', 'Media storage'), () => open({ type: 'storage' }))}
+                </>
               )}
-              {item(<HardDrive />, t('素材空间', 'Media storage'), () => open({ type: 'storage' }))}
               {item(<ListChecks />, t('制作进度', 'Production'), () => open({ type: 'episode' }))}
               {item(<MonitorPlay />, t('整集审片', 'Review desk'), reviewDesk)}
               {item(<ListChecks />, t('镜头检查', 'Review'), () => open({ type: 'review' }))}
-              {item(<ListVideo />, t('批量生成', 'Batch'), () => open({ type: 'queue' }))}
-              {item(<GalleryHorizontalEnd />, t('整集时间线', 'Episode timeline'), () =>
-                open({ type: 'timeline' }),
-              )}
+              {!shared && item(<ListVideo />, t('批量生成', 'Batch'), () => open({ type: 'queue' }))}
+              {!shared &&
+                item(<GalleryHorizontalEnd />, t('整集时间线', 'Episode timeline'), () =>
+                  open({ type: 'timeline' }),
+                )}
               {item(<Columns2 />, t('双版本对比', 'Compare takes'), () => open({ type: 'compare' }))}
-              {item(<History />, t('生成记录', 'History'), () => open({ type: 'history' }))}
+              {!shared && item(<History />, t('生成记录', 'History'), () => open({ type: 'history' }))}
             </>
           )}
           {m.type === 'export' && (
@@ -1715,11 +1780,13 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           )}
           {n && (
             <>
-              {['result', 'generate'].includes(n.data.kind) &&
+              {!shared &&
+                ['result', 'generate'].includes(n.data.kind) &&
                 item(<Dices />, t('组合试片', 'Trial matrix'), () =>
                   open({ type: 'variants', id: n.data.owner || n.id }),
                 )}
-              {media?.kind === 'video' &&
+              {!shared &&
+                media?.kind === 'video' &&
                 item(<Camera />, t('视频取帧', 'Extract frame'), () =>
                   open({ type: 'frame', id: media.id, owner: n.data.owner }),
                 )}
@@ -1743,19 +1810,22 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                 item(<Group />, t('管理分组', 'Manage group'), () =>
                   group(graph.nodes.filter((x) => x.data.frame?.id === n.data.frame!.id).map((x) => x.id)),
                 )}
-              {item(<BookmarkPlus />, t('保存为模板', 'Save as template'), () =>
-                saveTemplate(n.selected ? selected(graph) : [n.id]),
-              )}
+              {!shared &&
+                item(<BookmarkPlus />, t('保存为模板', 'Save as template'), () =>
+                  saveTemplate(n.selected ? selected(graph) : [n.id]),
+                )}
               {item(<Copy />, t('创建副本', 'Duplicate'), () => duplicate([n.id]), '⌘ D')}
               {['generate', 'result'].includes(n.data.kind) &&
                 item(<ListChecks />, t('正片与试验', 'Shot roles'), () =>
                   open({ type: 'episode', id: n.data.owner || n.id }),
                 )}
-              {n.data.paint &&
+              {!shared &&
+                n.data.paint &&
                 item(<ImagePlay />, t('图像生成与选版', 'Generate & choose'), () =>
                   open({ type: 'paint', id: n.id }),
                 )}
               {n.data.assetId &&
+                !(shared && graph.edges.some((e) => e.source === n.id)) &&
                 (!n.data.paint || graph.edges.some((e) => e.source === n.id)) &&
                 n.data.kind !== 'result' &&
                 item(<ImagePlus />, t('替换素材', 'Replace media'), () =>
@@ -1873,6 +1943,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     >
       <div
         className="app"
+        data-shared={shared || undefined}
         onPointerDownCapture={(e) => {
           if (navigation && !(e.target as Element).closest('.node-navigator,.search-toggle')) navigate(false)
         }}
@@ -1917,6 +1988,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                 void importFiles([file], dropped.id)
               return
             }
+            if (shared) return restricted()
             runAsync(async () => {
               const uploaded = await upload(file)
               ++jobRequest.current
@@ -1953,6 +2025,25 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         }}
       >
         <header className="topbar" inert={!!panel || !!action}>
+          {team.share && (
+            <>
+              <button
+                className="tm-home"
+                onClick={() =>
+                  runAsync(async () => {
+                    await flush()
+                    location.assign('/')
+                  })
+                }
+              >
+                <ArrowLeft />
+                {t('我的画布', 'My canvases')}
+              </button>
+              <span className="tm-permission" title={team.share.owner}>
+                {t('共享编辑', 'Shared edit')}
+              </span>
+            </>
+          )}
           <div className="brand" title="FrameIslet · 帧屿">
             <img src="/mark.svg" alt="" />
             {t('帧屿', 'FrameIslet')}
@@ -1968,7 +2059,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           </button>
           <button
             className={'saved ' + (saved === '保存失败' ? 'warning' : '')}
-            title={t('保存到本机', 'Save locally')}
+            title={teamMode ? t('保存到团队服务', 'Save to team server') : t('保存到本机', 'Save locally')}
             onClick={() => runAsync(flush)}
           >
             <CloudCheck size={16} />
@@ -2078,6 +2169,17 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
             </span>
             {(busy || noticeInfo) && <i className="dot" data-tone={noticeInfo?.tone || 'live'} />}
           </button>
+          {team.user && !shared && (
+            <button
+              className="tm-entry"
+              aria-label={t('团队工作区', 'Team workspace')}
+              title={team.user.username + t(' · 共享画布、队列与账号', ' · Sharing, queue and account')}
+              onClick={() => showTeam('shares')}
+            >
+              <UsersRound />
+              <span>{team.user.username}</span>
+            </button>
+          )}
           <button className="export" onClick={(e) => popup('export', e)} title={t('导出', 'Export')}>
             <ArrowDownToLine size={16} />
             <span>{t('导出', 'Export')}</span>
@@ -2086,7 +2188,8 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         </header>
         <BoardContext.Provider value={board}>
           <main inert={!!panel || !!action} className={hand ? 'hand-mode' : ''}>
-            {init.projects.length === 1 &&
+            {!shared &&
+              init.projects.length === 1 &&
               init.graph.revision === 1 &&
               init.graph.name === cases.find((c) => c.key === 'pair')?.title &&
               !navigation &&
@@ -2317,7 +2420,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
                     <Upload />
                     {t('上传素材', 'Upload media')}
                   </button>
-                  <button className="minor" onClick={() => open({ type: 'templates' })}>
+                  <button className="minor tm-private" onClick={() => open({ type: 'templates' })}>
                     <LayoutGrid />
                     {t('浏览模板', 'Browse templates')}
                   </button>
@@ -2364,7 +2467,11 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
               <Button title={t('素材库', 'Media library')} onClick={() => open({ type: 'assets' })}>
                 <Images />
               </Button>
-              <Button title={t('模板库', 'Templates')} onClick={() => open({ type: 'templates' })}>
+              <Button
+                className="tm-private"
+                title={t('模板库', 'Templates')}
+                onClick={() => open({ type: 'templates' })}
+              >
                 <LayoutGrid />
               </Button>
             </aside>
@@ -2543,6 +2650,28 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
             )}
           </Suspense>
         )}
+        {tab && team.user && !shared && (
+          <Suspense
+            fallback={
+              <div className="processing">
+                <LoaderCircle className="spin" />
+              </div>
+            }
+          >
+            <TeamPanel
+              initial={tab}
+              projects={init.projects.map((p) => (p.id === graph.id ? { ...p, name: graph.name } : p))}
+              projectId={graph.id}
+              flush={flush}
+              close={() => showTeam(undefined)}
+              health={health}
+              settings={() => {
+                showTeam(undefined)
+                open({ type: 'settings' })
+              }}
+            />
+          </Suspense>
+        )}
         {hoverDrop && <div className="drop">{t('松开以添加素材', 'Drop to add media')}</div>}
         {processing && (
           <div className="processing">
@@ -2556,7 +2685,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
             failure={failure}
             retry={() => runAsync(flush)}
             backup={() => void archive()}
-            copy={() => void keepCopy()}
+            copy={shared ? undefined : () => void keepCopy()}
           />
         )}
         {toast && (
@@ -2607,13 +2736,18 @@ function App() {
   async function load(id?: string, notice?: string) {
     const state = await api<Initial>('state' + (id ? '?project=' + encodeURIComponent(id) : ''))
     configureAdapters(state.videoAdapters)
-    localStorage.setItem(savedKey, state.graph.id)
-    history.replaceState(null, '', '?project=' + encodeURIComponent(state.graph.id))
+    if (!team.share) {
+      localStorage.setItem(workspaceKey(savedKey), state.graph.id)
+      history.replaceState(null, '', '?project=' + encodeURIComponent(state.graph.id))
+    }
     ready({ ...state, notice })
   }
   useEffect(() => {
     void load(
-      new URLSearchParams(location.search).get('project') || localStorage.getItem(savedKey) || undefined,
+      team.share?.projectId ||
+        new URLSearchParams(location.search).get('project') ||
+        localStorage.getItem(workspaceKey(savedKey)) ||
+        undefined,
     )
       .catch(() => load())
       .catch((e) => fail(message(e)))
@@ -2637,4 +2771,32 @@ function App() {
     </ReactFlowProvider>
   )
 }
-createRoot(document.getElementById('root')!).render(<App />)
+const root = createRoot(document.getElementById('root')!)
+void initTeam()
+  .then(() => {
+    root.render(
+      <Suspense
+        fallback={
+          <div className="processing">
+            <LoaderCircle className="spin" />
+          </div>
+        }
+      >
+        {team.mode === 'team' && !team.user ? (
+          <Login />
+        ) : team.share?.permission === 'view' ? (
+          <SharedViewer />
+        ) : (
+          <App />
+        )}
+      </Suspense>,
+    )
+  })
+  .catch((e) =>
+    root.render(
+      <div className="processing" role="alert">
+        {message(e)}
+        <button onClick={() => location.reload()}>{t('重试', 'Retry')}</button>
+      </div>,
+    ),
+  )

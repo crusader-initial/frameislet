@@ -10,7 +10,7 @@ const active = new Set([
   'downloading',
 ])
 const checkFirst = new Set(['uncertain', 'paused', 'unconfirmed', 'download_failed'])
-/** @typedef {{status:string, progress?:number, videoId?:string, error?:string, retryAfter?:number}} State */
+/** @typedef {{status:string, teamWaiting?:boolean, teamMs?:number, teamPaused?:boolean, teamPosition?:number, teamCancelled?:boolean, progress?:number, videoId?:string, error?:string, retryAfter?:number}} State */
 /** @param {State} [run] */
 export const isPending = (run) => !!run && active.has(run.status)
 /** @param {State} [run] */
@@ -94,6 +94,17 @@ export function describeRun(run, offline = false) {
       progress: undefined,
     }
   const info = () => {
+    if (run.teamWaiting)
+      return run.teamPaused
+        ? ['团队排队中', '团队队列已暂停', '恢复队列后再等待生成名额。']
+        : [
+            '团队排队中',
+            run.teamPosition ? '等待团队生成名额 · 第 ' + run.teamPosition + ' 位' : '等待团队生成名额',
+            run.videoId
+              ? '正在自动重连模型服务，只查询原任务，不会重新生成。'
+              : '还未发送给模型，排到后会自动提交。',
+          ]
+    if (run.teamCancelled) return ['已停止排队', '已停止排队', '本次未向模型发送生成请求。']
     switch (run.status) {
       case 'saving':
         return ['保存中', '正在保存画布', '保存完成后会自动提交，请勿重复点击。']
@@ -129,7 +140,9 @@ export function describeRun(run, offline = false) {
           '模型是否接收尚未确认',
           run.videoId
             ? '请用已有任务 ID 恢复查询，避免重复生成。'
-            : '请先在模型服务核对任务，找到任务 ID 后可恢复查询。',
+            : run.teamMs !== undefined
+              ? '团队模式仅能恢复本账号已关联的远端任务。'
+              : '请先在模型服务核对任务，找到任务 ID 后可恢复查询。',
         ]
       case 'tracking_ended':
         return [

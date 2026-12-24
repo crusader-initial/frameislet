@@ -1,0 +1,38 @@
+# Single process with a persistent team volume. Independent of compose.yaml.
+name: frameislet-team
+services:
+  frameislet:
+    build: .
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "${FRAMEISLET_PUBLISH:-127.0.0.1:4318}:4318"
+    environment:
+      FRAMEISLET_MODE: team
+      FRAMEISLET_ORIGINS: ${FRAMEISLET_ORIGINS:-http://127.0.0.1:4318}
+      FRAMEISLET_ALLOW_HTTP: ${FRAMEISLET_ALLOW_HTTP:-0}
+      FRAMEISLET_SECURE_COOKIE: ${FRAMEISLET_SECURE_COOKIE:-0}
+      FRAMEISLET_GPU_SLOTS: ${FRAMEISLET_GPU_SLOTS:-1}
+      FRAMEISLET_ADMIN_USER: ${FRAMEISLET_ADMIN_USER:-admin}
+      FRAMEISLET_ADMIN_PASSWORD: ${FRAMEISLET_ADMIN_PASSWORD:-}
+      H3_BASE: ${FRAMEISLET_MODEL_URL:-http://model-host:18802}
+      H3_MODEL: ${H3_MODEL:-}
+      H3_API_KEY: ${H3_API_KEY:-}
+      H3_POLL_SECONDS: ${H3_POLL_SECONDS:-5}
+    extra_hosts:
+      - "model-host:host-gateway"
+    volumes:
+      - team-data:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4318/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 4
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+volumes:
+  team-data:

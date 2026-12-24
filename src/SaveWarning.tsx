@@ -11,7 +11,7 @@ export function SaveWarning({
   failure: { detail: string; conflict: boolean }
   retry: () => void
   backup: () => void
-  copy: () => void
+  copy?: () => void
 }) {
   const [small, collapse] = useState(false)
   return (
@@ -23,9 +23,14 @@ export function SaveWarning({
       <button className="save-state" aria-expanded={!small} onClick={() => collapse(!small)}>
         <CloudAlert size={17} />
         <strong role="alert">
-          {failure.conflict
-            ? t('未保存 · 另一窗口已更新画布', 'Not saved · Another tab has newer edits')
-            : t('保存失败 · 请勿刷新', 'Save failed · Keep this tab open')}
+          {failure.conflict && !copy
+            ? t(
+                '共享画布已有更新，请先导出本页备份再刷新。',
+                'The shared canvas changed. Export a backup before reloading.',
+              )
+            : failure.conflict
+              ? t('未保存 · 另一窗口已更新画布', 'Not saved · Another tab has newer edits')
+              : t('保存失败 · 请勿刷新', 'Save failed · Keep this tab open')}
         </strong>
         <ChevronDown size={15} />
       </button>
@@ -40,7 +45,7 @@ export function SaveWarning({
               : statusLabel(failure.detail)}
           </p>
           <div>
-            {failure.conflict ? (
+            {failure.conflict && copy ? (
               <button className="primary" onClick={copy}>
                 {t('另存副本', 'Save a copy')}
               </button>

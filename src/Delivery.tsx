@@ -1,3 +1,4 @@
+import { teamFetch, workspaceKey } from './team'
 import { useContext, useState, useRef, useEffect } from 'react'
 import { Captions, Download, LoaderCircle, FolderArchive } from 'lucide-react'
 import { t, shotUnit } from './language'
@@ -39,7 +40,7 @@ export default function Export({
   const { flush, graph, takes, assets } = useContext(Studio)
   const [shots, setShots] = useState(opened)
   const [retained, keep] = useState('')
-  const pref = 'frameislet-export:' + graph.id + (finalOnly ? ':final' : '')
+  const pref = workspaceKey('frameislet-export:' + graph.id + (finalOnly ? ':final' : ''))
   const [initial] = useState(() => {
     let previous
     try {
@@ -168,7 +169,7 @@ export default function Export({
     report('')
     try {
       const revision = await flush()
-      const res = await fetch(cuts || mix.enabled ? '/api/timeline/export-cut' : '/api/timeline/export', {
+      const res = await teamFetch(cuts || mix.enabled ? '/api/timeline/export-cut' : '/api/timeline/export', {
         method: 'POST',
         signal: ctl.signal,
         ...exportOptions(
