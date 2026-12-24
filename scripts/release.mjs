@@ -7,6 +7,13 @@ import { zipSync, unzipSync } from 'fflate'
 
 // New source files require an explicit review. No globbing or Git history.
 export const paths = [
+  'shared/providers.mjs',
+  'server/cloudVideo.mjs',
+  'src/VideoChoice.tsx',
+  'src/video-choice.css',
+  'tests/model-choice.test.mjs',
+  'tests/cloud-video.test.mjs',
+  'tests/providers.test.mjs',
   'docs/IMPORT.md',
   'docs/UPGRADE.md',
   'scripts/update.sh',

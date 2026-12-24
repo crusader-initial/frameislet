@@ -1,3 +1,4 @@
+import { providerFor } from '../shared/providers.mjs'
 import { videoDescriptor } from '../shared/protocols.mjs'
 import { t, statusLabel, takeLabel, changeLabels } from './language'
 import {
@@ -11,6 +12,7 @@ import {
 } from 'react'
 import { Handle, Position, useUpdateNodeInternals, type NodeProps } from '@xyflow/react'
 import {
+  Cloud,
   Columns2,
   Camera,
   Dices,
@@ -76,6 +78,10 @@ export type Actions = Activity & {
   notice?: Run
   offline: boolean
   model: string
+  chooseVideo: () => void
+  selectionTitle: string
+  videoRevision?: string
+  videoExternal: boolean
   protocol?: string
   videoModel?: string
   limits: import('./model').VideoLimits
@@ -473,10 +479,42 @@ function useTask(id?: string) {
   }
 }
 export function Generate({ id, data, expanded = false }: { id: string; data: Info; expanded?: boolean }) {
-  const { assets, runs, graph, open, edit, order, disconnect, generate, busy, model, protocol, limits } =
-    useContext(Studio)
+  const {
+    assets,
+    runs,
+    graph,
+    open,
+    edit,
+    order,
+    disconnect,
+    generate,
+    busy,
+    model,
+    protocol,
+    limits,
+    chooseVideo,
+    selectionTitle,
+    videoExternal,
+  } = useContext(Studio)
   const refs = inputs(graph, id, assets, runs)
   const { badge } = videoDescriptor(protocol)
+  const provider = providerFor(protocol)
+  const cloudHelp = provider
+    ? t('云端模型控制步数', 'The provider controls inference steps') +
+      (provider.seed ? '' : t('，不发送种子', '. Seed is omitted.'))
+    : ''
+  const count = refs.filter((ref) => ref.kind !== 'text').length
+  const usage = !provider
+    ? t('参考素材', 'References')
+    : protocol === 'hailuo'
+      ? t('首帧图片', 'First frame')
+      : count < 1
+        ? t('可选图片', 'Optional images')
+        : count === 1
+          ? t('首帧图片', 'First frame')
+          : protocol === 'siliconflow'
+            ? t('首尾帧图片', 'First & last frames')
+            : t('多图参考', 'Image references')
   const { info, review, percent } = useTask(id)
   const waiting = info?.running
   const params = () => open({ type: 'params', id })
@@ -485,23 +523,28 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
   const incompatible =
     invalidRatio ||
     invalidDuration ||
-    (data.steps !== undefined && (data.steps < limits.minSteps || data.steps > limits.maxSteps))
+    (!provider && data.steps !== undefined && (data.steps < limits.minSteps || data.steps > limits.maxSteps))
   const unsupported = t('参数与模型不兼容，点击调整', 'Unsupported settings. Choose a supported value.')
   const [drag, setDrag] = useState<number>()
   return (
     <div className="gen-body nodrag nopan">
       <button
         className="model"
-        onClick={() => open({ type: 'settings' })}
-        title={t('查看连接状态', 'Connection status')}
+        onClick={chooseVideo}
+        data-cloud={videoExternal || undefined}
+        title={selectionTitle}
+        aria-label={selectionTitle}
+        aria-haspopup="dialog"
       >
-        <MiniLogo />
-        <strong title={model}>{model}</strong>
-        <span className="small-tag">{t(badge[0], badge[1])}</span>
+        {videoExternal ? <Cloud /> : <MiniLogo />}
+        <strong>{model}</strong>
+        <span className="small-tag">
+          {videoExternal ? t('外部 · 可能计费', 'External · Billable') : t(badge[0], badge[1])}
+        </span>
         <ChevronDown size={15} />
       </button>
       <div className="section-line">
-        {t('参考素材', 'References')} <span className="count">{refs.length}</span>
+        {usage} <span className="count">{provider ? count : refs.length}</span>
         {expanded && (
           <button className="quick-add-ref tm-private" onClick={() => open({ type: 'catalog', id })}>
             {t('@ 资产', '@ Assets')}
@@ -561,8 +604,14 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
           <Plus />
           {expanded && !refs.length && (
             <span>
-              {t('添加图片或视频', 'Add images or video')}
-              <small>{t('可直接拖入或粘贴，还可搭配音频', 'Drop or paste media, including audio')}</small>
+              {provider ? t('添加图片', 'Add images') : t('添加图片或视频', 'Add images or video')}
+              <small>
+                {provider
+                  ? protocol === 'hailuo'
+                    ? t('需要一张首帧，画幅跟随原图', 'One image is required and sets the aspect ratio')
+                    : t('不添加图片时使用文生视频', 'Leave empty for text to video')
+                  : t('可直接拖入或粘贴，还可搭配音频', 'Drop or paste media, including audio')}
+              </small>
             </span>
           )}
         </Button>
@@ -570,21 +619,28 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
       <div className="section-line">{t('提示词', 'Prompt')}</div>
       <Prompt id={id} />
       <div className="parameters">
-        <label data-unsupported={invalidRatio || undefined} title={invalidRatio ? unsupported : undefined}>
-          <RectangleHorizontal />
-          {data.ratio}
-          <ChevronDown />
-          <select
-            aria-label={t('画幅比例', 'Aspect ratio')}
-            value={data.ratio}
-            onChange={(e) => edit(id, { ratio: e.target.value })}
-          >
-            {invalidRatio && <option disabled>{data.ratio}</option>}
-            {limits.ratios.map((r) => (
-              <option key={r}>{r}</option>
-            ))}
-          </select>
-        </label>
+        {protocol === 'hailuo' ? (
+          <button onClick={params} title={t('画幅跟随首帧图片', 'Uses the first image’s aspect ratio')}>
+            <RectangleHorizontal />
+            {t('随首帧', 'Auto')}
+          </button>
+        ) : (
+          <label data-unsupported={invalidRatio || undefined} title={invalidRatio ? unsupported : undefined}>
+            <RectangleHorizontal />
+            {data.ratio}
+            <ChevronDown />
+            <select
+              aria-label={t('画幅比例', 'Aspect ratio')}
+              value={data.ratio}
+              onChange={(e) => edit(id, { ratio: e.target.value })}
+            >
+              {invalidRatio && <option disabled>{data.ratio}</option>}
+              {limits.ratios.map((r) => (
+                <option key={r}>{r}</option>
+              ))}
+            </select>
+          </label>
+        )}
         <label
           data-unsupported={invalidDuration || undefined}
           title={invalidDuration ? unsupported : undefined}
@@ -608,9 +664,9 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
             ))}
           </select>
         </label>
-        <button onClick={params} title={t('短边 768 像素，24 fps', '768 px short edge, 24 fps')}>
+        <button onClick={params} title={cloudHelp || t('短边 768 像素，24 fps', '768 px short edge, 24 fps')}>
           <Scan />
-          768p
+          {provider?.resolution || '768p'}
         </button>
         <Button
           title={incompatible ? unsupported : t('生成参数', 'Render settings')}
@@ -669,10 +725,17 @@ const takeDate = new Intl.DateTimeFormat(t('zh-CN', 'en-GB'), {
   minute: '2-digit',
   hourCycle: 'h23',
 })
-const takeFacts = (v: ShotVersion) =>
-  v.run && !v.run.sourceOnly
-    ? t('种子 ', 'Seed ') + v.run.input.seed + ' · ' + takeDate.format(v.run.created)
-    : t('导入原片', 'Imported')
+const takeFacts = (v: ShotVersion) => {
+  if (!v.run || v.run.sourceOnly) return t('导入原片', 'Imported')
+  const provider = providerFor(v.run.protocol)
+  return [
+    v.run.model || provider?.name,
+    provider?.seed === false ? undefined : t('种子 ', 'Seed ') + v.run.input.seed,
+    takeDate.format(v.run.created),
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
 
 function TakeDetails({
   versions,
@@ -687,7 +750,11 @@ function TakeDetails({
 }) {
   if (peek) {
     const same = !peek.current && selected?.asset.id === peek.asset.id
-    const seed = selected?.run?.sourceOnly ? undefined : selected?.run?.input.seed
+    const seed =
+      selected?.run?.sourceOnly || providerFor(selected?.run?.protocol)?.seed === false
+        ? undefined
+        : selected?.run?.input.seed
+    const previewModel = providerFor(peek.run?.protocol)
     return (
       <div className="take-details">
         <span className="take-peek">
@@ -703,10 +770,15 @@ function TakeDetails({
         <div className="take-facts">
           {peek.run && !peek.run.sourceOnly ? (
             <>
-              <span>
-                {t('种子', 'Seed')} {seed !== undefined && seed !== peek.run.input.seed && <em>{seed} → </em>}
-                {peek.run.input.seed}
-              </span>
+              {previewModel?.seed === false ? (
+                <span title={peek.run.model}>{previewModel.name}</span>
+              ) : (
+                <span>
+                  {t('种子', 'Seed')}{' '}
+                  {seed !== undefined && seed !== peek.run.input.seed && <em>{seed} → </em>}
+                  {peek.run.input.seed}
+                </span>
+              )}
               <span>{takeDate.format(peek.run.created)}</span>
             </>
           ) : (
@@ -721,7 +793,7 @@ function TakeDetails({
     <label
       className="take-picker nodrag nopan nowheel"
       onDoubleClick={(e) => e.stopPropagation()}
-      title={t('切换成片版本，查看种子和生成时间', 'Switch takes and inspect seed and render time')}
+      title={t('切换成片版本，查看模型和生成时间', 'Switch takes and inspect model and render time')}
     >
       {takeLabel(selected?.label) || t('选版', 'Takes')}{' '}
       <span>
@@ -934,12 +1006,14 @@ function Result({ data, id }: { data: Info; id: string }) {
               <TaskProgress info={info} />
               <span className="task-hint">
                 {info.running && info.tone === 'live' && run
-                  ? run.input.ratio +
+                  ? (run.protocol === 'hailuo' ? t('跟随首帧', 'First frame') : run.input.ratio) +
                     ' · ' +
                     run.input.duration +
-                    t(' 秒 · ', ' s · ') +
-                    run.input.steps +
-                    t(' 步，完成后在这里播放', ' steps. The video will play here.')
+                    (providerFor(run.protocol)
+                      ? t(' 秒，完成后在这里播放', ' s. The video will play here.')
+                      : t(' 秒 · ', ' s · ') +
+                        run.input.steps +
+                        t(' 步，完成后在这里播放', ' steps. The video will play here.'))
                   : statusLabel(info.hint)}
               </span>
               {!info.running && (
@@ -980,7 +1054,9 @@ function Result({ data, id }: { data: Info; id: string }) {
                 (local ? t('检查输入', 'Check inputs') : t('查看详情', 'Details'))}
           </button>
         ) : (
-          <span>{asset ? sizeText(asset) + '　·　24 fps' : 'MP4　·　24 fps'}</span>
+          <span>
+            {asset ? sizeText(asset) + (asset.duration ? '　·　' + timeText(asset.duration) : '') : 'MP4'}
+          </span>
         )}
         <div className="spacer" />
         {asset && (

@@ -195,7 +195,7 @@ export function assemble(graph, id, assets, runs) {
       .map((r) => ({ id: r.asset?.id, label: r.label, title: r.title })),
   }
 }
-export function check(input, assets) {
+export function check(input, assets, textOnly = false) {
   const { prompt, ratio, duration, steps, seed, files } = input
   if (!prompt) return '请填写提示词或连接文本节点'
   if (/【缺少(?:图|视频|音频)\d+】/.test(prompt)) return '提示词有已断开的引用，请替换「【缺少…】」标记'
@@ -203,6 +203,7 @@ export function check(input, assets) {
   if (!Number.isInteger(duration) || duration < 4 || duration > 15) return '时长应为 4 到 15 秒的整数'
   if (!Number.isSafeInteger(steps) || steps < 2) return '推理步数至少为 2，且须为整数'
   if (!Number.isSafeInteger(seed) || seed < 0) return '种子应为非负安全整数'
+  if (textOnly && !files.length) return ''
   if (!files.length || files.length > 12) return '请连接 1 到 12 份参考素材'
   const counts = { image: 0, video: 0, audio: 0 },
     time = { video: 0, audio: 0 }

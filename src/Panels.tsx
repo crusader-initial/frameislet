@@ -1,3 +1,4 @@
+import { providerFor } from '../shared/providers.mjs'
 import { useContext, useState, type ReactNode } from 'react'
 import { team } from './team'
 import {
@@ -207,18 +208,22 @@ function RepeatPanel({
             </small>
           )}
           <div className="repeat-facts">
-            <span>{run.input.ratio}</span>
+            <span>{run.protocol === 'hailuo' ? t('跟随首帧', 'First frame ratio') : run.input.ratio}</span>
             <span>
               {run.input.duration}
               {t(' 秒', ' s')}
             </span>
-            <span>
-              {run.input.steps}
-              {t(' 步', ' steps')}
-            </span>
-            <span>
-              {t('种子', 'Seed')} {run.input.seed}
-            </span>
+            {!providerFor(run.protocol) && (
+              <span>
+                {run.input.steps}
+                {t(' 步', ' steps')}
+              </span>
+            )}
+            {providerFor(run.protocol)?.seed !== false && (
+              <span>
+                {t('种子', 'Seed')} {run.input.seed}
+              </span>
+            )}
           </div>
           {run.updated && (
             <small>
@@ -241,26 +246,28 @@ function RepeatPanel({
           </div>
         )
       )}
-      <div className="seed-variant">
-        <div>
-          <strong>{t('想试试不同的画面？', 'Try another look?')}</strong>
-          <p>
-            {t(
-              '换种子会保留提示词和素材。重新生成会占用算力。',
-              'A new seed keeps the prompt and media. Rendering again uses computing resources.',
-            )}
-          </p>
+      {providerFor(protocol)?.seed !== false && (
+        <div className="seed-variant">
+          <div>
+            <strong>{t('想试试不同的画面？', 'Try another look?')}</strong>
+            <p>
+              {t(
+                '换种子会保留提示词和素材。重新生成会占用算力。',
+                'A new seed keeps the prompt and media. Rendering again uses computing resources.',
+              )}
+            </p>
+          </div>
+          <button
+            className="minor"
+            title={t('随机换一个种子，不提交生成', 'Pick a random seed without rendering')}
+            disabled={!!busy}
+            onClick={() => roll(freshSeed(runs, id, seed))}
+          >
+            <Dices />
+            {seed}
+          </button>
         </div>
-        <button
-          className="minor"
-          title={t('随机换一个种子，不提交生成', 'Pick a random seed without rendering')}
-          disabled={!!busy}
-          onClick={() => roll(freshSeed(runs, id, seed))}
-        >
-          <Dices />
-          {seed}
-        </button>
-      </div>
+      )}
       <div className="repeat-actions">
         <button className="minor repeat-use" autoFocus onClick={useExisting}>
           {match.current ? t('保留', 'Keep') : t('使用', 'Use')} {takeLabel(match.label)}
@@ -272,14 +279,16 @@ function RepeatPanel({
         >
           {take.otherModel ? t('当前模型生成', 'Use current model') : t('按原参数生成', 'Render again')}
         </button>
-        <button
-          className="primary repeat-new"
-          disabled={!!busy}
-          onClick={() => generate(id, reviewed, { version: match.id, seed }, advanceTo)}
-        >
-          <Dices />
-          {t('换种子生成', 'Render with new seed')}
-        </button>
+        {providerFor(protocol)?.seed !== false && (
+          <button
+            className="primary repeat-new"
+            disabled={!!busy}
+            onClick={() => generate(id, reviewed, { version: match.id, seed }, advanceTo)}
+          >
+            <Dices />
+            {t('换种子生成', 'Render with new seed')}
+          </button>
+        )}
       </div>
     </>
   )
@@ -434,7 +443,8 @@ function Version({
   run: Run
   take?: ShotVersion
 }) {
-  const { assets, graph, edit, open, restoreShot, offline, generate, busy, runs } = useContext(Studio)
+  const { assets, graph, edit, open, chooseVideo, restoreShot, offline, generate, busy, runs } =
+    useContext(Studio)
   const info = describeRun(run, offline)
   const latest = nodeRun(runs, run.nodeId)?.id === run.id
   const shot = graph.nodes.find((n) => n.id === run.nodeId)
@@ -560,7 +570,7 @@ function Version({
       {run.status === 'failed' && (
         <div className="row task-options">
           {info.action === 'settings' && (
-            <button className="minor" onClick={() => open({ type: 'settings' })}>
+            <button className="minor" onClick={chooseVideo}>
               {t('检查连接', 'Check connection')}
             </button>
           )}
@@ -606,9 +616,9 @@ function Version({
             ))}
           </div>
           <small>
-            {p.ratio}　{p.duration}s　{p.steps}
-            {t(' 步　种子 ', ' steps · Seed ')}
-            {p.seed}
+            {run.protocol === 'hailuo' ? t('跟随首帧', 'First frame ratio') : p.ratio}　{p.duration}s　
+            {providerFor(run.protocol)?.resolution || p.steps + t(' 步', ' steps')}
+            {providerFor(run.protocol)?.seed !== false && ' · ' + t('种子 ', 'Seed ') + p.seed}
           </small>
         </>
       )}
@@ -643,12 +653,12 @@ function Version({
             onClick={() => {
               const { files, ...settings } = p
               edit(run.nodeId, {
-                ratio: settings.ratio,
-                seed: settings.seed,
-                steps: settings.steps,
+                ...(run.protocol !== 'hailuo' ? { ratio: settings.ratio } : {}),
+                ...(providerFor(run.protocol)?.seed !== false ? { seed: settings.seed } : {}),
+                ...(!providerFor(run.protocol) ? { steps: settings.steps } : {}),
                 duration: settings.duration,
               })
-              notify(t('已套用画幅、时长、步数和种子', 'Applied aspect ratio, duration, steps and seed.'))
+              notify(t('已套用此版本支持的参数', 'Applied supported settings from this take.'))
             }}
           >
             {t('复用参数', 'Reuse settings')}
@@ -712,6 +722,7 @@ export function Panel({
   const asset = getAsset(assets, id)
   const [text, set] = useState(type === 'rename' ? data?.title || graph.name : '')
   const [tab, choose] = useState('')
+  const vendor = providerFor(protocol)
   const [steps, setSteps] = useState(String(data?.steps ?? 12))
   const [seed, setSeed] = useState(String(data?.seed ?? 3100))
   const [duration, setDuration] = useState(data?.duration ?? 5)
@@ -1039,19 +1050,26 @@ export function Panel({
             close()
           }}
         >
-          <label>
-            {t('画幅比例', 'Aspect ratio')}
-            <select value={ratio} onChange={(e) => setRatio(e.target.value)}>
-              {!limits.ratios.includes(ratio) && (
-                <option disabled value={ratio}>
-                  {ratio} · {t('不支持', 'Unavailable')}
-                </option>
-              )}
-              {limits.ratios.map((r) => (
-                <option key={r}>{r}</option>
-              ))}
-            </select>
-          </label>
+          {vendor && (
+            <p className="profile-cloud-note">
+              {vendor.name} · {t(vendor.help, vendor.english)}
+            </p>
+          )}
+          {protocol !== 'hailuo' && (
+            <label>
+              {t('画幅比例', 'Aspect ratio')}
+              <select value={ratio} onChange={(e) => setRatio(e.target.value)}>
+                {!limits.ratios.includes(ratio) && (
+                  <option disabled value={ratio}>
+                    {ratio} · {t('不支持', 'Unavailable')}
+                  </option>
+                )}
+                {limits.ratios.map((r) => (
+                  <option key={r}>{r}</option>
+                ))}
+              </select>
+            </label>
+          )}
           <label>
             {t('视频时长', 'Duration')}
             <span>
@@ -1081,48 +1099,55 @@ export function Panel({
               </select>
             )}
           </label>
-          <label>
-            {t('推理步数', 'Steps')}
-            <input
-              type="number"
-              min={limits.minSteps}
-              max={limits.maxSteps}
-              required
-              step="1"
-              value={steps}
-              onChange={(e) => setSteps(e.target.value)}
-            />
-          </label>
-          <label>
-            {t('随机种子', 'Random seed')}
-            <div className="row">
+          {!vendor && (
+            <label>
+              {t('推理步数', 'Steps')}
               <input
                 type="number"
-                min="0"
+                min={limits.minSteps}
+                max={limits.maxSteps}
                 required
                 step="1"
-                value={seed}
-                onChange={(e) => setSeed(e.target.value)}
+                value={steps}
+                onChange={(e) => setSteps(e.target.value)}
               />
-              <Button
-                title={t('随机种子', 'Random seed')}
-                onClick={() => setSeed(String(Math.floor(Math.random() * 2147483647)))}
-              >
-                <Dices />
-              </Button>
-            </div>
-          </label>
-          <p>
-            {videoDescriptor(protocol).name}
-            {t(' · 短边 768 像素 · 24 fps', ' · 768 px on the short side · 24 fps')}
-            <br />
-            {t('推理步数', 'Steps')}{' '}
-            {limits.maxSteps === Number.MAX_SAFE_INTEGER
-              ? '≥ ' + limits.minSteps
-              : limits.minSteps + '–' + limits.maxSteps}
-            {limits.maxPrompt < Number.MAX_SAFE_INTEGER &&
-              ' · ' + t('提示词上限 ', 'Prompt limit ') + limits.maxPrompt}
-          </p>
+            </label>
+          )}
+          {vendor?.seed !== false && (
+            <label>
+              {t('随机种子', 'Random seed')}
+              <div className="row">
+                <input
+                  type="number"
+                  min="0"
+                  max={vendor ? 2147483647 : undefined}
+                  required
+                  step="1"
+                  value={seed}
+                  onChange={(e) => setSeed(e.target.value)}
+                />
+                <Button
+                  title={t('随机种子', 'Random seed')}
+                  onClick={() => setSeed(String(Math.floor(Math.random() * 2147483647)))}
+                >
+                  <Dices />
+                </Button>
+              </div>
+            </label>
+          )}
+          {!vendor && (
+            <p>
+              {videoDescriptor(protocol).name}
+              {t(' · 短边 768 像素 · 24 fps', ' · 768 px on the short side · 24 fps')}
+              <br />
+              {t('推理步数', 'Steps')}{' '}
+              {limits.maxSteps === Number.MAX_SAFE_INTEGER
+                ? '≥ ' + limits.minSteps
+                : limits.minSteps + '–' + limits.maxSteps}
+              {limits.maxPrompt < Number.MAX_SAFE_INTEGER &&
+                ' · ' + t('提示词上限 ', 'Prompt limit ') + limits.maxPrompt}
+            </p>
+          )}
           <div className="modal-actions">
             <button type="button" className="minor" onClick={close}>
               {t('取消', 'Cancel')}

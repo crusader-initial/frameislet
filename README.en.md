@@ -2,11 +2,13 @@
 
 [简体中文](README.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
 
-FrameIslet is a local-first workspace for storyboards and AI video, with an optional intranet team mode. It runs on your computer. You can explore a practice board, cut clips and export offline. Video rendering requires an H3 Ref2VA service or a FrameIslet JSON gateway. Optional text-to-image generation uses a separate Images JSON endpoint.
+FrameIslet is a local-first workspace for storyboards and AI video, with an optional intranet team mode. It runs on your computer. You can explore a practice board, cut clips and export offline. Video rendering supports H3 Ref2VA, Seedance 2.0, Hailuo 2.3, SiliconFlow-hosted H3 and compatible third-party video gateways. Optional text-to-image generation uses a separate Images JSON endpoint.
 
 ## Updating an existing offline team server
 
-For the official Linux amd64 1.18.0 image, fetch the v1.19.0 tag and check it out, then run `bash scripts/update.sh --check` from the repository root. Schedule downtime and wait for jobs and transfers to finish before running `bash scripts/update.sh`. The updater verifies the download, backs up the team volume, preserves Compose overrides and checks health. Automatic rollback stops if the new service may have changed the data. See [recovery and offline instructions](docs/UPGRADE.md).
+In **Choose a video model → Manage**, add a preset with the provider’s API key or a compatible custom gateway. Team admins can offer individual connections to members while retaining the original default. Each member can follow that default or select a model for their own workspace. Cloud settings are validated locally. A render may send media outside your network and incur charges. See [provider limits](docs/ADAPTERS.md).
+
+For the official Linux amd64 1.18.0 image, once released, fetch the v1.20.0 tag and check it out, then run `bash scripts/update.sh --check` from the repository root. Schedule downtime and wait for jobs and transfers to finish before running `bash scripts/update.sh`. The updater verifies the download, backs up the team volume, preserves Compose overrides and checks health. Automatic rollback stops if the new service may have changed the data. See [recovery and offline instructions](docs/UPGRADE.md).
 
 ## Import center (1.19)
 

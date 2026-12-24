@@ -1,3 +1,4 @@
+import { providerFor } from './providers.mjs'
 import { ratios } from './graph.mjs'
 
 /** @typedef {import('../src/model').Graph} Graph */
@@ -40,15 +41,20 @@ export function changeBatch(
 
 // Only compare serial tasks from the same endpoint & configured model.
 // Use the median so one long pause cannot dominate a whole episode's estimate.
-/** @param {import('../src/model').Run[]} runs @param {{base:string,model?:string}|undefined} config @param {{duration?:number,steps?:number}[]} items */
+/** @param {import('../src/model').Run[]} runs @param {{base:string,model?:string,protocol?:string,connection?:{protocol?:string,id?:string}}|undefined} config @param {{duration?:number,steps?:number}[]} items */
 export function batchEstimate(runs, config, items) {
   if (!config || !items.length) return
+  const protocol = config.connection?.protocol || config.protocol
+  const cloud = providerFor(protocol)
+  const weight = (item) => Number(item.duration) * (cloud ? 1 : Number(item.steps))
   const times = runs
     .filter(
       (r) =>
         r.status === 'completed' &&
         !r.variant &&
         r.endpoint === config.base &&
+        (!protocol || (r.protocol || 'h3') === protocol) &&
+        (!config.connection?.id || !r.profileId || r.profileId === config.connection.id) &&
         (r.model || '') === (config.model || '') &&
         r.updated > r.created &&
         r.input.duration > 0 &&
@@ -56,12 +62,12 @@ export function batchEstimate(runs, config, items) {
     )
     .sort((a, b) => b.created - a.created)
     .slice(0, 15)
-    .map((r) => (r.updated - r.created) / 1000 / (r.input.steps * r.input.duration))
+    .map((r) => (r.updated - r.created) / 1000 / weight(r.input))
     .sort((a, b) => a - b)
   if (times.length < 3) return
   const mid = (times.length - 1) / 2
   const cost = (times[Math.floor(mid)] + times[Math.ceil(mid)]) / 2
-  const seconds = Math.ceil(items.reduce((sum, i) => sum + Number(i.duration) * Number(i.steps), 0) * cost)
+  const seconds = Math.ceil(items.reduce((sum, i) => sum + weight(i), 0) * cost)
   if (!Number.isFinite(seconds) || seconds <= 0) return
   return { seconds, samples: times.length }
 }

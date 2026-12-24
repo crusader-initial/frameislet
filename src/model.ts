@@ -160,7 +160,9 @@ export type Variants = {
   imageLabel?: string
 }
 export type Batch = {
+  external?: boolean
   created: number
+  protocol?: string
   variants?: Variants
   id: string
   projectId: string
@@ -191,6 +193,7 @@ export type CatalogVersion = {
 }
 export type CatalogEntry = CatalogVersion & { id: string; history?: CatalogVersion[] }
 export type Initial = Activity & {
+  videoChoices?: VideoChoices
   storageIssues?: string[]
   videoAdapters?: unknown[]
   imageSettings?: import('./imageSettings').ImageSettings
@@ -201,6 +204,7 @@ export type Initial = Activity & {
   notice?: string
 }
 export type Connection = {
+  external?: boolean
   base?: string
   id: string
   revision: string
@@ -208,8 +212,20 @@ export type Connection = {
   protocol?: string
   model?: string
 }
+export type VideoChoices = {
+  items: Connection[]
+  defaultId: string
+  selectedId: string
+  unavailable?: boolean
+}
+export type VideoChoiceState = {
+  videoAdapters?: unknown[]
+  videoChoices: VideoChoices
+  connection: Connection
+}
 export type VideoLimits = ReturnType<typeof import('../shared/protocols.mjs').videoLimits>
 export type Health = {
+  configuredOnly?: boolean
   modelListUnsupported?: boolean
   limits?: VideoLimits
   models?: string[]

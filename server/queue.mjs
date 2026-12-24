@@ -222,6 +222,7 @@ export function createQueue(store, h3) {
       endpoint,
       model,
       protocol: h3.protocol,
+      external: !!h3.external,
       profileId: h3.profileId,
       status: 'running',
       error: '',

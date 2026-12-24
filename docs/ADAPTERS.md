@@ -4,6 +4,26 @@
 
 视频保留 H3 · Ref2VA 默认连接。FrameIslet JSON 是本项目定义的示例协议，需要配套网关。图像由独立的 Images JSON 连接提供，默认停用。启用或停用图像不会切换视频连接，也不会中断已有视频任务。
 
+## 云端视频模型
+
+从画布顶栏的模型名称进入「管理连接」。团队模式下由管理员配置。每个预设已填写官方服务地址、模型 ID 和轮询间隔，选择所需档位后粘贴对应平台的 API Key，不带 Bearer 前缀。先点「检查配置」，再保存。检查只验证固定地址、支持的模型和密钥格式，不验证权限、余额或网络。可为多个档位分别命名，例如「方舟标准」和「方舟快速」。
+
+| 内置预设和接口文档 | 本版接入的模式 | 参数 |
+| --- | --- | --- |
+| [火山方舟 Seedance 2.0](https://docs.volcengine.com/docs/ark/seedance-2-0?lang=zh) · [创建任务](https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh) | 标准、Fast、Mini。无图走文生视频，一张作首帧，2–9 张作为参考图 | 4–15 秒，720p，关闭生成音频。宽高各 300–6000 像素，宽高比 2:5 至 5:2。请勿提交含真人人脸的图片 |
+| [MiniMax 海螺 2.3](https://platform.minimax.cn/docs/api-reference/video-generation-i2v) · [任务状态](https://platform.minimax.cn/docs/api-reference/video-generation-query) · [文件下载](https://platform.minimax.cn/docs/api-reference/file-management-retrieve) | 标准、Fast。一张首帧，短边大于 300 像素，宽高比 2:5 至 5:2 | 6 或 10 秒，768P。画幅跟随首帧，试片可变更图片或提示词，不发送种子 |
+| [硅基流动视频](https://docs.siliconflow.cn/docs/userguide/capabilities/video) · [提交](https://api-docs.siliconflow.cn/docs/api/video-submit-post) · [查询](https://api-docs.siliconflow.cn/docs/api/video-status-post) | 托管的 `MiniMaxAI/MiniMax-H3`。纯文本，或按连线顺序传入首帧及可选尾帧 | 5–15 秒，768p。本地图片用 Data URL 提交，平台对这一输入形式的支持待真机核验。若拒绝图片，可先用纯文本或自部署 H3 |
+
+这些是帧屿当前接入的子集。只上传 PNG、JPEG、WebP 原图，每张小于 20 MiB，每次合计不超过 32 MiB。提示词上限 2000 字符。云端预设不发送本地推理步数，支持种子时限定在 0 至 2147483647。切换模型保留草稿，原来不受支持的引用或时长请在预检中调整。帧屿不会将内网素材放到公开图床。
+
+向团队开放时勾选「允许团队成员选择此模型」，可保留原默认模型。返回画布，点击顶栏或生成卡上的模型名称，选择并确认。先用允许外发的素材测试一条，再批量生成。提交时会提示接收方、数量和可能产生的费用。团队共享配置的供应商账户，建议在平台侧设置消费额度。
+
+云端提交、轮询与成片下载由[服务端](../server/cloudVideo.mjs)完成。API 和成片域名均需能从应用服务器访问。只接受指定域名直接返回的 MP4，大小上限 512 MiB。若服务商更换下载域名、返回重定向或签名失效，保留原任务编号，优先尝试重新下载或到服务商控制台取回，避免重复计费。请勿把临时签名链接贴进工单。
+
+### 接入其他托管的开源模型
+
+选择「自定义」，按托管方协议填写名称、根地址、模型 ID 和独立密钥。需要外发或按量计费的服务请勾选「外部或计费服务」。先核对创建、状态查询和下载接口是否符合下文的 H3 或 FrameIslet JSON 协议。只有路径、顶层字段或能力限制不同的网关可尝试本地适配器。使用不同鉴权、嵌套请求或异步状态格式的厂商需编写对应适配器或增加兼容网关。模型权重相同并不保证 HTTP 接口兼容。
+
 ## 用本机模拟服务跑一遍
 
 在项目目录安装依赖后执行以下命令。
@@ -30,7 +50,7 @@ node scripts/mock-video.mjs
 
 模拟服务只监听本机，端口可通过 `MOCK_VIDEO_PORT` 指定。它在内存中保存最近 256 个任务的 ID 和时间，固定返回演示素材，忽略提示词和输出尺寸。无推理、无远端调用。测试连接只请求健康检查和模型列表，完整验收需提交一次样例。
 
-## 视频连接
+## H3 与 FrameIslet JSON 网关
 
 视频设置填写根地址，可含网关前缀。服务端统一发送可选的 `Authorization: Bearer …`，拒绝重定向。测试时访问 `GET /health` 与 `GET /v1/models`，后者返回 `{"data":[{"id":"demo-video"}]}`。提交任务前需通过 `GET /health`。
 
@@ -158,6 +178,8 @@ FrameIslet JSON 支持 1 到 4 张 PNG、JPEG 或 WebP 图片，原文件合计�
 只连接可信服务。跨主机请使用 HTTPS。不要在地址中填写密钥。视频和图像密钥分别保存在本机数据目录的 `.h3-settings.json`、`.image-settings.json`，权限为 0600，本机文件未加密。图像任务记录位于 `image-jobs/`，仅保存输入摘要、状态及素材引用。请保护整个数据目录，不要提交到仓库。图像连接从不继承视频密钥。变更地址或视频协议时需按需重新配置密钥。
 
 ## English quick start
+
+Open **Choose a video model → Manage**. Seedance 2.0, Hailuo 2.3 and SiliconFlow H3 use separate API keys and fixed HTTPS origins. Checks are local. Rendering sends prompts and selected media to the provider and can incur charges. SiliconFlow support for inline images needs live verification. For other hosted models choose a compatible gateway, mark paid or external connections and enable team availability if needed. Each user selects a model for their own workspace.
 
 Run `npm run demo` followed by `node scripts/mock-video.mjs`. In a second terminal, start the app with `npm run dev`. Add a video connection using **FrameIslet JSON**, base `http://127.0.0.1:4389`, model `demo-video` and a blank key. In the image tab enable the same base with model `demo-image` and no key. Test image generation, connect the result to a video node, enter a prompt and render. The local mock always returns sample media. Switch back to your own connections after the test.
 

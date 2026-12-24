@@ -1,3 +1,5 @@
+import { providerFor, providerIds } from '../shared/providers.mjs'
+import { team } from './team'
 import { t, statusLabel } from './language'
 import { useEffect, useState } from 'react'
 import { Cable, Check, LoaderCircle, Plus, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react'
@@ -10,6 +12,8 @@ import { VideoAdapters, CapabilitySummary, type AdapterAction } from './VideoAda
 import type { parseAdapter } from '../shared/videoLimits.mjs'
 
 type Profile = {
+  teamVisible?: boolean
+  external?: boolean
   recoveries?: Array<{ id: string; status: string; projectId: string }>
   protocol?: string
   id: string
@@ -88,6 +92,11 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
   const [model, setModel] = useState('')
   const [seconds, setSeconds] = useState('')
   const [key, setKey] = useState('')
+  const [external, setExternal] = useState(false)
+  const [visible, publish] = useState(false)
+  const [makeDefault, setDefault] = useState(false)
+  const isTeam = team.mode === 'team'
+  const vendor = providerFor(protocol)
   const [clearKey, clear] = useState(false)
   const [working, work] = useState<Action>()
   const [feedback, show] = useState<{ text: string; ok: boolean }>()
@@ -97,6 +106,8 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
   const active = profiles?.items.find((item) => item.id === profiles.activeId)
   const fallback = saved?.id === 'default'
   const creating = saved?.id === 'new'
+  const naming = creating || !fallback || !!name.trim()
+  const canKeepDefault = creating || saved?.id !== active?.id || (fallback && !!name.trim())
   const switching =
     !!saved && (normalize(base) !== normalize(saved.base) || protocol !== (saved.protocol || 'h3'))
   const keep = saved?.hasKey && !switching && !clearKey
@@ -107,6 +118,8 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
       protocol !== (saved.protocol || 'h3') ||
       model !== saved.model ||
       seconds !== String(saved.pollSeconds) ||
+      visible !== !!saved.teamVisible ||
+      external !== !!saved.external ||
       !!key ||
       clearKey)
   const tested =
@@ -126,6 +139,9 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
   function fill(value: Profile) {
     received(undefined)
     setSaved(value)
+    publish(!!value.teamVisible)
+    setExternal(!!value.external)
+    setDefault(false)
     setName(value.id === 'default' ? '' : value.name)
     setProtocol(value.protocol || 'h3')
     setBase(value.base)
@@ -141,6 +157,21 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
       ask({ action: 'discard', id })
       return
     }
+    if (id.startsWith('preset:')) {
+      const next = id.slice(7)
+      const preset = providerFor(next)
+      fill(blank)
+      setProtocol(next)
+      if (preset) {
+        setBase(preset.base)
+        setModel(preset.model)
+        const used = new Set(profiles?.items.map((p) => p.name))
+        let n = 1
+        while (used.has(preset.name + (n === 1 ? '' : ' ' + n))) n++
+        setName(preset.name + (n === 1 ? '' : ' ' + n))
+      }
+      return
+    }
     const entry = profiles?.items.find((item) => item.id === id)
     fill(entry || blank)
   }
@@ -148,6 +179,16 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
     if (protocol === id) return
     received(undefined)
     show(undefined)
+    const next = providerFor(id)
+    if (next) {
+      setBase(next.base)
+      setModel(next.model)
+      if (!name.trim() || name === vendor?.name) setName(next.name)
+    } else if (vendor) {
+      setBase('')
+      setModel('')
+      if (name === vendor.name) setName('')
+    }
     setProtocol(id)
     setKey('')
     clear(false)
@@ -181,9 +222,11 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
     work(action)
     ask(undefined)
     show(undefined)
+    const preserve = action === 'save' && canKeepDefault && !makeDefault
     const ref = { id: saved?.id, revision: profiles?.revision }
     const body = {
       protocol,
+      external: !!vendor || external,
       base: base.trim(),
       model: model.trim(),
       pollSeconds: Number(seconds),
@@ -200,24 +243,30 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
         received({ ...h, testedModel: body.model })
         show({
           ok: h.ok && h.modelListed !== false,
-          text: h.ok
-            ? (h.modelListUnsupported
-                ? t(
-                    '服务已连接。此网关没有模型列表，使用协议限制。',
-                    'Connected. No model list. Using protocol limits.',
-                  )
-                : h.modelListed === false
-                  ? t(
-                      '服务已连接，模型 ID 未在列表中。请检查拼写或确认服务支持该别名。',
-                      'Connected. Model ID not listed. Check the spelling or confirm the alias.',
-                    )
-                  : h.modelListed === true
-                    ? t('服务已连接，模型 ID 已匹配。', 'Connected. Model ID matched.')
-                    : t(
-                        '服务已连接，生成时使用服务默认模型。',
-                        'Connected. Rendering uses the service default.',
-                      )) + t('未提交生成任务。', ' No render submitted.')
-            : h.error || t('连接失败，请检查服务地址', 'Connection failed. Check the service URL.'),
+          text:
+            h.ok && h.configuredOnly
+              ? t(
+                  '已检查地址、模型和密钥格式。未向平台验证密钥或提交付费任务。',
+                  'Settings checked locally. Credentials and billing access have not been verified.',
+                )
+              : h.ok
+                ? (h.modelListUnsupported
+                    ? t(
+                        '服务已连接。此网关没有模型列表，使用协议限制。',
+                        'Connected. No model list. Using protocol limits.',
+                      )
+                    : h.modelListed === false
+                      ? t(
+                          '服务已连接，模型 ID 未在列表中。请检查拼写或确认服务支持该别名。',
+                          'Connected. Model ID not listed. Check the spelling or confirm the alias.',
+                        )
+                      : h.modelListed === true
+                        ? t('服务已连接，模型 ID 已匹配。', 'Connected. Model ID matched.')
+                        : t(
+                            '服务已连接，生成时使用服务默认模型。',
+                            'Connected. Rendering uses the service default.',
+                          )) + t('未提交生成任务。', ' No render submitted.')
+                : h.error || t('连接失败，请检查服务地址', 'Connection failed. Check the service URL.'),
         })
       } else {
         const path = 'settings/profiles'
@@ -227,14 +276,21 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
             ? await api<Profiles>(path)
             : await api<Profiles>(
                 path + '/' + action,
-                action === 'save' ? { ...ref, ...body, name: name.trim() } : ref,
+                action === 'save'
+                  ? { ...ref, ...body, name: name.trim(), teamVisible: visible, activate: !preserve }
+                  : ref,
               )
         const selected = list.items.find((item) => item.id === list.activeId)
         if (!selected)
           throw Error(t('当前连接不存在，请刷新重试', 'Connection missing. Refresh and try again.'))
         configureAdapters(list.adapters)
         setProfiles(list)
-        fill(selected)
+        const edited = preserve
+          ? list.items.find((p) =>
+              creating || (fallback && name.trim()) ? p.name === name.trim() : p.id === saved?.id,
+            )
+          : undefined
+        fill(edited || selected)
         if (action !== 'load') {
           connect({
             id: selected.id,
@@ -242,12 +298,22 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
             revision: list.revision,
             name: selected.name,
             protocol: selected.protocol,
+            external: selected.external,
             model: selected.model,
           })
           show({
             ok: true,
-            text:
-              action === 'reset'
+            text: preserve
+              ? isTeam && visible
+                ? t(
+                    '已保存，成员可自行选择。默认模型未改变。',
+                    'Saved and available to the team. The default is unchanged.',
+                  )
+                : t(
+                    '已保存。可在画布切换，默认模型未改变。',
+                    'Saved. Select it on the canvas. The default is unchanged.',
+                  )
+              : action === 'reset'
                 ? t('已恢复启动配置，命名连接仍保留', 'Startup settings restored. Named connections kept.')
                 : action === 'remove'
                   ? t('已移除连接，当前使用「', 'Connection removed. Now using “') +
@@ -255,7 +321,10 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
                     t('」', '”.')
                   : t('已启用「', 'Now using “') +
                     profileName(selected) +
-                    t('」，所有画布的新任务使用此连接', '” for new jobs on all canvases.'),
+                    t(
+                      '」作为默认模型。已单独选择的成员不会切换。',
+                      '” as default. Individual selections are unchanged.',
+                    ),
           })
         }
       }
@@ -305,7 +374,7 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
         <Cable />
         <div>
           <strong title={profileName(active)}>
-            {t('正在使用 ·', 'Active ·')} {profileName(active)}
+            {t('默认模型 ·', 'Default ·')} {profileName(active)}
           </strong>
           <small title={active.base}>
             {videoDescriptor(active.protocol).name} · {active.base}
@@ -313,7 +382,15 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
         </div>
         <span className="row" title={statusLabel(health?.error)}>
           <i className={'dot ' + (health?.ok ? '' : 'off')} />
-          {health?.ok ? t('已连接', 'Online') : health ? t('未连接', 'Offline') : t('检测中', 'Checking')}
+          {health?.connection?.id !== active.id
+            ? t('默认', 'Default')
+            : health?.ok && health.configuredOnly
+              ? t('已配置', 'Configured')
+              : health?.ok
+                ? t('已连接', 'Online')
+                : health
+                  ? t('未连接', 'Offline')
+                  : t('检测中', 'Checking')}
         </span>
       </div>
       {health?.changed && (
@@ -324,20 +401,19 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
               'Settings changed elsewhere or the service restarted. Check the destination above.',
             )}
           </p>
-          {profiles.revision === health.connection?.revision ? (
+          {health.connection &&
+          profiles.items.some(
+            (p) =>
+              p.id === health.connection?.id &&
+              p.base === health.connection?.base &&
+              p.model === health.connection?.model,
+          ) ? (
             <button
               type="button"
               className="minor"
               disabled={!!working}
               onClick={() => {
-                connect({
-                  id: active.id,
-                  base: active.base,
-                  revision: profiles.revision,
-                  name: active.name,
-                  protocol: active.protocol,
-                  model: active.model,
-                })
+                if (health.connection) connect(health.connection)
                 show({
                   ok: true,
                   text: t(
@@ -357,6 +433,29 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
         </div>
       )}
       <fieldset disabled={!!working}>
+        <div className="model-presets">
+          <strong>{t('添加视频模型', 'Add a video model')}</strong>
+          <div>
+            {providerIds.map((id) => {
+              const p = providerFor(id)!
+              return (
+                <button
+                  type="button"
+                  key={id}
+                  aria-pressed={creating && protocol === id}
+                  onClick={() => choose('preset:' + id)}
+                >
+                  <b>{p.name}</b>
+                  <small>{p.service}</small>
+                </button>
+              )
+            })}
+            <button type="button" aria-pressed={creating && !vendor} onClick={() => choose('preset:h3')}>
+              <b>{t('自定义', 'Custom')}</b>
+              <small>{t('自部署 / 托管', 'Self-hosted / hosted')}</small>
+            </button>
+          </div>
+        </div>
         <div className="profile-choices">
           <select
             aria-label={t('选择服务配置', 'Select connection')}
@@ -366,7 +465,13 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
             {profiles.items.map((p) => (
               <option key={p.id} value={p.id}>
                 {profileName(p)}
-                {p.id === active.id ? t(' · 使用中', ' · Active') : ''}
+                {p.id === active.id
+                  ? t(' · 默认', ' · Default')
+                  : isTeam
+                    ? p.teamVisible
+                      ? t(' · 团队可选', ' · Team')
+                      : t(' · 仅管理员', ' · Admin')
+                    : ''}
               </option>
             ))}
             {creating && <option value="new">{t('新连接 · 未保存', 'New connection · Unsaved')}</option>}
@@ -480,6 +585,7 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
               type="url"
               required
               placeholder={descriptor.placeholder}
+              readOnly={!!vendor}
               value={base}
               spellCheck={false}
               onChange={(e) => {
@@ -490,18 +596,47 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
               }}
             />
           </label>
-          <small>{t(descriptor.help[0], descriptor.help[1])}</small>
+          <small>
+            {t(descriptor.help[0], descriptor.help[1])}{' '}
+            {vendor && (
+              <a href={vendor.guide} target="_blank" rel="noreferrer">
+                {t('官方文档', 'API docs')}
+              </a>
+            )}
+          </small>
+          {!vendor && creating && (
+            <p className="profile-status">
+              {t(
+                '请按托管方提供的实际接口选择协议。不同平台的 API Key 不能通用。',
+                'Choose a protocol matching your host. Credentials are provider-specific.',
+              )}
+            </p>
+          )}
           <div className="provider-fields">
             <label>
               {t('模型 ID', 'Model ID')}
-              <input
-                maxLength={256}
-                value={model}
-                autoComplete="off"
-                placeholder={t('使用服务默认值', 'Service default')}
-                onChange={(e) => setModel(e.target.value)}
-                spellCheck={false}
-              />
+              {vendor ? (
+                <select
+                  value={model}
+                  onChange={(e) => {
+                    received(undefined)
+                    setModel(e.target.value)
+                  }}
+                >
+                  {vendor.models.map((m: string) => (
+                    <option key={m}>{m}</option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  maxLength={256}
+                  value={model}
+                  autoComplete="off"
+                  placeholder={t('使用服务默认值', 'Service default')}
+                  onChange={(e) => setModel(e.target.value)}
+                  spellCheck={false}
+                />
+              )}
             </label>
             <label>
               {t('轮询间隔（秒）', 'Poll interval (s)')}
@@ -516,18 +651,26 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
             </label>
           </div>
           <label>
-            API Key <small>{t('选填 · Bearer', 'Optional · Bearer')}</small>
+            API Key{' '}
+            <small>
+              {vendor
+                ? t('必填 · 平台按量计费', 'Required · Metered')
+                : t('选填 · Bearer', 'Optional · Bearer')}
+            </small>
             <input
               type="password"
               autoComplete="new-password"
               value={key}
               disabled={clearKey}
+              required={!!vendor && !keep}
               placeholder={
                 keep
                   ? t('已配置，留空沿用原密钥', 'Leave blank to keep stored key')
                   : clearKey
                     ? t('保存后清除密钥', 'Key will be removed on save')
-                    : t('无需鉴权时留空', 'Leave blank for no authentication')
+                    : vendor
+                      ? t('仅粘贴密钥，不含 Bearer', 'API key only, without Bearer')
+                      : t('无需鉴权时留空', 'Leave blank for no authentication')
               }
               onChange={(e) => {
                 received(undefined)
@@ -565,7 +708,7 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
               )}
             </>
           )}
-          {saved.hasKey && !switching && (
+          {saved.hasKey && !switching && !vendor && (
             <label className="provider-clear">
               <input
                 type="checkbox"
@@ -588,7 +731,76 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
             )}
           </p>
         )}
-        <CapabilitySummary limits={discovered || videoLimits(protocol)} discovered={!!discovered} />
+        {vendor ? (
+          <div className="profile-cloud-note">
+            {t(
+              '生成时会将提示词和选中的素材发送到该平台，费用由此密钥所属账号承担。',
+              'Prompts and media are sent to the provider when rendering and billed to this key.',
+            )}
+          </div>
+        ) : (
+          <CapabilitySummary limits={discovered || videoLimits(protocol)} discovered={!!discovered} />
+        )}
+        <div className="profile-publish">
+          {!vendor && (
+            <label>
+              <input
+                type="checkbox"
+                checked={external}
+                onChange={(e) => {
+                  setExternal(e.target.checked)
+                  show(undefined)
+                }}
+              />
+              {t(
+                '外部或计费服务，提交前确认素材外发和费用',
+                'External or paid service. Confirm data sharing and charges before rendering.',
+              )}
+            </label>
+          )}
+          {isTeam && naming && (
+            <label>
+              <input
+                type="checkbox"
+                checked={visible}
+                onChange={(e) => {
+                  publish(e.target.checked)
+                  show(undefined)
+                }}
+              />
+              {t('允许团队成员选择此模型', 'Offer this model to team members')}
+            </label>
+          )}
+          {canKeepDefault && !activating && (
+            <label>
+              <input type="checkbox" checked={makeDefault} onChange={(e) => setDefault(e.target.checked)} />
+              {t('同时设为默认模型', 'Also set as default')}
+            </label>
+          )}
+          {isTeam && (
+            <small>
+              {activating
+                ? t(
+                    '设为默认后，全员均可使用此模型。仅自己切换请返回画布选择。',
+                    'Making this the default grants access to everyone. Use the canvas picker to switch only your own model.',
+                  )
+                : !canKeepDefault || makeDefault
+                  ? t(
+                      '默认模型对全员开放。要撤回，请先更换默认模型。',
+                      'Everyone has access to the default. Change it first to revoke access.',
+                    )
+                  : visible
+                    ? t(
+                        '成员可使用此连接，无法查看密钥。',
+                        'Members can use this connection without seeing the key.',
+                      )
+                    : t(
+                        '仅管理员可选，成员的模型列表中不会显示。',
+                        'Only admins can select this connection.',
+                      )}
+            </small>
+          )}
+        </div>
         <VideoAdapters
           items={profiles.adapters || []}
           disabled={!!working || !!busy || !!health?.changed}
@@ -673,14 +885,18 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
               }}
             >
               {working === 'test' ? <LoaderCircle className="spin" /> : <Cable />}
-              {t('测试连接', 'Test')}
+              {vendor ? t('检查配置', 'Check settings') : t('测试连接', 'Test')}
             </button>
             <button className="primary" disabled={!!busy || !!confirm}>
               {working === 'save' || working === 'activate' ? <LoaderCircle className="spin" /> : <Check />}
               {activating
-                ? t('启用此连接', 'Activate')
+                ? t('设为默认模型', 'Set as default')
                 : creating || saved.id !== active.id || (fallback && !!name.trim())
-                  ? t('保存并启用', 'Save & activate')
+                  ? makeDefault
+                    ? t('保存并设为默认', 'Save as default')
+                    : isTeam && visible
+                      ? t('保存并开放', 'Save & share')
+                      : t('保存连接', 'Save connection')
                   : t('保存设置', 'Save')}
             </button>
           </div>

@@ -1,3 +1,4 @@
+import { providerFor } from './providers.mjs'
 import {
   EMPTY,
   ORIGINAL,
@@ -201,6 +202,7 @@ export function portableProject(source, assets, runs, order = source.shotOrder |
       return {
         ...take,
         model: r.model,
+        ...(providerFor(r.protocol) ? { protocol: r.protocol } : {}),
         input: copyInput(r.input, include),
         ...exportTrial(r, groups),
       }
@@ -287,6 +289,7 @@ export function remapPackage(doc, ids) {
           return {
             ...take,
             model: v.model,
+            ...(providerFor(v.protocol) ? { protocol: v.protocol } : {}),
             input,
             ...importTrial(v, input, groups),
           }
@@ -327,7 +330,7 @@ export function restoreProject({ graph: source, versions, timelineOrder: order }
     const source = v.sourceOnly === undefined ? undefined : readSourceOnly(v)
     const input = source?.input ?? copyInput(v.input, (id) => id)
     if (!source) {
-      const problem = check(input, assets)
+      const problem = check(input, assets, providerFor(v.protocol)?.text)
       if (problem) throw Error('历史版本的参考无效，' + problem)
     }
     const run = {
@@ -337,6 +340,7 @@ export function restoreProject({ graph: source, versions, timelineOrder: order }
       assetId: v.assetId,
       created: v.created,
       model: v.model,
+      ...(providerFor(v.protocol) ? { protocol: v.protocol } : {}),
       status: 'completed',
       progress: 100,
       input,

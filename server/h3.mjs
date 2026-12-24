@@ -1,3 +1,5 @@
+import { providerFor } from '../shared/providers.mjs'
+import { createCloudClient } from './cloudVideo.mjs'
 import { videoAdapter } from './adapters.mjs'
 import { applyTrial } from '../shared/trials.mjs'
 import { videoProblem, videoLimits } from '../shared/protocols.mjs'
@@ -26,6 +28,7 @@ function h3Metrics(data) {
 }
 
 export function createClient({ base = defaultBase, key = '', model = '', protocol = 'h3' } = {}) {
+  if (providerFor(protocol)) return createCloudClient({ base, key, model, protocol })
   const adapter = videoAdapter(protocol)
   base = normalizeBase(base)
   const redact = (value) => (key ? value.replaceAll(key, '[已隐藏]') : value)
@@ -489,6 +492,7 @@ export function createH3(
     model,
     protocol,
     profileId: connection?.id,
+    external: !!connection?.external,
     checkConnection,
     limits,
     health,

@@ -1,3 +1,4 @@
+import { usesVideoField } from '../shared/providers.mjs'
 import {
   useContext,
   useEffect,
@@ -120,6 +121,7 @@ function Differences({ pair }: { pair: Version[] }) {
                       {elapsed !== undefined ? elapsedTime(elapsed) : t('未记录', 'Unknown')}
                     </span>
                     {(['ratio', 'duration', 'steps', 'seed'] as const).map((key) => {
+                      if (!usesVideoField(run.protocol, key)) return null
                       const diff = delta.fields.includes(key)
                       return (
                         (!filter || diff) && (

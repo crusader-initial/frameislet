@@ -147,3 +147,92 @@
 .image-provider .profile-form small + label {
   margin-top: 12px;
 }
+
+.model-presets {
+  margin-bottom: 14px;
+}
+.model-presets > strong {
+  font-size: 12px;
+  color: #c5c2d1;
+}
+.model-presets > div {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 7px;
+}
+.model-presets button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px 8px;
+  border: 1px solid #393842;
+  border-radius: 9px;
+  padding: 10px 11px;
+  background: #24242b;
+  text-align: left;
+}
+.model-presets button b {
+  font-size: 13px;
+  font-weight: 550;
+  color: #edeaf6;
+}
+.model-presets button small {
+  font-size: 11px;
+  color: #adaabb;
+}
+.model-presets button:hover,
+.model-presets button[aria-pressed='true'] {
+  border-color: #a38ad9;
+  background: #362e48;
+}
+.profile-form input[readonly] {
+  color: #aba9bd;
+}
+.profile-form small a {
+  color: #c6abff;
+  text-decoration: underline;
+}
+.profile-cloud-note {
+  font-size: 12px;
+  color: #e6c494;
+  line-height: 1.6;
+  padding: 8px 10px;
+  background: #d59e420d;
+  border-radius: 7px;
+  margin-top: 8px;
+}
+.provider .profile-publish {
+  display: grid;
+  gap: 7px;
+  margin: 12px 0;
+}
+.provider .profile-publish label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+}
+.provider .profile-publish input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: #b499ff;
+}
+.provider .profile-publish small {
+  font-size: 12px;
+  color: #aba9bd;
+}
+.provider .modal-actions {
+  flex-wrap: wrap;
+}
+@media (max-width: 425px) {
+  .model-presets button {
+    flex-direction: column;
+    align-items: start;
+  }
+  .model-presets button b {
+    font-size: 12px;
+  }
+}

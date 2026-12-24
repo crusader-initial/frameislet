@@ -1,3 +1,4 @@
+import { providerFor } from '../shared/providers.mjs'
 import { useContext, useState } from 'react'
 import { Dices, Plus, X, ArrowRight } from 'lucide-react'
 import { trialPlan, trialEstimate, trialLimits } from '../shared/trials.mjs'
@@ -5,6 +6,7 @@ import { uid } from '../shared/graph.mjs'
 import { unresolvedRun } from '../shared/generation.mjs'
 import { sameModel, inputChanges } from '../shared/takes.mjs'
 import { Studio } from './Nodes'
+import { externalVideo } from './VideoChoice'
 import { t, statusLabel } from './language'
 import type { BatchRequest, Connection, Health, Input, Variants } from './model'
 import './trial-setup.css'
@@ -41,6 +43,7 @@ function Budget({ input, variants, config }: Pick<Props, 'input' | 'config'> & {
   const { runs } = useContext(Studio)
   const prompts = variants.prompts?.length || 1
   const images = variants.images?.length || 1
+  const profile = providerFor(config?.connection.protocol)
   const count = prompts * images * variants.seeds.length
   const estimate = trialEstimate(runs, config?.connection, input, count, variants.parallel)
   const wait = estimate.waitSeconds,
@@ -51,9 +54,14 @@ function Budget({ input, variants, config }: Pick<Props, 'input' | 'config'> & {
         {prompts}
         {t(' 组提示词 × ', prompts === 1 ? ' prompt × ' : ' prompts × ')}
         {images}
-        {t(' 套参考 × ', images === 1 ? ' reference set × ' : ' reference sets × ')}
-        {variants.seeds.length}
-        {t(' 个种子', variants.seeds.length === 1 ? ' seed' : ' seeds')}
+        {t(' 套参考', images === 1 ? ' reference set' : ' reference sets')}
+        {profile?.seed !== false && (
+          <>
+            {' '}
+            × {variants.seeds.length}
+            {t(' 个种子', variants.seeds.length === 1 ? ' seed' : ' seeds')}
+          </>
+        )}
       </strong>
       <b>
         {count}
@@ -78,10 +86,12 @@ function Budget({ input, variants, config }: Pick<Props, 'input' | 'config'> & {
         </span>
       </div>
       <small>
-        {t(
-          '同模型、画幅、时长、步数与参考数量。近 ',
-          'Matching model, aspect, duration, steps and reference count. ',
-        )}
+        {profile
+          ? t('同模型的相似任务。近 ', 'Similar jobs from the same model. ')
+          : t(
+              '同模型、画幅、时长、步数与参考数量。近 ',
+              'Matching model, aspect, duration, steps and reference count. ',
+            )}
         {estimate.samples}
         {t(' 条成功记录，其中 ', ' recent completions, ')}
         {estimate.observed}
@@ -100,7 +110,9 @@ function Budget({ input, variants, config }: Pick<Props, 'input' | 'config'> & {
 }
 
 export function TrialSetup({ id, input, config, health, preview, review, submit, working }: Props) {
-  const { assets, runs, takes, busy, open } = useContext(Studio)
+  const { assets, runs, takes, busy, open, chooseVideo, videoRevision } = useContext(Studio)
+  const profile = providerFor(config?.connection.protocol)
+  const hasSeed = profile?.seed !== false
   const [drafts, edit] = useState<string[]>([])
   const [slot, pick] = useState('')
   const [alternates, change] = useState<string[]>([])
@@ -108,14 +120,14 @@ export function TrialSetup({ id, input, config, health, preview, review, submit,
   const used = () => new Set([input.seed, ...runs.filter((r) => r.nodeId === id).map((r) => r.input.seed)])
   const [seeds, setSeeds] = useState(() => randomSeeds(3, used()))
   const [confirmed, confirm] = useState(false)
-  const numbers = seeds.map(Number)
+  const numbers = hasSeed ? seeds.map(Number) : [input.seed]
   const photos = assets.filter((a) => a.kind === 'image')
   const byId = new Map(photos.map((a) => [a.id, a]))
   const refs = input.files.filter((f) => byId.has(f.id))
   const target = refs.find((f) => f.label === slot) || refs[0]
   const selected = target ? [target.id, ...alternates] : []
   const alternatives = photos.filter((a) => !selected.includes(a.id))
-  const total = (drafts.length + 1) * (selected.length || 1) * seeds.length
+  const total = (drafts.length + 1) * (selected.length || 1) * numbers.length
   const variants: Variants = preview?.variants || {
     parallel: Math.min(total, parallel),
     seeds: numbers,
@@ -129,19 +141,29 @@ export function TrialSetup({ id, input, config, health, preview, review, submit,
     config?.connection.protocol,
     config?.connection.revision === health?.connection?.revision ? health?.limits : undefined,
   )
-  const issue = !seeds.every((s) => /^\d+$/.test(s))
-    ? t('种子需为非负安全整数', 'Enter a nonnegative integer for each seed.')
-    : statusLabel(error)
+  const issue =
+    !hasSeed && total < 2
+      ? t(
+          '该模型不支持种子对比，请添加另一组提示词或参考图。',
+          'This model ignores seeds. Add another prompt or reference image.',
+        )
+      : hasSeed && !seeds.every((s) => /^\d+$/.test(s))
+        ? t('种子需为非负安全整数', 'Enter a nonnegative integer for each seed.')
+        : statusLabel(error)
   const history = takes.get(id)?.versions
   const repeated = trials.filter((c) =>
     history?.some(
-      (v) => v.run && sameModel(v.run, config?.connection) && !inputChanges(v.run.input, c.input).length,
+      (v) =>
+        v.run &&
+        sameModel(v.run, config?.connection) &&
+        !inputChanges(v.run.input, c.input, config?.connection.protocol).length,
     ),
   )
   const repeatedIds = new Set(repeated.map((c) => c.cell?.index))
   const unresolved = unresolvedRun(runs, id)
   const ready =
     config &&
+    config.connection.revision === videoRevision &&
     health?.ok &&
     !health.changed &&
     config.base === health.endpoint &&
@@ -167,6 +189,22 @@ export function TrialSetup({ id, input, config, health, preview, review, submit,
   }
   return (
     <>
+      {!preview && (
+        <div className="studio-line">
+          <strong>
+            {config?.connection.name} · {config?.model || t('默认模型', 'Default model')}
+          </strong>
+          <button className="minor" onClick={chooseVideo} disabled={working}>
+            {t('切换视频模型', 'Switch video model')}
+          </button>
+        </div>
+      )}
+      {externalVideo(config?.connection) && (
+        <small className="q-warning">
+          {ready && health?.configuredOnly && t('仅检查了配置 · ', 'Configuration checked only · ')}
+          {t('外部模型，可能按任务计费', 'External provider. Each job may incur charges.')}
+        </small>
+      )}
       {!preview ? (
         <>
           <div className="trial-axis">
@@ -282,20 +320,22 @@ export function TrialSetup({ id, input, config, health, preview, review, submit,
             </div>
           )}
           <div className="variant-settings">
-            <label>
-              {t('种子数量', 'Seed count')}
-              <select
-                aria-label={t('种子数量', 'Seed count')}
-                value={seeds.length}
-                onChange={(e) => resize(Number(e.target.value))}
-              >
-                {[1, 2, 3, 4, 5, 6].map((n) => (
-                  <option key={n} value={n}>
-                    {n}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {hasSeed && (
+              <label>
+                {t('种子数量', 'Seed count')}
+                <select
+                  aria-label={t('种子数量', 'Seed count')}
+                  value={seeds.length}
+                  onChange={(e) => resize(Number(e.target.value))}
+                >
+                  {[1, 2, 3, 4, 5, 6].map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label>
               {t('同时提交', 'Concurrency')}
               <select
@@ -310,34 +350,40 @@ export function TrialSetup({ id, input, config, health, preview, review, submit,
                 ))}
               </select>
             </label>
-            <button
-              className="minor"
-              onClick={() => setSeeds(randomSeeds(seeds.length, new Set([...used(), ...numbers])))}
-            >
-              <Dices />
-              {t('随机换一组', 'Randomize seeds')}
-            </button>
-          </div>
-          <div className="seed-grid">
-            {seeds.map((s, i) => (
-              <label key={i}>
-                {t('种子 ', 'Seed ')}
-                {i + 1}
-                <input
-                  aria-label={t('种子 ', 'Seed ') + (i + 1)}
-                  value={s}
-                  inputMode="numeric"
-                  maxLength={16}
-                  onChange={(e) => setSeeds(seeds.map((v, j) => (j === i ? e.target.value : v)))}
-                />
-              </label>
-            ))}
-          </div>
-          <small className="trial-hint">
-            {t(
-              '单卡建议串行。每个提示词、图片和种子的组合各生成一次。预检不会提交。',
-              'One job per combination. For one GPU, try sequential jobs. Preflight sends nothing.',
+            {hasSeed && (
+              <button
+                className="minor"
+                onClick={() => setSeeds(randomSeeds(seeds.length, new Set([...used(), ...numbers])))}
+              >
+                <Dices />
+                {t('随机换一组', 'Randomize seeds')}
+              </button>
             )}
+          </div>
+          {hasSeed && (
+            <div className="seed-grid">
+              {seeds.map((s, i) => (
+                <label key={i}>
+                  {t('种子 ', 'Seed ')}
+                  {i + 1}
+                  <input
+                    aria-label={t('种子 ', 'Seed ') + (i + 1)}
+                    value={s}
+                    inputMode="numeric"
+                    maxLength={16}
+                    onChange={(e) => setSeeds(seeds.map((v, j) => (j === i ? e.target.value : v)))}
+                  />
+                </label>
+              ))}
+            </div>
+          )}
+          <small className="trial-hint">
+            {profile
+              ? t('每个组合生成一次，预检不会提交。', 'One job per combination. Preflight sends nothing.')
+              : t(
+                  '单卡建议串行。每个提示词、图片和种子的组合各生成一次。预检不会提交。',
+                  'One job per combination. For one GPU, try sequential jobs. Preflight sends nothing.',
+                )}
           </small>
         </>
       ) : (
@@ -367,9 +413,11 @@ export function TrialSetup({ id, input, config, health, preview, review, submit,
                 <b>I{i + 1}</b> {variants.imageLabel} · {byId.get(assetId)?.title}
               </div>
             ))}
-            <p>
-              {t('种子', 'Seeds')}　{variants.seeds.join(' · ')}
-            </p>
+            {hasSeed && (
+              <p>
+                {t('种子', 'Seeds')}　{variants.seeds.join(' · ')}
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -386,10 +434,12 @@ export function TrialSetup({ id, input, config, health, preview, review, submit,
                 <span>
                   P{(cell?.promptIndex || 0) + 1} · I{(cell?.imageIndex || 0) + 1}
                 </span>
-                <span>
-                  {t('种子 ', 'Seed ')}
-                  {seed}
-                </span>
+                {hasSeed && (
+                  <span>
+                    {t('种子 ', 'Seed ')}
+                    {seed}
+                  </span>
+                )}
                 {repeatedIds.has(cell?.index) && <strong>{t('曾生成', 'Rendered before')}</strong>}
               </div>
             ))}
@@ -420,7 +470,7 @@ export function TrialSetup({ id, input, config, health, preview, review, submit,
         </p>
       )}
       {!ready && (
-        <button className="minor" onClick={() => open({ type: 'settings' })}>
+        <button className="minor" onClick={chooseVideo}>
           {t('请先检查模型连接', 'Check the model connection first')}
         </button>
       )}

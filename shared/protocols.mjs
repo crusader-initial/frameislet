@@ -1,3 +1,4 @@
+import { providerFor, providerIds, providerPayload, providerProblem } from './providers.mjs'
 import { check, fields, fileKey } from './graph.mjs'
 import { limitsProblem, parseAdapter, protocolLimits, remapKeys } from './videoLimits.mjs'
 
@@ -57,6 +58,23 @@ export const videoProtocols = {
     },
   },
 }
+for (const id of providerIds) {
+  const vendor = providerFor(id)
+  videoProtocols[id] = {
+    name: vendor.name,
+    path: vendor.path,
+    format: 'application/json',
+    fallback: vendor.model,
+    badge: [vendor.name, vendor.name],
+    placeholder: vendor.base,
+    help: [vendor.help, vendor.english],
+    validate: (input, assets) => providerProblem(id, input, assets),
+    preview(input, model, refs, missing) {
+      const labels = refs.map((r) => '<' + (r.asset?.name || missing) + '>')
+      return JSON.stringify(providerPayload(id, input, model || vendor.model, labels), null, 2)
+    },
+  }
+}
 /** @param {unknown[]} [adapters] */
 export function configureAdapters(adapters = []) {
   if (!Array.isArray(adapters) || adapters.length > 32) throw Error('最多安装 32 个本地视频适配器')
@@ -91,6 +109,16 @@ export function configureAdapters(adapters = []) {
   for (const [key, value] of additions) videoProtocols[key] = value
 }
 export function videoLimits(protocol = 'h3') {
+  const vendor = providerFor(protocol)
+  if (vendor)
+    return protocolLimits('h3', {
+      durations: vendor.seconds,
+      maxImages: vendor.maxImages,
+      maxVideos: 0,
+      maxAudio: 0,
+      maxReferences: vendor.maxImages,
+      maxPrompt: vendor.maxPrompt,
+    })
   const descriptor = videoDescriptor(protocol)
   const plugin = descriptor.plugin
   return protocolLimits(
@@ -101,7 +129,7 @@ export function videoLimits(protocol = 'h3') {
 /** @param {import('../src/model').Input} input @param {import('../src/model').Asset[]} assets @param {string} [protocol] @param {ReturnType<typeof videoLimits>} [limits] */
 export function videoProblem(input, assets, protocol = 'h3', limits) {
   return (
-    check(input, assets) ||
+    check(input, assets, providerFor(protocol)?.text) ||
     (Object.hasOwn(videoProtocols, protocol)
       ? videoProtocols[protocol].validate(input, assets) ||
         limitsProblem(input, assets, limits || videoLimits(protocol))

@@ -1,3 +1,4 @@
+import { providerFor } from '../shared/providers.mjs'
 import { teamFetch } from './team'
 import { t, shotUnit, takeLabel, changeLabels } from './language'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
@@ -786,7 +787,9 @@ function Player({
                       {take.versions.map((v) => (
                         <option key={v.id} value={v.id}>
                           {takeLabel(v.label)}
-                          {v.run && !v.run.sourceOnly ? t(' · 种子 ', ' · Seed ') + v.run.input.seed : ''}
+                          {v.run && !v.run.sourceOnly && providerFor(v.run.protocol)?.seed !== false
+                            ? t(' · 种子 ', ' · Seed ') + v.run.input.seed
+                            : ''}
                         </option>
                       ))}
                     </select>

@@ -6,6 +6,7 @@ import { videoAdapter } from './adapters.mjs'
 import { needsReview } from '../shared/generation.mjs'
 import { configureAdapters } from '../shared/protocols.mjs'
 import { parseAdapter } from '../shared/videoLimits.mjs'
+import { providerFor, validateProviderConfig } from '../shared/providers.mjs'
 
 export const defaultBase = 'http://127.0.0.1:18802'
 
@@ -23,19 +24,38 @@ export function normalizeBase(value) {
   return url.href.replace(/\/+$/, '')
 }
 
-function parse({ base, model = '', pollSeconds = 5, key = '', protocol = 'h3' }) {
+function parse({ base, model = '', pollSeconds = 5, key = '', protocol = 'h3', external = false }) {
   videoAdapter(protocol)
+  if (typeof external !== 'boolean') fail('请明确是否为外部或计费服务')
   if (typeof model !== 'string' || model.length > 256 || /[\x00-\x1f\x7f]/.test(model))
     fail('模型名最多 256 个字符，不能包含控制字符')
   if (!Number.isInteger(pollSeconds) || pollSeconds < 1 || pollSeconds > 60)
     fail('轮询间隔应为 1 到 60 的整数秒')
   if (typeof key !== 'string' || key.length > 4096 || /[^\x21-\x7e]/.test(key))
     fail('请仅填写密钥本身，不含 Bearer 前缀、空格或换行')
-  return { base: normalizeBase(base), model: model.trim(), pollSeconds, key, protocol }
+  return {
+    base: normalizeBase(base),
+    model: model.trim(),
+    pollSeconds,
+    key,
+    protocol,
+    external: !!providerFor(protocol) || external,
+  }
 }
 
 const DEFAULT = 'default'
 const NEW = 'new'
+function checkedProvider(config) {
+  const problem = validateProviderConfig(config)
+  if (problem) fail(problem)
+  return config
+}
+
+function visibility(input, fallback = false) {
+  if (input === undefined) return fallback
+  if (typeof input !== 'boolean') fail('请明确是否向团队开放此连接')
+  return input
+}
 function profileName(value) {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > 40 || /[\x00-\x1f\x7f]/.test(value))
     fail('请填写 1 到 40 个字符的连接名称')
@@ -46,7 +66,7 @@ function storedConfig(input) {
   // An omitted key can inherit the environment for the exact original URL.
   // An explicit empty key must survive restarts as a deliberate removal.
   if (!Object.hasOwn(input, 'key')) config.key = undefined
-  return config
+  return checkedProvider(config)
 }
 
 export function createSettings(root, env = process.env, jobs = () => []) {
@@ -78,7 +98,12 @@ export function createSettings(root, env = process.env, jobs = () => []) {
       if (typeof item?.id !== 'string' || !/^[a-f0-9-]{36}$/.test(item.id) || seen.has(item.id))
         fail('本地连接 ID 无效')
       seen.add(item.id)
-      return { id: item.id, name: profileName(item.name), ...storedConfig(item) }
+      return {
+        id: item.id,
+        name: profileName(item.name),
+        teamVisible: visibility(item.teamVisible),
+        ...storedConfig(item),
+      }
     })
     if (activeId !== DEFAULT && !entries.some((entry) => entry.id === activeId))
       fail('已启用的模型连接不存在')
@@ -94,16 +119,16 @@ export function createSettings(root, env = process.env, jobs = () => []) {
   }
   function draft(input, source) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) fail('请输入模型配置')
-    const next = parse({ protocol: source?.protocol, ...input })
+    const next = parse({ protocol: source?.protocol, external: source?.external, ...input })
     if ((input.clearKey !== undefined && typeof input.clearKey !== 'boolean') || (input.clearKey && next.key))
       fail('请选择保留、替换或清除密钥')
     // Never search across profiles for a key. This also isolates accounts at
     // the same gateway, and guards against forwarding credentials to a new path.
     if (!next.key && !input.clearKey && next.base === source?.base && next.protocol === source.protocol)
       next.key = source.key
-    return next
+    return checkedProvider(next)
   }
-  function resolve({ base, model, pollSeconds, key, protocol }) {
+  function resolve({ base, model, pollSeconds, key, protocol, external }) {
     const inherited =
       protocol === 'h3' && key === undefined && env.H3_API_KEY
         ? parse({ base: env.H3_BASE || defaultBase, key: env.H3_API_KEY })
@@ -112,6 +137,7 @@ export function createSettings(root, env = process.env, jobs = () => []) {
       base,
       model,
       protocol,
+      ...(external && { external: true }),
       interval: pollSeconds * 1000,
       key: key ?? (inherited?.base === base ? inherited.key : ''),
     }
@@ -120,15 +146,38 @@ export function createSettings(root, env = process.env, jobs = () => []) {
     if (input?.revision !== undefined && input.revision !== revision)
       fail('连接列表已更新，请重新打开模型连接后再操作', 409)
   }
-  function connection() {
-    const id = state.activeId
+  function connection(id = state.activeId, stamp = revision) {
+    const entry = getEntry(id)
     return {
       id,
-      revision,
-      base: getEntry(id).base,
-      protocol: getEntry(id).protocol,
-      model: getEntry(id).model,
-      name: id === DEFAULT ? (state.manual ? '本机配置' : '启动默认') : getEntry(id).name,
+      revision: stamp,
+      base: entry.base,
+      protocol: entry.protocol,
+      model: entry.model,
+      ...(entry.external && { external: true }),
+      name: id === DEFAULT ? (state.manual ? '本机配置' : '启动默认') : entry.name,
+    }
+  }
+  // Only server-stored profiles may become destinations. Neither draft URLs
+  // nor the administrative profiles list are exposed through this view.
+  function forWorkspace(selectedId, manage, stamp = revision) {
+    const defaultId = state.activeId
+    const items = [DEFAULT, ...state.entries.map((entry) => entry.id)]
+      .filter((id) => manage || id === defaultId || (id !== DEFAULT && getEntry(id).teamVisible))
+      .map((id) => connection(id, stamp))
+    const current = items.find((item) => item.id === (selectedId || defaultId))
+    const receiver = current || items.find((item) => item.id === defaultId)
+    const entry = getEntry(receiver.id)
+    return {
+      config: { ...resolve(entry), connection: receiver },
+      summary: { ...summary(entry), connection: receiver },
+      view: {
+        connection: receiver,
+        videoChoices: { items, selectedId, defaultId, ...(!current && { unavailable: true }) },
+        videoAdapters: manage
+          ? state.adapters
+          : state.adapters.filter((a) => items.some((item) => item.protocol === a.id)),
+      },
     }
   }
   function config(input) {
@@ -149,6 +198,7 @@ export function createSettings(root, env = process.env, jobs = () => []) {
       model,
       pollSeconds,
       ...(entry.protocol === 'h3' ? {} : { protocol: entry.protocol }),
+      ...(entry.external && { external: true }),
       hasKey: Boolean(resolve(entry).key),
     }
   }
@@ -172,6 +222,7 @@ export function createSettings(root, env = process.env, jobs = () => []) {
           return {
             id: entry.id,
             name: entry.name,
+            teamVisible: entry.teamVisible,
             ...summary(entry),
             ...(held.length
               ? {
@@ -227,9 +278,12 @@ export function createSettings(root, env = process.env, jobs = () => []) {
   function saveProfile(input) {
     checkRevision(input)
     const id = input?.id ?? NEW
-    const entry = draft(input, id === NEW ? undefined : getEntry(id))
+    const source = id === NEW ? undefined : getEntry(id)
+    const entry = draft(input, source)
+    const teamVisible = visibility(input.teamVisible, source?.teamVisible)
+    if (input.activate !== undefined && typeof input.activate !== 'boolean') fail('默认连接选项无效')
     if (id === DEFAULT && !input.name) {
-      persist({ ...state, activeId: DEFAULT, manual: entry })
+      persist({ ...state, activeId: input.activate === false ? state.activeId : DEFAULT, manual: entry })
       return profiles()
     }
     const name = profileName(input.name)
@@ -239,9 +293,9 @@ export function createSettings(root, env = process.env, jobs = () => []) {
     )
       fail('连接名称已存在，请换个名称')
     const creating = id === NEW || id === DEFAULT
-    const item = { id: creating ? randomUUID() : id, name, ...entry }
+    const item = { id: creating ? randomUUID() : id, name, teamVisible, ...entry }
     const entries = creating ? [...state.entries, item] : state.entries.map((p) => (p.id === id ? item : p))
-    persist({ ...state, activeId: item.id, entries })
+    persist({ ...state, activeId: input.activate === false ? state.activeId : item.id, entries })
     return profiles()
   }
   function activate(input) {
@@ -294,6 +348,7 @@ export function createSettings(root, env = process.env, jobs = () => []) {
     get,
     config,
     connection,
+    forWorkspace,
     save,
     reset,
     profiles,

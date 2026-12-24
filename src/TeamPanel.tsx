@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react'
 import { api, type Health, type Project } from './model'
+import { externalVideo } from './VideoChoice'
 import { t, language, languageKey, statusLabel } from './language'
 import { team, type TeamUser } from './team'
 
@@ -54,6 +55,7 @@ type Props = Workspace & {
   close: () => void
   health?: Health
   settings: () => void
+  chooseVideo: () => void
 }
 
 const passwordNote = t(
@@ -827,14 +829,15 @@ function Account({ flush, busy, run }: Workspace & Action) {
 function Models({
   health,
   settings,
+  chooseVideo,
   flush,
   run,
   busy,
-}: Pick<Props, 'health' | 'settings' | 'flush'> & Action) {
+}: Pick<Props, 'health' | 'settings' | 'chooseVideo' | 'flush'> & Action) {
   const admin = team.user?.role === 'admin' && !team.share
   return (
     <>
-      <h3>{t('团队模型连接', 'Team model connection')}</h3>
+      <h3>{t('我的视频模型', 'My video model')}</h3>
       <div className="tm-line">
         <span className="tm-text">
           <strong>{health?.connection?.name || t('视频服务', 'Video service')}</strong>
@@ -843,30 +846,48 @@ function Models({
           </small>
         </span>
         <b>
-          {!health ? t('检查中', 'Checking') : health.ok ? t('已连接', 'Connected') : t('未连接', 'Offline')}
+          {!health
+            ? t('检查中', 'Checking')
+            : health.changed
+              ? t('需核对', 'Review')
+              : !health.ok
+                ? t('未连接', 'Offline')
+                : health.configuredOnly
+                  ? t('已配置', 'Configured')
+                  : t('已连接', 'Connected')}
         </b>
       </div>
       <p>
         {admin
           ? t(
-              '修改后会影响所有成员，开始前请先确认团队生成队列已空闲。',
-              'Changes affect everyone. Wait for the team queue to clear before editing.',
+              '选模型只影响你的工作区。管理连接可设置团队默认模型和可供成员选择的服务。',
+              'Selection affects only your workspace. Manage connections to set defaults and make more models available.',
             )
           : t(
-              '连接由管理员统一配置。如需更换模型或处理连接异常，请联系团队管理员。',
-              'Only administrators can configure models. Contact your admin to switch models or resolve a connection problem.',
+              '可在管理员开放的模型中选择。切换仅影响你的工作区，无需输入密钥。',
+              'Choose a model offered by your admin. This affects only your workspace and requires no API key from you.',
             )}
       </p>
-      {health?.changed && (
+      {externalVideo(health?.connection) && (
         <p className="tm-notice">
           {t(
-            '连接已更新。请保存并刷新，使用最新配置。',
-            'Connection changed. Save and refresh to use the new settings.',
+            '生成时将把提示词和参考素材发到外部服务，可能产生费用。',
+            'Prompts and reference media will be sent to this external provider. Charges may apply.',
           )}
         </p>
       )}
+      {(health?.changed || health?.error) && (
+        <p className="tm-notice">
+          {health.changed
+            ? t('连接已更新，请重新核对视频模型。', 'Connection changed. Review your video model.')
+            : health.error}
+        </p>
+      )}
+      <button className="primary" onClick={chooseVideo} disabled={busy}>
+        {t('选择视频模型', 'Choose video model')}
+      </button>{' '}
       {admin && (
-        <button className="primary" onClick={settings} disabled={busy}>
+        <button className="minor" onClick={settings} disabled={busy}>
           <Settings2 />
           {t('管理模型连接', 'Manage connections')}
         </button>
@@ -890,7 +911,16 @@ function Models({
   )
 }
 
-export function TeamPanel({ initial, close, health, settings, flush, projectId, projects }: Props) {
+export function TeamPanel({
+  initial,
+  close,
+  health,
+  settings,
+  chooseVideo,
+  flush,
+  projectId,
+  projects,
+}: Props) {
   const me = team.user!
   const [tab, switchTo] = useState(initial)
   const [error, fail] = useState('')
@@ -987,7 +1017,7 @@ export function TeamPanel({ initial, close, health, settings, flush, projectId, 
           {tab === 'usage' && <UsagePanel />}
           {tab === 'members' && me.role === 'admin' && <Members {...{ busy, run }} />}
           {tab === 'account' && <Account {...{ flush, busy, run }} />}
-          {tab === 'model' && <Models {...{ health, settings, flush, busy, run }} />}
+          {tab === 'model' && <Models {...{ health, settings, chooseVideo, flush, busy, run }} />}
         </div>
         {(error || notice) && (
           <div className="tm-feedback">

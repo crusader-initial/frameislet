@@ -79,15 +79,23 @@ app.use((req, res, next) => {
 
 const configRoot = team ? join(root, 'team') : root
 mkdirSync(configRoot, { recursive: true, mode: 0o700 })
-const accounts = team ? createAccounts(configRoot, env, (id) => studios.get(id)?.suspend()) : null
-const dispatch = team ? createDispatch(env, (id) => accounts.get(id)?.disabled === false) : undefined
 const studios = new Map()
+const accounts = team
+  ? createAccounts(
+      configRoot,
+      env,
+      (id) => studios.get(id)?.suspend(),
+      (id) => studios.get(id)?.roleChanged(),
+    )
+  : null
+const dispatch = team ? createDispatch(env, (id) => accounts.get(id)?.disabled === false) : undefined
 const all = () => Array.from(studios.values())
 const settings = createSettings(configRoot, env, () => all().flatMap((s) => s.store.jobs.rows))
 const hub = {
   settings,
   dispatch,
   configRoot,
+  isAdmin: (id) => !team || accounts.get(id)?.role === 'admin',
   quotaMiB: (id) => accounts?.get(id)?.quotaMiB || 0,
   checkUser(req) {
     if (team && accounts.identify(req)?.id !== req.user.id) fail('请重新登录', 401)
@@ -151,7 +159,11 @@ if (team) {
 
 app.use('/api', express.json({ limit: '8mb' }))
 if (team) {
-  const shares = createShares(configRoot, accounts, workspace, settings)
+  const shares = createShares(configRoot, accounts, workspace, {
+    connection: settings.connection,
+    get: settings.get,
+    adapters: () => settings.forWorkspace('', false).view.videoAdapters,
+  })
   app.use((req, res, next) => {
     if (!req.user) return next()
     // Recheck after slow uploads and immediately before any workspace mutation.
@@ -186,6 +198,7 @@ if (process.argv.includes('--dev')) {
     '**/.npmrc',
     '**/*.{crt,pem,key,p12}',
     '**/.h3-settings.json*',
+    '**/.frameislet-video-choice.json*',
     '**/.image-settings.json*',
     '**/image-jobs/**',
     '**/data/**',

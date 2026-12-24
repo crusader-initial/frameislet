@@ -4,10 +4,10 @@
 
 ## 从 GitHub 更新运行中的团队版
 
-在原仓库根目录、使用原部署账号和 Docker 上下文执行。仅在受信任的 Linux 主机和仓库中运行。需要 Bash、Docker Compose v2、curl、tar、gzip、sha256sum、flock、diff 等常用工具。先确认可恢复的独立备份、服务器可用空间和版本标签。若最初按标签浅克隆，以下命令也可用。遇到本地文件冲突时先检查变更，勿强制覆盖。
+请先确认目标版本已发布对应 GitHub 标签和增量包。已有 1.19 覆盖层的部署仍然以原版 1.18.0 镜像为基础，使用同一增量包。在原仓库根目录、使用原部署账号和 Docker 上下文执行。仅在受信任的 Linux 主机和仓库中运行。需要 Bash、Docker Compose v2、curl、tar、gzip、sha256sum、flock、diff 等常用工具。先确认可恢复的独立备份、服务器可用空间和版本标签。若最初按标签浅克隆，以下命令也可用。遇到本地文件冲突时先检查变更，勿强制覆盖。
 
 ```bash
-git fetch --depth 1 origin refs/tags/v1.19.0 &&
+git fetch --depth 1 origin refs/tags/v1.20.0 &&
 git checkout --detach FETCH_HEAD &&
 bash scripts/update.sh --check
 ```
@@ -37,7 +37,7 @@ npm run upgrade:kit
 node scripts/upgrade-kit.mjs --verify
 ```
 
-产物为 `output/release/frameislet-1.19.0-upgrade-from-1.18.0.tar.gz` 及旁边的 `.sha256`。打包前会检查发布白名单，并用临时目录中的公开源码重建前端，核对已构建的文件。不会打入本地工作区、素材样本、私有配置或整个依赖目录。代码改变后须重新构建。
+产物为 `output/release/frameislet-1.20.0-upgrade-from-1.18.0.tar.gz` 及旁边的 `.sha256`。打包前会检查发布白名单，并用临时目录中的公开源码重建前端，核对已构建的文件。不会打入本地工作区、素材样本、私有配置或整个依赖目录。代码改变后须重新构建。
 
 发布时将脚本中的 `version` 和 `expected` 与最终官方升级包的版本和 SHA-256 同步，重新检查源码包。为同一标签上传该升级包、导入工具包和各自校验文件。不同构建环境的压缩结果可能不同，自构建包请走下方手工流程。
 
@@ -47,7 +47,7 @@ node scripts/upgrade-kit.mjs --verify
 
 ```bash
 set -euo pipefail
-kit=frameislet-1.19.0-upgrade-from-1.18.0
+kit=frameislet-1.20.0-upgrade-from-1.18.0
 sha256sum -c "$kit.tar.gz.sha256"
 test ! -e "$kit"
 (umask 022 && tar --no-same-owner -xzf "$kit.tar.gz")

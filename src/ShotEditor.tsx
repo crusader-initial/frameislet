@@ -1,3 +1,4 @@
+import { providerFor } from '../shared/providers.mjs'
 import { t, statusLabel, takeLabel, changeLabels } from './language'
 import { useContext, useEffect, useRef, useState } from 'react'
 import {
@@ -281,7 +282,9 @@ export default function ShotEditor({
                       {v.favorite ? '★ ' : ''}
                       {takeLabel(v.label)}
                       {v.finalized ? t(' · 定稿', ' · Final') : ''}
-                      {v.run && !v.run.sourceOnly ? t(' · 种子 ', ' · Seed ') + v.run.input.seed : ''}
+                      {v.run && !v.run.sourceOnly && providerFor(v.run.protocol)?.seed !== false
+                        ? t(' · 种子 ', ' · Seed ') + v.run.input.seed
+                        : ''}
                     </option>
                   ))}
                 </select>
@@ -418,7 +421,17 @@ export default function ShotEditor({
                         : t('已具备生成条件', 'Ready to render'))}
               </span>
               <button onClick={() => open({ type: 'params', id })}>
-                {data.steps} {t('步 · 种子', 'steps · Seed')} {data.seed}
+                {providerFor(protocol) ? (
+                  providerFor(protocol).resolution +
+                  ' · ' +
+                  data.duration +
+                  t(' 秒', ' s') +
+                  (providerFor(protocol).seed ? t(' · 种子 ', ' · Seed ') + data.seed : '')
+                ) : (
+                  <>
+                    {data.steps} {t('步 · 种子', 'steps · Seed')} {data.seed}
+                  </>
+                )}
               </button>
             </div>
           </section>

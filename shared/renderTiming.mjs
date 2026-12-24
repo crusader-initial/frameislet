@@ -1,3 +1,4 @@
+import { providerFor } from './providers.mjs'
 /** @typedef {import('../src/model').Run} Run */
 
 // Only compare runs with matching workloads. The reference labels carry the
@@ -33,7 +34,8 @@ export function renderSamples(job, history) {
         (r.model || '') === (job.model || '') &&
         (r.protocol || 'h3') === (job.protocol || 'h3') &&
         (!r.profileId || !job.profileId || r.profileId === job.profileId) &&
-        r.input?.steps === input.steps &&
+        r.input &&
+        (providerFor(job.protocol) || r.input.steps === input.steps) &&
         r.input.duration === input.duration &&
         r.input.ratio === input.ratio &&
         Array.isArray(r.input.files) &&

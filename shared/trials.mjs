@@ -1,3 +1,4 @@
+import { providerFor } from './providers.mjs'
 import { videoProblem } from './protocols.mjs'
 import { sameModel } from './takes.mjs'
 
@@ -37,6 +38,8 @@ export function trialPlan(input, variants, assets, protocol = 'h3', limits) {
     !Array.isArray(list) || !list.length || list.length > max || new Set(list).size !== list.length
   if (invalid(seeds, trialLimits.seeds) || !seeds.every((s) => Number.isSafeInteger(s) && s >= 0))
     return reject('请填写 1 到 6 个不同的非负整数种子')
+  if (providerFor(protocol)?.seed === false && seeds.length !== 1)
+    return reject('此服务不支持种子对比，请改用不同提示词或不同图片')
   if (
     invalid(prompts, trialLimits.prompts) ||
     prompts.some((p) => typeof p !== 'string' || !p.trim() || p.trim() !== p || p.length > 20000)
@@ -102,7 +105,8 @@ export function trialEstimate(runs, connection, input, count, parallel) {
           (r) =>
             r.status === 'completed' &&
             sameModel(r, connection) &&
-            r.input?.steps === input.steps &&
+            r.input &&
+            (providerFor(connection.protocol) || r.input.steps === input.steps) &&
             r.input.duration === input.duration &&
             r.input.ratio === input.ratio &&
             r.input.files?.length === input.files.length &&

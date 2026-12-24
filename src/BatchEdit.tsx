@@ -1,5 +1,6 @@
 import { t, shotUnit, statusLabel } from './language'
 import { useState, useContext } from 'react'
+import { providerFor } from '../shared/providers.mjs'
 import { changeBatch } from '../shared/batch-edit.mjs'
 import { Studio } from './Nodes'
 import type { Graph } from './model'
@@ -13,12 +14,14 @@ export function BatchEdit({
   graph: Graph
   apply: (next: Graph, msg: string) => void
 }) {
-  const { limits } = useContext(Studio)
+  const { limits, protocol } = useContext(Studio)
+  const provider = providerFor(protocol)
   const [steps, setSteps] = useState(''),
     [ratio, setRatio] = useState(''),
     [mode, setMode] = useState('keep'),
     [seed, setSeed] = useState('3100')
   const [error, report] = useState('')
+  if (protocol === 'hailuo') return null
   return (
     <details className="batch-edit" onToggle={() => report('')}>
       <summary>
@@ -49,18 +52,20 @@ export function BatchEdit({
           }
         }}
       >
-        <label>
-          {t('步数', 'Steps')}
-          <input
-            aria-label={t('批量步数', 'Batch steps')}
-            type="number"
-            min={limits.minSteps}
-            max={limits.maxSteps}
-            placeholder={t('保持', 'Keep')}
-            value={steps}
-            onChange={(e) => setSteps(e.target.value)}
-          />
-        </label>
+        {!provider && (
+          <label>
+            {t('步数', 'Steps')}
+            <input
+              aria-label={t('批量步数', 'Batch steps')}
+              type="number"
+              min={limits.minSteps}
+              max={limits.maxSteps}
+              placeholder={t('保持', 'Keep')}
+              value={steps}
+              onChange={(e) => setSteps(e.target.value)}
+            />
+          </label>
+        )}
         <label>
           {t('画幅', 'Ratio')}
           <select

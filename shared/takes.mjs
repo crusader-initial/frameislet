@@ -1,3 +1,4 @@
+import { providerFor } from './providers.mjs'
 import { assemble, shotVersions, ORIGINAL } from './graph.mjs'
 
 /** @typedef {import('../src/model').Input} Input */
@@ -56,7 +57,8 @@ export function recordOriginals(graph, assets, runs, source, owner) {
 // Compare the submitted prompt (including connected text) and media in request
 // order. Renaming a card or moving it on the canvas does not change the input.
 /** @param {Input | OriginalReference} before @param {Input | OriginalReference} current */
-export function inputChanges(before, current) {
+export function inputChanges(before, current, protocol = '') {
+  const vendor = providerFor(protocol)
   const changes = []
   if (before.prompt !== current.prompt) changes.push('提示词')
   if (
@@ -64,10 +66,10 @@ export function inputChanges(before, current) {
     before.files.some((f, i) => f.id !== current.files[i].id || f.label !== current.files[i].label)
   )
     changes.push('参考素材')
-  if (before.ratio !== current.ratio) changes.push('画幅')
+  if (protocol !== 'hailuo' && before.ratio !== current.ratio) changes.push('画幅')
   if (before.duration !== current.duration) changes.push('时长')
-  if (before.steps !== current.steps) changes.push('步数')
-  if (before.seed !== current.seed) changes.push('种子')
+  if (!vendor && before.steps !== current.steps) changes.push('步数')
+  if (vendor?.seed !== false && before.seed !== current.seed) changes.push('种子')
   return changes
 }
 
@@ -98,11 +100,11 @@ export function inspectTakes(graph, assets, runs, receiver) {
       current?.id === ORIGINAL
         ? originalChanges
         : current?.run && !current.run.sourceOnly && input
-          ? inputChanges(current.run.input, input)
+          ? inputChanges(current.run.input, input, current.run.protocol)
           : []
     // A V0 reference records the local editing state, not a past model request.
     const identical = versions.filter(
-      (v) => v.run && !v.run.sourceOnly && input && !inputChanges(v.run.input, input).length,
+      (v) => v.run && !v.run.sourceOnly && input && !inputChanges(v.run.input, input, v.run.protocol).length,
     )
     const matches = identical.filter((v) => v.run && sameModel(v.run, receiver))
     const repeat = matches.at(-1) || identical.at(-1)

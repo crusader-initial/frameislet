@@ -115,11 +115,14 @@ import {
   type Info,
   type Health,
   type Initial,
+  type VideoChoiceState,
   type Menu,
   type Overlay,
   type Run,
 } from './model'
 import { Studio, Button } from './Nodes'
+import { VideoChoice, readChoices, confirmExternal, externalVideo, shortModelName } from './VideoChoice'
+import { providerFor } from '../shared/providers.mjs'
 import { GenerationNotice } from './Generation'
 import { isPending, unresolvedRun, describeRun, unreadTask } from '../shared/generation.mjs'
 import { useGraph } from './useGraph'
@@ -246,6 +249,10 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   const [activity, setActivity] = useState<Activity>(init)
   const { assets, runs, busy, queue } = activity
   const acceptedConnection = useRef(init.connection)
+  const [videoChoices, setVideoChoices] = useState(init.videoChoices)
+  const [choosingVideo, setChoosingVideo] = useState(false)
+  const [syncingChoice, syncChoice] = useState(false)
+  const choiceRequest = useRef(0)
   const receiver = acceptedConnection.current
   const takes = useMemo(() => inspectTakes(graph, assets, runs, receiver), [graph, assets, runs, receiver])
   const queued = batchActive(queue)
@@ -287,6 +294,14 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   const [advance, setAdvance] = useState<{ source: Overlay; job: string; next: string }>()
   const panel = panels.at(-1),
     parent = panels.at(-2)
+  function chooseVideo() {
+    if (shared) return restricted()
+    if (syncingChoice) return
+    showTeam(undefined)
+    navigate(false)
+    pop(undefined)
+    setChoosingVideo(true)
+  }
   function open(next?: Overlay) {
     if (
       shared &&
@@ -310,7 +325,8 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       ].includes(next.type)
     )
       return restricted()
-    if (next?.type === 'settings' && teamMode && team.user?.role !== 'admin') return showTeam('model')
+    if (next?.type === 'settings' && teamMode && team.user?.role !== 'admin')
+      return next.imageSetup ? showTeam('model') : chooseVideo()
     setPanels((path) => openTool(path, next))
   }
   function back() {
@@ -649,6 +665,28 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         update({ ok: false, error: t('无法访问本地画布服务', 'Can’t reach the local canvas service.') }),
       )
   }
+  function acceptVideoChoice(state: VideoChoiceState) {
+    if (state.videoAdapters) configureAdapters(state.videoAdapters)
+    acceptedConnection.current = state.connection
+    setVideoChoices(state.videoChoices)
+    refreshHealth(true)
+  }
+  // An administrator can update a profile without selecting it. Follow the
+  // server's current personal choice, never the global profile list's active ID.
+  async function refreshChoice() {
+    const seq = ++choiceRequest.current
+    syncChoice(true)
+    try {
+      const state = await readChoices()
+      if (seq === choiceRequest.current) acceptVideoChoice(state)
+    } catch (e) {
+      if (seq !== choiceRequest.current) return
+      setHealth({ ok: false, changed: true, error: message(e) })
+      notify(t('配置已更新，请重新核对视频模型', 'Settings changed. Verify your video model.'))
+    } finally {
+      if (seq === choiceRequest.current) syncChoice(false)
+    }
+  }
   const jobRequest = useRef(0)
   const images = useImages({ graph, live, flush, reconcile }, init.imageSettings, notify, (asset) => {
     ++jobRequest.current
@@ -803,15 +841,28 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     }
   }
   async function startQueue(request: BatchRequest) {
-    if (busy || pendingSubmission.current || uncertainLocal)
+    if (busy || pendingSubmission.current || uncertainLocal || syncingChoice || choosingVideo)
       throw Error(t('已有任务或队列，请先处理当前任务', 'Finish the current job or queue first.'))
-    if (health?.changed || request.connection?.revision !== acceptedConnection.current?.revision)
+    const target = acceptedConnection.current
+    if (
+      health?.changed ||
+      videoChoices?.unavailable ||
+      request.connection?.revision !== target.revision ||
+      request.connection.id !== target.id
+    )
       throw Error(
         t(
           '模型连接已变化，请检查接收方并重新预检。',
           'Model connection changed. Verify the destination and run preflight again.',
         ),
       )
+    const variants = request.variants
+    const multiplier = variants
+      ? variants.seeds.length * (variants.images?.length || 1) * (variants.prompts?.length || 1)
+      : 1
+    const seconds = request.items.reduce((sum, item) => sum + item.expected.duration, 0) * multiplier
+    if (!confirmExternal(target, request.items.length * multiplier, seconds))
+      throw Error(t('已取消，未提交任何任务。', 'Cancelled. No jobs submitted.'))
     pendingSubmission.current = true
     setSubmitting(true)
     try {
@@ -851,16 +902,16 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   }
   async function generate(id: string, reviewed?: string, choice?: RepeatChoice, advanceTo?: string) {
     if (shared) return restricted()
-    if (busy || pendingSubmission.current || uncertainLocal)
+    if (busy || pendingSubmission.current || uncertainLocal || syncingChoice || choosingVideo)
       return notify(
         t(
           '已有任务在处理，请查看生成动态，无需重复提交',
           'A job is already running. See render activity before submitting again.',
         ),
       )
-    if (health?.changed || health?.ok === false) {
+    if (health?.changed || health?.ok === false || videoChoices?.unavailable) {
       refreshHealth()
-      return open({ type: 'settings' })
+      return chooseVideo()
     }
     const connection = acceptedConnection.current
     if (reviewed !== unresolvedRun(runs, id)?.id) {
@@ -870,13 +921,20 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     const input = assemble(live.current, id, assets, runs)
     const error = videoProblem(input, assets, connection.protocol, limits)
     const match = takes.get(id)?.repeat
-    if (!error && match?.run && !inputChanges(match.run.input, input).length && !choice) {
+    if (
+      !error &&
+      match?.run &&
+      !inputChanges(match.run.input, input, connection.protocol).length &&
+      !choice
+    ) {
       open({ type: 'repeat', id, reviewed, advanceTo })
       return
     }
     if (
       choice &&
-      (choice.version !== match?.id || !match.run || inputChanges(match.run.input, input).length)
+      (choice.version !== match?.id ||
+        !match.run ||
+        inputChanges(match.run.input, input, connection.protocol).length)
     ) {
       open({ type: 'context', id })
       return notify(
@@ -884,7 +942,17 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       )
     }
     if (choice?.seed !== undefined) input.seed = choice.seed
-    const draft: Run = { id: uid(), nodeId: id, created: Date.now(), status: 'saving', progress: 0, input }
+    if (!error && !confirmExternal(connection, 1, input.duration)) return
+    const draft: Run = {
+      id: uid(),
+      nodeId: id,
+      created: Date.now(),
+      status: 'saving',
+      progress: 0,
+      input,
+      protocol: connection.protocol,
+      model: connection.model,
+    }
     track(undefined)
     if (error) {
       setAttempt({ ...draft, status: 'blocked', error })
@@ -963,7 +1031,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   }
   function resume(run: Run, id?: string) {
     runAsync(async () => {
-      if (health?.changed) return open({ type: 'settings' })
+      if (health?.changed || videoChoices?.unavailable) return chooseVideo()
       const resumed = await api<Run>('resume', {
         id: run.id,
         videoId: id,
@@ -1299,12 +1367,13 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           'Unset Final in the shot editor before choosing a trial.',
         ),
       )
+    const hasSeed = providerFor(run.protocol)?.seed !== false
     if (!g.nodes.some((n) => n.data.owner === id) || run.nodeId !== id || run.status !== 'completed')
       throw Error(t('成片已变化，请先刷新', 'This take changed. Refresh first.'))
     apply({
       ...g,
       nodes: g.nodes.map((n) =>
-        n.id === id
+        n.id === id && hasSeed
           ? { ...n, data: { ...n.data, seed: run.input.seed } }
           : n.data.owner === id
             ? { ...n, data: { ...n.data, runId: run.id, keepUntilNext: undefined } }
@@ -1313,9 +1382,14 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     })
     open(undefined)
     notify(
-      t('已采用候选成片和种子 ', 'Selected candidate and seed ') +
-        run.input.seed +
-        t('，其他版本均保留', '. All other versions are still available.'),
+      hasSeed
+        ? t('已采用候选成片和种子 ', 'Selected candidate and seed ') +
+            run.input.seed +
+            t('，其他版本均保留', '. All other versions are still available.')
+        : t(
+            '已采用候选成片，保留本地种子和其他版本。',
+            'Selected candidate. The local seed and other takes are unchanged.',
+          ),
     )
   }
   function chooseFiles(id?: string, p?: XYPosition) {
@@ -1463,7 +1537,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     // Capture first. React Flow handles Enter on a focused node by changing
     // selection before window-level keyboard shortcuts run.
     function renderKey(e: KeyboardEvent) {
-      if (tab || panel?.type === 'import') return
+      if (tab || choosingVideo || panel?.type === 'import') return
       if (
         e.key !== 'Enter' ||
         !(e.metaKey || e.ctrlKey) ||
@@ -1493,7 +1567,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       else notify(t('先选中一个生成节点', 'Select a render card first.'))
     }
     function keys(e: KeyboardEvent) {
-      if (tab || panel?.type === 'import') return
+      if (tab || choosingVideo || panel?.type === 'import') return
       if (e.isComposing || e.defaultPrevented) return
       if (e.key === 'Escape') {
         if (frame && !panel && !menu && !action && !navigation && !isField(e.target)) exitRoom()
@@ -1562,7 +1636,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       e.preventDefault()
     }
     function paste(e: ClipboardEvent) {
-      if (tab || panel?.type === 'import') return
+      if (tab || choosingVideo || panel?.type === 'import') return
       if (panel?.type === 'shot' && e.clipboardData?.files.length) {
         e.preventDefault()
         void importFiles(Array.from(e.clipboardData.files), panel.id)
@@ -1852,10 +1926,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       <Panel
         key={panel.type + panel.id}
         {...{ panel, parent, health, notify, resume, locate: locateAndClose, newProject }}
-        connect={(connection) => {
-          acceptedConnection.current = connection
-          refreshHealth(true)
-        }}
+        connect={() => void refreshChoice()}
         connectShot={(id) => open({ type: 'shot', id: addGen(undefined, [id]) })}
         placeTemplate={placeTemplate}
         refreshAssets={jobs}
@@ -1879,10 +1950,31 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       videoLimits(receiver?.protocol),
     [health, receiver],
   )
-  const displayModel =
-    health?.model ||
-    acceptedConnection.current?.model ||
-    videoDescriptor(acceptedConnection.current?.protocol).fallback
+  const displayModel = videoChoices?.unavailable
+    ? t('请重新选择模型', 'Choose a new model')
+    : (!health?.changed && health?.model) || receiver?.model || videoDescriptor(receiver?.protocol).fallback
+  const selectionLabel = health?.changed
+    ? t('核对连接', 'Check connection')
+    : !receiver || videoChoices?.unavailable
+      ? displayModel
+      : shortModelName(receiver, displayModel)
+  const manageVideo = (!teamMode || team.user?.role === 'admin') && !shared
+  const selectionTitle =
+    t('选择视频模型', 'Choose video model') +
+    ' · ' +
+    selectionLabel +
+    (selectionLabel !== displayModel ? ' · ' + displayModel : '') +
+    (receiver?.name && receiver.name !== selectionLabel && !videoChoices?.unavailable
+      ? ' · ' + receiver.name
+      : '') +
+    (externalVideo(receiver) && !videoChoices?.unavailable
+      ? t(' · 外部模型，可能计费', ' · External provider. Charges may apply.')
+      : '') +
+    (health?.configuredOnly
+      ? t(' · 仅验证了配置', ' · Settings checked only')
+      : health && !health.ok
+        ? t(' · 未连接', ' · Offline')
+        : '')
   return (
     <Studio.Provider
       value={{
@@ -1895,8 +1987,12 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         limits,
         protocol: acceptedConnection.current?.protocol,
         videoModel: acceptedConnection.current?.model,
-        model: displayModel,
-        busy: busy || (submitting || uncertainLocal ? 'sending' : undefined),
+        model: selectionLabel,
+        chooseVideo,
+        selectionTitle,
+        videoRevision: receiver?.revision,
+        videoExternal: externalVideo(receiver),
+        busy: busy || (submitting || uncertainLocal || syncingChoice ? 'sending' : undefined),
         attempt,
         notice,
         offline,
@@ -2078,17 +2174,19 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           </button>
           <button
             className="connection"
-            onClick={() => open({ type: 'settings' })}
-            title={t('模型连接', 'Model connection')}
+            onClick={chooseVideo}
+            disabled={syncingChoice}
+            aria-label={selectionTitle}
+            title={selectionTitle}
+            aria-haspopup="dialog"
           >
-            <i className={'dot ' + (health?.ok && !health.changed ? '' : 'off')} />
-            <span>
-              {health?.changed
-                ? t('核对连接', 'Check connection')
-                : health && !health.ok
-                  ? t('未连接', 'Offline')
-                  : displayModel}
-            </span>
+            <i
+              className={
+                'dot ' +
+                (!health?.ok || health.changed ? 'off' : health.configuredOnly ? 'vc-configured' : '')
+              }
+            />
+            <span>{selectionLabel}</span>
             <ChevronDown size={14} />
           </button>
           <span className="divider" />
@@ -2649,6 +2747,31 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
             )}
           </Suspense>
         )}
+        {choosingVideo && !shared && (
+          <VideoChoice
+            receiver={receiver}
+            health={health}
+            busy={!!busy || queued || submitting || uncertainLocal || syncingChoice}
+            cancel={() => setChoosingVideo(false)}
+            refresh={() => refreshHealth()}
+            manage={
+              manageVideo
+                ? () => {
+                    setChoosingVideo(false)
+                    open({ type: 'settings' })
+                  }
+                : undefined
+            }
+            apply={(state) => {
+              acceptVideoChoice(state)
+              setChoosingVideo(false)
+              notify(
+                t('已选择视频模型 · ', 'Video model selected · ') +
+                  shortModelName(state.connection, state.connection.model || state.connection.name),
+              )
+            }}
+          />
+        )}
         {tab && team.user && !shared && (
           <Suspense
             fallback={
@@ -2659,6 +2782,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           >
             <TeamPanel
               initial={tab}
+              chooseVideo={chooseVideo}
               projects={init.projects.map((p) => (p.id === graph.id ? { ...p, name: graph.name } : p))}
               projectId={graph.id}
               flush={flush}

@@ -50,7 +50,7 @@ export function inputs(
   runs: Run[],
 ): { label: string; kind: Media | 'text'; source: string; title: string; text?: string; asset?: Asset }[]
 export function assemble(g: Graph, id: string, assets: Asset[], runs: Run[]): Input
-export function check(input: Input, assets: Asset[]): string
+export function check(input: Input, assets: Asset[], textOnly?: boolean): string
 export function fields(input: Input): Record<string, string>
 export function fileKey(files: { kind: string }[]): string
 export function canLink(g: Graph, source: string, target: string): boolean

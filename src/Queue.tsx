@@ -18,6 +18,8 @@ import {
   Link2,
 } from 'lucide-react'
 import { output, uid } from '../shared/graph.mjs'
+import { providerFor } from '../shared/providers.mjs'
+import { confirmExternal, externalVideo } from './VideoChoice'
 import { planQueue } from '../shared/queue.mjs'
 import { describeRun, unresolvedRun } from '../shared/generation.mjs'
 import {
@@ -91,7 +93,8 @@ const confirmation = {
 }
 
 export function Queue({ ids, apply, close, start, refresh, health, changeProject }: Props) {
-  const { graph, runs, assets, busy, queue, open, offline, takes } = useContext(Studio)
+  const { graph, runs, assets, busy, queue, open, offline, takes, chooseVideo, videoRevision } =
+    useContext(Studio)
   const [config, setConfig] = useState<Settings>()
   const [err, setError] = useState('')
   const [working, wait] = useState(false)
@@ -160,8 +163,11 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
   const labels = new Map(shots.map((s) => [s.id, s.title]))
   const selectedErrors = preview?.plan.filter((p) => p.error).length || 0
   const pendingReview = chosen.filter((s) => s.unresolved)
+  const provider = providerFor(config?.connection.protocol)
+  const hasSeed = provider?.seed !== false
   const ready =
     config &&
+    config.connection.revision === videoRevision &&
     health?.ok &&
     !health.changed &&
     health.endpoint === config.base &&
@@ -173,14 +179,28 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
     setPreview(undefined)
     setError('')
   }
+  const configSeq = useRef(0)
   function init() {
     setError('')
+    const seq = ++configSeq.current
+    const onError = (e: unknown) => {
+      if (seq === configSeq.current) setError(errorText(e))
+    }
     void api<Settings>('settings')
-      .then(setConfig)
-      .catch((e) => setError(errorText(e)))
-    void refresh().catch((e) => setError(errorText(e)))
+      .then((next) => {
+        if (seq === configSeq.current) setConfig(next)
+      })
+      .catch(onError)
+    void refresh().catch(onError)
   }
-  useEffect(init, [])
+  useEffect(() => {
+    setPreview(undefined)
+    setConfig(undefined)
+    init()
+    return () => {
+      ++configSeq.current
+    }
+  }, [videoRevision])
   const firstPreview = useRef(!!ids?.length)
   useEffect(() => {
     if (!firstPreview.current || !config || tracking) return
@@ -192,7 +212,7 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
     same && queue && !queue.variants && queue.status === 'running'
       ? batchEstimate(
           runs,
-          { base: queue.endpoint, model: queue.model },
+          { base: queue.endpoint, model: queue.model, protocol: queue.protocol },
           queue.items
             .filter((i) => i.status === 'waiting')
             .map((i) => shots.find((s) => s.id === i.nodeId) || {}),
@@ -273,6 +293,20 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
   }
   function control(action: Control, item?: BatchItem) {
     if (!queue) return
+    if (
+      action === 'retry' &&
+      !confirmExternal(
+        {
+          protocol: queue.protocol,
+          external: queue.external ?? (queue.endpoint === config?.base && config.connection.external),
+          model: queue.model,
+          base: queue.endpoint,
+        },
+        1,
+        item?.duration || 0,
+      )
+    )
+      return
     void execute(async () => {
       await api<Batch>('queue/control', {
         id: queue.id,
@@ -425,7 +459,9 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                       <strong>{item.title}</strong>
                       <small>
                         {item.cell && `P${item.cell.promptIndex + 1} · I${item.cell.imageIndex + 1} · `}
-                        {item.seed !== undefined ? t('种子 ', 'Seed ') + item.seed + ' · ' : ''}
+                        {item.seed !== undefined && providerFor(queue.protocol)?.seed !== false
+                          ? t('种子 ', 'Seed ') + item.seed + ' · '
+                          : ''}
                         {item.duration} {t('秒', 's')}{' '}
                         {item.dependsOn.length > 0
                           ? t('· 依赖 ', '· Depends on ') +
@@ -545,7 +581,7 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                       className="primary"
                       disabled={working || !!runningItem || !health?.connection}
                       onClick={() => {
-                        if (health?.changed) return open({ type: 'settings' })
+                        if (health?.changed) return chooseVideo()
                         void execute(async () => {
                           await api('resume', { id: failure.jobId, connection: health?.connection })
                           await refresh()
@@ -640,8 +676,14 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                           <div className="q-description">
                             <strong>{item.title}</strong>
                             <small>
-                              {item.expected.ratio} · {item.duration} {t('秒 ·', 's ·')} {item.expected.steps}{' '}
-                              {t('步 ·', 'steps ·')} {item.expected.files.length}{' '}
+                              {hasSeed ? item.expected.ratio : t('跟随首帧', 'First frame')} · {item.duration}{' '}
+                              {t('秒 ·', 's ·')}{' '}
+                              {!provider && (
+                                <>
+                                  {item.expected.steps} {t('步 ·', 'steps ·')}{' '}
+                                </>
+                              )}
+                              {item.expected.files.length}{' '}
                               {t('份参考', item.expected.files.length === 1 ? 'ref' : 'refs')}
                             </small>
                             {!!item.dependsOn.length && (
@@ -664,8 +706,13 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                             )}
                             {item.match && (
                               <p className="q-warning">
-                                {t(`与 ${item.match} 输入相同 · 种子`, `Same inputs as ${item.match} · Seed`)}{' '}
-                                {item.expected.seed}
+                                {t(`与 ${item.match} 输入相同`, `Same inputs as ${item.match}`)}
+                                {hasSeed && (
+                                  <>
+                                    {' '}
+                                    · {t('种子', 'Seed')} {item.expected.seed}
+                                  </>
+                                )}
                               </p>
                             )}
                           </div>
@@ -677,9 +724,11 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                           <ChevronRight />
                         </summary>
                         <div className="q-full">
-                          <b>
-                            {t('种子', 'Seed')} {item.expected.seed}
-                          </b>
+                          {hasSeed && (
+                            <b>
+                              {t('种子', 'Seed')} {item.expected.seed}
+                            </b>
+                          )}
                           {item.expected.files.map((f) => (
                             <p key={f.label}>
                               {f.label} · {f.title}
@@ -709,7 +758,13 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                           <span className="q-description">
                             <strong>{s.title}</strong>
                             <small>
-                              {s.ratio} · {s.duration} {t('秒 ·', 's ·')} {s.steps} {t('步', 'steps')}
+                              {hasSeed ? s.ratio : t('跟随首帧', 'First frame')} · {s.duration} {t('秒', 's')}
+                              {!provider && (
+                                <>
+                                  {' '}
+                                  · {s.steps} {t('步', 'steps')}
+                                </>
+                              )}
                             </small>
                           </span>
                           <small className={s.changed || s.unresolved ? 'q-warning' : s.done ? 'q-done' : ''}>
@@ -759,15 +814,29 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                   )}
                 </small>
               )}
-              {!preview && <BatchEdit ids={chosen.map((n) => n.id)} graph={graph} apply={apply} />}
+              {!preview && (
+                <BatchEdit key={videoRevision} ids={chosen.map((n) => n.id)} graph={graph} apply={apply} />
+              )}
               <div className="q-provider">
                 <strong>
-                  <i className={'dot ' + (ready ? '' : 'off')} />
+                  <i className={'dot ' + (!ready ? 'off' : health?.configuredOnly ? 'vc-configured' : '')} />
                   {config?.model || health?.model || t('服务默认模型', 'Default model')}
                 </strong>
                 <small>
                   {config?.connection?.name} {config?.base || t('读取配置中…', 'Loading settings…')}
                 </small>
+                {externalVideo(config?.connection) && (
+                  <small className="q-warning">
+                    {ready && health?.configuredOnly && t('仅检查了配置 · ', 'Configuration checked only · ')}
+                    {t('外部模型，可能按任务计费', 'External provider. Each job may incur charges.')}
+                  </small>
+                )}
+                {!preview && ready && (
+                  <button className="q-link" onClick={chooseVideo} disabled={working}>
+                    {t('切换视频模型', 'Switch video model')}
+                    <ChevronRight />
+                  </button>
+                )}
               </div>
               {!!pendingReview.length && (
                 <div className="q-warning" role="alert">
@@ -859,7 +928,7 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                 </div>
               )}
               {!ready && config && (
-                <button className="q-link" onClick={() => open({ type: 'settings' })}>
+                <button className="q-link" onClick={chooseVideo}>
                   {t('检查模型连接', 'Check connection')}
                   <ChevronRight />
                 </button>

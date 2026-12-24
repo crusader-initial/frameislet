@@ -1,3 +1,4 @@
+import { providerFor } from '../shared/providers.mjs'
 import { teamFetch } from './team'
 import { t, statusLabel } from './language'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
@@ -709,7 +710,7 @@ function Frames({ panel, add }: Props) {
 }
 
 function Variants({ panel, start, adopt, health, refresh }: Props) {
-  const { graph, assets, runs, takes, busy, queue, open } = useContext(Studio)
+  const { graph, assets, runs, takes, busy, queue, open, videoRevision } = useContext(Studio)
   const shots = timeline(graph, assets, runs, loadOrder(graph), 'all').shots
   const last = queue?.projectId === graph.id && queue.variants ? queue : undefined
   const [id, pick] = useState(
@@ -729,10 +730,23 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
   )
   const groups = Array.from(new Set([...(last?.items[0].nodeId === id ? [last.id] : []), ...history]))
   useEffect(() => {
+    let active = true
+    review(undefined)
+    connection(undefined)
     api<{ base: string; model: string; connection: Connection }>('settings')
-      .then(connection)
-      .catch((e) => action.error(message(e)))
-  }, [])
+      .then((settings) => {
+        if (active) connection(settings)
+      })
+      .catch((e) => {
+        if (active) action.error(message(e))
+      })
+    return () => {
+      active = false
+    }
+  }, [videoRevision])
+  const profile = providerFor(config?.connection.protocol)
+  const hasSeed =
+    providerFor(current?.protocol ?? runs.find((r) => r.queueId === group)?.protocol)?.seed !== false
   const historyItems = new Map<number, BatchItem>()
   for (const run of runs.filter((r) => r.nodeId === id && r.queueId === group && r.variant).reverse()) {
     const status = run.status === 'completed' ? 'completed' : 'failed'
@@ -762,7 +776,7 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
   }
   function submit() {
     if (!preview) return
-    if (inputChanges(preview.items[0].expected, input!).length) {
+    if (inputChanges(preview.items[0].expected, input!, preview.connection.protocol).length) {
       review(undefined)
       action.error(t('镜头输入有变化，请重新预检', 'Shot inputs changed. Run preflight again.'))
       return
@@ -854,10 +868,15 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
           />
           <div className="studio-line">
             <p>
-              {t(
-                '采用后更新当前成片和种子，保留其他输入和所有版本。',
-                'Choosing a candidate updates the selected take and seed. Other inputs and all versions stay intact.',
-              )}
+              {!hasSeed
+                ? t(
+                    '采用后更新当前成片，保留其他输入和所有版本。',
+                    'Choosing a candidate updates the selected take. All inputs and versions stay intact.',
+                  )
+                : t(
+                    '采用后更新当前成片和种子，保留其他输入和所有版本。',
+                    'Choosing a candidate updates the selected take and seed. Other inputs and all versions stay intact.',
+                  )}
             </p>
             <button
               className="minor"
@@ -878,7 +897,13 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
             )}
             <section>
               <strong>
-                {input.ratio} · {input.duration} {t('秒', 's')} · {input.steps} {t('步', 'steps')} ·{' '}
+                {profile?.seed === false ? t('跟随首帧', 'First frame') : input.ratio} · {input.duration}{' '}
+                {t('秒', 's')} ·{' '}
+                {!profile && (
+                  <>
+                    {input.steps} {t('步', 'steps')} ·{' '}
+                  </>
+                )}
                 {input.files.length} {t('份参考', input.files.length === 1 ? 'reference' : 'references')}
               </strong>
               <details>

@@ -2,7 +2,7 @@
   "name": "frameislet",
   "private": true,
   "type": "module",
-  "version": "1.19.0",
+  "version": "1.20.0",
   "engines": {
     "node": ">=20.19.0"
   },

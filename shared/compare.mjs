@@ -1,3 +1,4 @@
+import { usesVideoField } from '../shared/providers.mjs'
 import { ORIGINAL, output, pinned } from './graph.mjs'
 
 /** @typedef {import('../src/model').Graph} Graph */
@@ -98,7 +99,9 @@ export function comparisonPair(versions, chosen = []) {
 export function comparisonDelta(pair) {
   const runs = pair.map((v) => v?.run)
   const [a, b] = runs.map((run) => run?.input)
-  const fields = ['ratio', 'duration', 'steps', 'seed'].filter((key) => a && b && a[key] !== b[key])
+  const fields = ['ratio', 'duration', 'steps', 'seed'].filter(
+    (key) => a && b && runs.every((run) => usesVideoField(run?.protocol, key)) && a[key] !== b[key],
+  )
   const files = Array.from({ length: Math.max(a?.files.length || 0, b?.files.length || 0) }, (_, i) => i)
   const references = files.filter(
     (i) => a && b && (a.files[i]?.id !== b.files[i]?.id || a.files[i]?.label !== b.files[i]?.label),

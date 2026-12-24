@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 die() { echo "未完成 · $*" >&2; exit 1; }
-version=1.19.0
-expected=d70770b0b17615bed35b0cd007bfc01e144ffb0a2d29f1ba225be0d1625351cc
+version=1.20.0
+expected=0d76f2af4a898cc384139c80fdcaec9e92291f83c311e50f825ae4074969505e
 kit=frameislet-$version-upgrade-from-1.18.0
 archive=$kit.tar.gz
 url="https://github.com/crusader-initial/frameislet/releases/download/v$version/$archive"

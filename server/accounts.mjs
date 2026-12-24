@@ -68,7 +68,7 @@ function checkRows(rows) {
 
 // One process owns this file. Persist salted verifiers only. Session tokens stay
 // in memory, so restoring the directory never restores a browser session.
-export function createAccounts(root, env = process.env, onDisabled = () => {}) {
+export function createAccounts(root, env = process.env, onDisabled = () => {}, onRoleChanged = () => {}) {
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const file = join(root, '.frameislet-accounts.json')
   const router = express.Router()
@@ -320,6 +320,7 @@ export function createAccounts(root, env = process.env, onDisabled = () => {}) {
     // Quota changes take effect on the next write, including in an ongoing import.
     if (!quotaOnly) revoke(prev.id)
     if (next.disabled && !prev.disabled) onDisabled(prev.id)
+    if (next.role !== prev.role) onRoleChanged(prev.id)
     res.json({ users: list() })
   })
   return { router, identify, list, get }

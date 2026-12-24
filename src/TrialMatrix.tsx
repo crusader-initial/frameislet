@@ -1,3 +1,4 @@
+import { providerFor } from '../shared/providers.mjs'
 import { useContext, useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
@@ -146,13 +147,17 @@ function Pair({
             <b>
               {index ? 'B' : 'A'} · {numberLabel(number)} · {takeLabel(version.label)}
             </b>
-            <small>
-              {t('种子 ', 'Seed ')}
-              {run.input.seed}
-            </small>
+            {providerFor(run.protocol)?.seed !== false && (
+              <small>
+                {t('种子 ', 'Seed ')}
+                {run.input.seed}
+              </small>
+            )}
             <button className="minor" disabled={locked} onClick={() => choose(run)}>
               <Check />
-              {t('采用画面和种子', 'Use take and seed')}
+              {providerFor(run?.protocol)?.seed === false
+                ? t('采用画面', 'Use take')
+                : t('采用画面和种子', 'Use take and seed')}
             </button>
           </div>
         ))}
@@ -178,7 +183,7 @@ function Pair({
 }
 
 export function TrialMatrix({ items, variants, nodeId, adopt }: Props) {
-  const { runs, takes, assets, busy } = useContext(Studio)
+  const { runs, takes, assets, busy, protocol } = useContext(Studio)
   const [prompt, setPrompt] = useState('')
   const [image, setImage] = useState('')
   const [seed, setSeed] = useState('')
@@ -214,6 +219,7 @@ export function TrialMatrix({ items, variants, nodeId, adopt }: Props) {
       }
     })
     .sort((a, b) => a.number - b.number)
+  const hasSeed = providerFor(rows.find((r) => r.run)?.run?.protocol ?? protocol)?.seed !== false
   const selected: Picked[] = picked.flatMap((id) => {
     const row = rows.find((r) => r.run?.id === id)
     return row?.version && row.run ? [{ number: row.number, version: row.version, run: row.run }] : []
@@ -273,10 +279,15 @@ export function TrialMatrix({ items, variants, nodeId, adopt }: Props) {
             )
           : busy
             ? t('任务结束后可采用候选。', 'You can choose a take once jobs finish.')
-            : t(
-                '采用只更新当前成片和种子，保留提示词、素材连线及其他版本。',
-                'Adoption updates only the take and seed. Your prompt, linked references and other versions stay intact.',
-              )}
+            : !hasSeed
+              ? t(
+                  '采用只更新当前成片，保留提示词、素材连线及其他版本。',
+                  'Adoption updates only the take. Your prompt, references and other versions stay intact.',
+                )
+              : t(
+                  '采用只更新当前成片和种子，保留提示词、素材连线及其他版本。',
+                  'Adoption updates only the take and seed. Your prompt, linked references and other versions stay intact.',
+                )}
       </p>
       {error && (
         <p className="studio-error" role="alert">
@@ -325,7 +336,7 @@ export function TrialMatrix({ items, variants, nodeId, adopt }: Props) {
                   ))}
                 </select>
               )}
-              {seeds.length > 1 && (
+              {hasSeed && seeds.length > 1 && (
                 <select
                   aria-label={t('筛选种子', 'Filter seeds')}
                   value={seed}
@@ -433,10 +444,12 @@ export function TrialMatrix({ items, variants, nodeId, adopt }: Props) {
                             {status(item, run)}
                           </div>
                         )}
-                        <small>
-                          {t('种子 ', 'Seed ')}
-                          {seed ?? '—'}
-                        </small>
+                        {hasSeed && (
+                          <small>
+                            {t('种子 ', 'Seed ')}
+                            {seed ?? '—'}
+                          </small>
+                        )}
                         {same && (
                           <small className="studio-note">
                             {t(
@@ -462,7 +475,9 @@ export function TrialMatrix({ items, variants, nodeId, adopt }: Props) {
                               </button>
                             )}
                             <button className="minor" disabled={locked} onClick={() => choose(run)}>
-                              {t('采用画面和种子', 'Use take and seed')}
+                              {providerFor(run?.protocol)?.seed === false
+                                ? t('采用画面', 'Use take')
+                                : t('采用画面和种子', 'Use take and seed')}
                             </button>
                           </div>
                         )}

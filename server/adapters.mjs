@@ -1,3 +1,4 @@
+import { providerFor, providerPayload } from '../shared/providers.mjs'
 import { readFile } from 'node:fs/promises'
 import { fields, fileKey } from '../shared/graph.mjs'
 import { gatewayPayload, jsonImageLimit, videoProtocols } from '../shared/protocols.mjs'
@@ -37,6 +38,26 @@ const adapters = {
 export function videoAdapter(protocol) {
   if (typeof protocol !== 'string' || !Object.hasOwn(videoProtocols, protocol)) fail('未识别的视频协议')
   const { fallback, path, plugin } = videoProtocols[protocol]
+  if (providerFor(protocol))
+    return {
+      fallback,
+      path: '/jobs',
+      async prepare({ input, files, model, pathFor }) {
+        const urls = []
+        let size = 0
+        for (const file of files) {
+          const data = await readFile(pathFor(file))
+          size += data.length
+          if (data.length >= 20 * 1024 ** 2 || size > 32 * 1024 ** 2) fail('参考图超过云端上传限制')
+          urls.push('data:' + file.mime + ';base64,' + data.toString('base64'))
+        }
+        return {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(providerPayload(protocol, input, model, urls)),
+        }
+      },
+    }
   const base = adapters[plugin?.codec || protocol]
   if (!base) fail('未识别的视频协议')
   if (!plugin) return { fallback, path, prepare: base }

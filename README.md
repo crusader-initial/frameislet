@@ -4,7 +4,7 @@
 
 **A local-first infinite canvas for AI filmmaking**
 
-Connect visual and audio references, queue dependent shots, compare takes in sync, and assemble local MP4 rough cuts. FrameIslet includes a Chinese editor with English controls in beta, an offline demo and adapters for H3 Ref2VA, FrameIslet JSON video gateways and optional image generation. Model weights and an inference server are not included.
+Connect visual and audio references, queue dependent shots, compare takes in sync, and assemble local MP4 rough cuts. FrameIslet includes a Chinese editor with English controls in beta, an offline demo and adapters for H3 Ref2VA, Seedance, Hailuo, SiliconFlow, FrameIslet JSON gateways and optional image generation. Model weights and an inference server are not included.
 
 一款本地优先的无限画布，支持个人创作和内网团队部署，用于组织多模态视频生成。把图片、视频、声音、文本和上一镜成片连接到生成节点，检查实际提示词和参考顺序，再提交给你选择的视频服务。断开模型后也可以编辑、保存、复用模板和导出工程。
 
@@ -12,7 +12,13 @@ Connect visual and audio references, queue dependent shots, compare takes in syn
 
 ![帧屿在空白工作区中打开双图示例，左侧是纸船与水巷，两条连线指向视频生成卡](docs/preview.png)
 
-## 1.19 团队版升级
+## 1.20 团队视频模型
+
+点击顶栏的模型名称 →「管理连接」。管理员选择火山方舟 Seedance 2.0、MiniMax 海螺 2.3 或硅基流动托管的 H3，粘贴对应平台的 API Key。自部署 H3 和兼容的托管网关也可以一起使用。新连接独立保存，勾选「允许团队成员选择此模型」即可开放。要继续默认走内网 H3，保留原默认值即可。
+
+成员在顶栏或生成卡打开「选择视频模型」，选定后用于自己账号下所有画布。提交前请核对接收方、参考素材和任务数。云端「检查配置」仅做本地校验，实际调用可能计费。详见[接入与限制](docs/ADAPTERS.md)和[团队权限](docs/TEAM.md)。
+
+## 团队版升级
 
 从 1.18.0 离线版更新，请先[获取新版本脚本并预检](docs/UPGRADE.md)，再在仓库根目录运行 `bash scripts/update.sh`。升级复用原镜像和团队数据卷，支持大文件续传、停机备份和健康检查。首次安装仍用 1.18.0 离线包，再执行增量更新。
 
@@ -150,7 +156,7 @@ npm start
 用浏览器打开 [本机画布](http://127.0.0.1:4318)。macOS 也可以双击「启动画布.command」。第一次构建会在本机绘制两张插画、渲染五秒动画、合成一段环境声，已有同名文件会保留。打包和演示均无需下载模型或调用生成服务。
 
 1. 打开默认的双图工作流。点击「查看上下文」，观察每条连线对应的编号和最终提示词。
-2. 点击顶栏模型名称，填写服务根地址。先「测试连接」，再「保存设置」。连接测试只请求健康检查与模型列表，无法验证实际推理能力。
+2. 点击顶栏模型名称 →「管理连接」，配置并保存服务。回到模型列表确认选择。自部署服务测试只请求健康检查与模型列表，云端预设只检查配置。
 3. 需要推理时点击「生成视频」。这会使用所配置服务的算力，并向其发送本镜的提示词、参数和参考文件。画布默认一个任务在途，关闭浏览器后本机服务继续查询。
 4. 在成片卡底部切换版本，或到「生成记录」下载成片、还原分支。把成片拖线到下一个镜头，可把它作为视频参考。
 

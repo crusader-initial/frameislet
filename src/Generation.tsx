@@ -104,10 +104,10 @@ function RenderDetails({
   const reference =
     sample &&
     t(
-      '按相同服务、模型、时长、画幅、步数和参考类型的最近 ' + sample.count + ' 条成功记录取中位数。',
+      '按同一服务和模型、相似生成参数与参考类型的最近 ' + sample.count + ' 条成功记录取中位数。',
       'Median of ' +
         sample.count +
-        ' successful jobs matching service, model, duration, aspect, steps and reference types.',
+        ' successful jobs with the same service, model, similar settings and reference types.',
     )
   return (
     <div className="render-details">
