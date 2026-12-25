@@ -31,8 +31,8 @@ function object(value, allowed) {
   )
     throw Error('配置含未知字段或格式错误')
 }
-function restrict(base, patch) {
-  object(patch, Object.keys(defaults))
+export function restrict(base, patch) {
+  object(patch, Object.keys(base))
   const next = { ...base }
   for (const [key, value] of Object.entries(patch)) {
     if (Array.isArray(base[key])) {
@@ -82,7 +82,7 @@ export function discoverLimits(base, models, model) {
   try {
     const advertised = restrict(defaults, selected.frameislet)
     const combined = { ...base }
-    for (const key of Object.keys(base)) {
+    for (const key of Object.keys(defaults)) {
       combined[key] = Array.isArray(base[key])
         ? base[key].filter((x) => advertised[key].includes(x))
         : key === 'minSteps'

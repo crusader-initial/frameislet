@@ -3,29 +3,51 @@ import { AlertTriangle, ArchiveRestore, RefreshCw, LoaderCircle } from 'lucide-r
 import { Studio } from './Nodes'
 import { uploadBundle } from './model'
 import { t } from './language'
+import { diskBytes, diskWarning, useDiskSpace } from './DiskSpace'
 import './storage-warnings.css'
 
-export function StorageWarnings({ issues }: { issues?: string[] }) {
-  if (!issues?.length) return null
+export function StorageWarnings({ issues = [] }: { issues?: string[] }) {
+  const { open } = useContext(Studio)
+  const { disk } = useDiskSpace()
+  const warn = disk && disk.level !== 'ok'
+  if (!issues.length && !warn) return null
   return (
-    <details className="storage-issues">
+    <details className="storage-issues" data-level={disk?.level}>
       <summary>
         <AlertTriangle size={16} />
-        {t(issues.length + ' 条工作区记录无法读取', 'Unreadable workspace records · ' + issues.length)}
+        {warn && t('服务器数据盘仅余 ', 'Low server disk space · ') + diskBytes(disk.availableBytes)}
+        {disk?.level === 'critical' && t(' · 即将写满', ' · Nearly full')}
+        {warn && issues.length > 0 && ' · '}
+        {issues.length > 0 &&
+          t(issues.length + ' 条工作区记录无法读取', 'Unreadable workspace records · ' + issues.length)}
       </summary>
-      <p>
-        {t(
-          '已跳过这些记录并保留原文件。请在本机工作区（默认 data）检查下列文件，先备份，再修复或从备份还原并重启服务。',
-          'Original files were kept and skipped. Back up the workspace (default data), repair or restore these files, then restart the service.',
-        )}
-      </p>
-      <ul>
-        {issues.map((path) => (
-          <li key={path}>
-            <code>{path}</code>
-          </li>
-        ))}
-      </ul>
+      {warn && (
+        <>
+          <p>{diskWarning(disk.level)}</p>
+          <p>
+            <button type="button" className="minor" onClick={() => open({ type: 'storage' })}>
+              {t('查看素材空间', 'Open media storage')}
+            </button>
+          </p>
+        </>
+      )}
+      {issues.length > 0 && (
+        <>
+          <p>
+            {t(
+              '已跳过这些记录并保留原文件。请在本机工作区（默认 data）检查下列文件，先备份，再修复或从备份还原并重启服务。',
+              'Original files were kept and skipped. Back up the workspace (default data), repair or restore these files, then restart the service.',
+            )}
+          </p>
+          <ul>
+            {issues.map((path) => (
+              <li key={path}>
+                <code>{path}</code>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </details>
   )
 }

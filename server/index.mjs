@@ -1,9 +1,11 @@
+import { channelCosts } from '../shared/videoPricing.mjs'
 import express from 'express'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createSettings } from './settings.mjs'
 import { createAccounts } from './accounts.mjs'
 import { createDispatch } from './dispatch.mjs'
+import { diskSpace } from './diskSpace.mjs'
 import { createShares } from './shares.mjs'
 import { createWorkspace } from './workspace.mjs'
 import { fail } from './store.mjs'
@@ -151,6 +153,11 @@ if (team) {
     for (const entry of report.users) {
       const store = studios.get(entry.id)?.store
       const limitBytes = hub.quotaMiB(entry.id) * 1024 ** 2 || null
+      entry.channels = channelCosts(
+        (store?.jobs.rows || []).filter(
+          (row) => row.protocol !== 'xyq' || row.teamId !== '0' || entry.id === req.user.id,
+        ),
+      )
       entry.quota = store?.quota() || { usedBytes: 0, limitBytes, availableBytes: limitBytes }
     }
     res.json(report)
@@ -175,6 +182,15 @@ if (team) {
     workspace(req.user.id).router(req, res, next)
   })
 } else app.use(workspace('personal').router)
+app.get('/api/storage/disk', async (req, res) => {
+  if (Object.keys(req.query).length) fail('磁盘查询不接受参数')
+  try {
+    res.json(await diskSpace(root))
+  } catch {
+    // statfs errors can include the absolute path of the data volume.
+    fail('暂时无法读取服务器数据盘容量，请稍后重试', 503)
+  }
+})
 app.use('/api', (req, res) => res.status(404).json({ error: '接口不存在' }))
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err)

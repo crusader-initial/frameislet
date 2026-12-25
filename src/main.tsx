@@ -1,3 +1,5 @@
+import { connectionLimits, useShotRouting } from './shotRouting'
+import { refreshXyqBalance } from './XyqCredits'
 import { t, statusLabel } from './language'
 import { initTeam, team, workspaceKey } from './team'
 import type { TeamTab } from './TeamPanel'
@@ -107,6 +109,7 @@ import {
   withPairs,
   batchActive,
   type BatchRequest,
+  type Connection,
   type Batch,
   type Activity,
   type Asset,
@@ -120,9 +123,10 @@ import {
   type Overlay,
   type Run,
 } from './model'
-import { Studio, Button } from './Nodes'
+import { Studio, Button, ShotScope } from './Nodes'
 import { VideoChoice, readChoices, confirmExternal, externalVideo, shortModelName } from './VideoChoice'
-import { providerFor } from '../shared/providers.mjs'
+import { totalVideoCost, videoCost } from '../shared/videoPricing.mjs'
+import { audioSeconds, billableSeconds, providerFor } from '../shared/providers.mjs'
 import { GenerationNotice } from './Generation'
 import { isPending, unresolvedRun, describeRun, unreadTask } from '../shared/generation.mjs'
 import { useGraph } from './useGraph'
@@ -250,11 +254,20 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   const { assets, runs, busy, queue } = activity
   const acceptedConnection = useRef(init.connection)
   const [videoChoices, setVideoChoices] = useState(init.videoChoices)
-  const [choosingVideo, setChoosingVideo] = useState(false)
+  const [choosingVideo, setChoosingVideo] = useState<boolean | string>(false)
   const [syncingChoice, syncChoice] = useState(false)
   const choiceRequest = useRef(0)
   const receiver = acceptedConnection.current
-  const takes = useMemo(() => inspectTakes(graph, assets, runs, receiver), [graph, assets, runs, receiver])
+  const [health, setHealth] = useState<Health>()
+  const {
+    route: shotRoute,
+    resolve,
+    healthById,
+  } = useShotRouting(graph, receiver, videoChoices, health, shared)
+  const takes = useMemo(
+    () => inspectTakes(graph, assets, runs, receiver, resolve),
+    [graph, assets, runs, receiver, resolve],
+  )
   const queued = batchActive(queue)
   const queueDot = queued && <i className={'queue-badge ' + queue?.status} />
   const [submitting, setSubmitting] = useState(false)
@@ -286,7 +299,6 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     if (tracked) sessionStorage.setItem(trackKey, tracked)
     else sessionStorage.removeItem(trackKey)
   }, [tracked])
-  const [health, setHealth] = useState<Health>()
   const [hand, setHand] = useState(false)
   const [map, setMap] = useState(false)
   const [hoverDrop, setHoverDrop] = useState(false)
@@ -295,12 +307,15 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   const panel = panels.at(-1),
     parent = panels.at(-2)
   function chooseVideo() {
+    chooseShot()
+  }
+  function chooseShot(nodeId?: string) {
     if (shared) return restricted()
     if (syncingChoice) return
     showTeam(undefined)
     navigate(false)
     pop(undefined)
-    setChoosingVideo(true)
+    setChoosingVideo(nodeId || true)
   }
   function open(next?: Overlay) {
     if (
@@ -687,6 +702,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       if (seq === choiceRequest.current) syncChoice(false)
     }
   }
+  const xyqActivity = useRef('')
   const jobRequest = useRef(0)
   const images = useImages({ graph, live, flush, reconcile }, init.imageSettings, notify, (asset) => {
     ++jobRequest.current
@@ -700,6 +716,14 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       const a = await api<Activity>('jobs?project=' + graph.id)
       if (seq !== jobRequest.current) return
       setActivity(a)
+      if (a.runs.some((r) => r.protocol === 'xyq')) {
+        const latest = a.runs.find((r) => r.protocol === 'xyq' && r.videoId)
+        const stamp = latest && [latest.id, latest.status, latest.credits?.checkedAt].join('/')
+        if (stamp && xyqActivity.current !== stamp) {
+          xyqActivity.current = stamp
+          void refreshXyqBalance()
+        }
+      }
       setOffline(false)
       setAttempt((prev) => {
         if (prev?.status !== 'unconfirmed') return prev
@@ -860,9 +884,39 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     const multiplier = variants
       ? variants.seeds.length * (variants.images?.length || 1) * (variants.prompts?.length || 1)
       : 1
-    const seconds = request.items.reduce((sum, item) => sum + item.expected.duration, 0) * multiplier
-    if (!confirmExternal(target, request.items.length * multiplier, seconds))
-      throw Error(t('已取消，未提交任何任务。', 'Cancelled. No jobs submitted.'))
+    // Check the preview's route against the current graph before requesting any
+    // confirmation. Never transfer a confirmation from one account to another.
+    const groups = new Map<string, { connection: Connection; items: BatchRequest['items'] }>()
+    for (const item of request.items) {
+      const active = resolve(item.nodeId)
+      if (!active || item.connection?.id !== active.id || item.connection.revision !== active.revision)
+        throw Error(t('镜头的接收方已变更，请重新预检。', 'Shot destination changed. Run preflight again.'))
+      if (!groups.has(active.id)) groups.set(active.id, { connection: active, items: [] })
+      groups.get(active.id)!.items.push(item)
+    }
+    for (const { connection: destination, items } of groups.values()) {
+      const seconds =
+        items.reduce(
+          (sum, { expected }) =>
+            sum + (audioSeconds(destination.protocol, expected, assets) ?? expected.duration),
+          0,
+        ) * multiplier
+      const billed =
+        items.reduce(
+          (sum, { expected }) => sum + billableSeconds(destination.protocol, expected, assets),
+          0,
+        ) * multiplier
+      if (
+        !confirmExternal(
+          destination,
+          items.length * multiplier,
+          seconds,
+          billed,
+          totalVideoCost(destination, items, assets, multiplier, request.items),
+        )
+      )
+        throw Error(t('已取消，未提交任何任务。', 'Cancelled. No jobs submitted.'))
+    }
     pendingSubmission.current = true
     setSubmitting(true)
     try {
@@ -909,17 +963,18 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
           'A job is already running. See render activity before submitting again.',
         ),
       )
-    if (health?.changed || health?.ok === false || videoChoices?.unavailable) {
+    const route = shotRoute(id)
+    const connection = route.videoConnection
+    if (!connection || route.error || route.health?.ok === false) {
       refreshHealth()
-      return chooseVideo()
+      return chooseShot(id)
     }
-    const connection = acceptedConnection.current
     if (reviewed !== unresolvedRun(runs, id)?.id) {
       open({ type: 'history', id })
       return
     }
-    const input = assemble(live.current, id, assets, runs)
-    const error = videoProblem(input, assets, connection.protocol, limits)
+    const input = assemble(live.current, id, assets, runs, connection.protocol)
+    const error = videoProblem(input, assets, connection.protocol, route.limits)
     const match = takes.get(id)?.repeat
     if (
       !error &&
@@ -942,13 +997,25 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       )
     }
     if (choice?.seed !== undefined) input.seed = choice.seed
-    if (!error && !confirmExternal(connection, 1, input.duration)) return
+    const voiceDuration = audioSeconds(connection.protocol, input, assets)
+    if (
+      !error &&
+      !confirmExternal(
+        connection,
+        1,
+        voiceDuration ?? input.duration,
+        billableSeconds(connection.protocol, input, assets),
+        videoCost(connection, input, assets),
+      )
+    )
+      return
     const draft: Run = {
       id: uid(),
       nodeId: id,
       created: Date.now(),
       status: 'saving',
       progress: 0,
+      audioSeconds: voiceDuration,
       input,
       protocol: connection.protocol,
       model: connection.model,
@@ -1031,11 +1098,14 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   }
   function resume(run: Run, id?: string) {
     runAsync(async () => {
-      if (health?.changed || videoChoices?.unavailable) return chooseVideo()
+      const original = run.profileId
+        ? videoChoices?.items.find((c) => c.id === run.profileId)
+        : acceptedConnection.current
+      if (health?.changed || !original) return chooseShot(run.nodeId)
       const resumed = await api<Run>('resume', {
         id: run.id,
         videoId: id,
-        connection: acceptedConnection.current,
+        connection: original,
       })
       ++jobRequest.current
       track(resumed.id)
@@ -1156,7 +1226,13 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     const gen = uid(),
       result = uid()
     const pair = generator(gen, result, 424, y + Math.max(0, (files.length - 2) * 138))
-    pair[0].data = { ...pair[0].data, ...params }
+    const { resolution, ...savedParams } = params
+    pair[0].data = {
+      ...pair[0].data,
+      ...savedParams,
+      ...(resolution && (run.protocol === 'ltx-msr' ? { ltxResolution: resolution } : { resolution })),
+      ...(run.profileId && { videoProfileId: run.profileId }),
+    }
     const owner = trial ? g.nodes.find((n) => n.id === run.nodeId)?.data : undefined
     if (trial && run.assetId) {
       Object.assign(pair[0].data, {
@@ -1173,6 +1249,10 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     const refs = files.map((f, i) =>
       node(uid(), 0, y + i * 276, { title: f.title, kind: reference[i]!.kind, assetId: f.id }),
     )
+    if (files.some((f) => f.role))
+      pair[0].data.videoRoles = Object.fromEntries(
+        files.flatMap((f, i) => (f.role ? [[refs[i].id, f.role]] : [])),
+      )
     const cards = [...refs, ...pair]
     insert(
       trial && run.assetId ? trialMetadata(cards, owner, run.assetId) : cards,
@@ -1923,31 +2003,30 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
   }
   function renderPanel(panel: Overlay, parent?: Overlay) {
     return (
-      <Panel
-        key={panel.type + panel.id}
-        {...{ panel, parent, health, notify, resume, locate: locateAndClose, newProject }}
-        connect={() => void refreshChoice()}
-        connectShot={(id) => open({ type: 'shot', id: addGen(undefined, [id]) })}
-        placeTemplate={placeTemplate}
-        refreshAssets={jobs}
-        close={back}
-        setName={(name) => {
-          if (panel.id) edit(panel.id, { title: name })
-          else apply({ ...graph, name })
-          open(undefined)
-        }}
-        addFiles={() => chooseFiles(panel.id, panel.point)}
-        addAsset={(a) => {
-          placeMedia([a], panel.id, panel.point)
-          back()
-        }}
-      />
+      <ShotScope id={panel.id} key={panel.type + panel.id}>
+        <Panel
+          {...{ panel, parent, health, notify, resume, locate: locateAndClose, newProject }}
+          connect={() => void refreshChoice()}
+          connectShot={(id) => open({ type: 'shot', id: addGen(undefined, [id]) })}
+          placeTemplate={placeTemplate}
+          refreshAssets={jobs}
+          close={back}
+          setName={(name) => {
+            if (panel.id) edit(panel.id, { title: name })
+            else apply({ ...graph, name })
+            open(undefined)
+          }}
+          addFiles={() => chooseFiles(panel.id, panel.point)}
+          addAsset={(a) => {
+            placeMedia([a], panel.id, panel.point)
+            back()
+          }}
+        />
+      </ShotScope>
     )
   }
   const limits = useMemo(
-    () =>
-      (health?.connection?.revision === receiver?.revision && health?.limits) ||
-      videoLimits(receiver?.protocol),
+    () => (receiver ? connectionLimits(receiver, health) : videoLimits()),
     [health, receiver],
   )
   const displayModel = videoChoices?.unavailable
@@ -1960,7 +2039,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
       : shortModelName(receiver, displayModel)
   const manageVideo = (!teamMode || team.user?.role === 'admin') && !shared
   const selectionTitle =
-    t('选择视频模型', 'Choose video model') +
+    t('选择默认视频模型', 'Choose default video model') +
     ' · ' +
     selectionLabel +
     (selectionLabel !== displayModel ? ' · ' + displayModel : '') +
@@ -1982,11 +2061,15 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
         images,
         catalog,
         patchGraph: applyEdit,
+        shotRoute,
+        chooseShot,
         takes,
         flush,
         limits,
         protocol: acceptedConnection.current?.protocol,
         videoModel: acceptedConnection.current?.model,
+        videoConnection: receiver,
+        videoBase: receiver?.base,
         model: selectionLabel,
         chooseVideo,
         selectionTitle,
@@ -2753,12 +2836,43 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
             health={health}
             busy={!!busy || queued || submitting || uncertainLocal || syncingChoice}
             cancel={() => setChoosingVideo(false)}
-            refresh={() => refreshHealth()}
+            refresh={() => void refreshChoice()}
+            workspace={{ graph, assets, runs, healthById }}
+            shot={
+              typeof choosingVideo === 'string'
+                ? {
+                    graph,
+                    nodeId: choosingVideo,
+                    assets,
+                    runs,
+                    healthById,
+                    save: (next, focusId) => {
+                      if (live.current !== graph) {
+                        notify(t('画布已变化，请重新核对。', 'Canvas changed. Check your inputs again.'))
+                        return
+                      }
+                      setChoosingVideo(false)
+                      const copy = focusId !== choosingVideo
+                      if (next !== graph)
+                        applyEdit(
+                          next,
+                          copy
+                            ? t('已创建适配副本，原镜头保留', 'Adapted copy created. Original kept.')
+                            : t('已更新本镜模型与素材用途', 'Shot settings updated'),
+                        )
+                      if (copy) {
+                        open(undefined)
+                        setTimeout(() => focusNode(focusId), 80)
+                      } else if (panel?.type === 'params') back()
+                    },
+                  }
+                : undefined
+            }
             manage={
               manageVideo
-                ? () => {
+                ? (initialProtocol) => {
                     setChoosingVideo(false)
-                    open({ type: 'settings' })
+                    open({ type: 'settings', initialProtocol })
                   }
                 : undefined
             }
@@ -2766,7 +2880,7 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
               acceptVideoChoice(state)
               setChoosingVideo(false)
               notify(
-                t('已选择视频模型 · ', 'Video model selected · ') +
+                t('已更新默认模型，固定镜头保持原选择 · ', 'Default changed. Pinned shots unchanged · ') +
                   shortModelName(state.connection, state.connection.model || state.connection.name),
               )
             }}

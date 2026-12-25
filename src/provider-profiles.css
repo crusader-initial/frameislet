@@ -151,8 +151,10 @@
 .model-presets {
   margin-bottom: 14px;
 }
-.model-presets > strong {
+.model-presets > summary {
+  cursor: pointer;
   font-size: 12px;
+  font-weight: 600;
   color: #c5c2d1;
 }
 .model-presets > div {
@@ -163,6 +165,9 @@
 }
 .model-presets button {
   display: flex;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
@@ -194,6 +199,31 @@
   color: #c6abff;
   text-decoration: underline;
 }
+.profile-key-guide {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-bottom: 7px;
+}
+.profile-key-guide a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.provider .profile-family {
+  border: 1px solid #8577aa55;
+  border-radius: 9px;
+  padding: 10px;
+  background: #a588fd0c;
+}
+.provider .profile-family label {
+  cursor: pointer;
+}
+.provider .profile-family small {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
 .profile-cloud-note {
   font-size: 12px;
   color: #e6c494;
@@ -215,6 +245,7 @@
   font-size: 13px;
 }
 .provider .profile-publish input[type='checkbox'] {
+  flex: none;
   width: 15px;
   height: 15px;
   margin: 0;
@@ -235,4 +266,171 @@
   .model-presets button b {
     font-size: 12px;
   }
+}
+
+.profile-form .provider-fields {
+  align-items: baseline;
+}
+.cost-preview,
+.video-reference {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0;
+  padding: 12px;
+  border: 1px solid #ffffff14;
+  border-radius: 10px;
+  background: color-mix(in srgb, currentColor 3%, transparent);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.cost-preview {
+  grid-template-columns: auto 1fr;
+  align-items: baseline;
+}
+.cost-preview span {
+  text-align: right;
+  font-size: 12px;
+}
+.cost-preview strong {
+  font-size: 15px;
+}
+.cost-preview small,
+.video-reference small {
+  grid-column: 1/-1;
+  opacity: 0.8;
+}
+.video-reference input {
+  min-width: 0;
+  flex: 1;
+}
+.video-reference button {
+  flex: none;
+}
+.video-reference [role='alert'] {
+  color: #e5714b;
+  opacity: 1;
+}
+
+.xyq-setup {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+}
+.xyq-picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+.xyq-picker .minor {
+  height: 36px;
+  padding: 0 10px;
+}
+.xyq-balance {
+  display: grid;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 1px solid #a78afc47;
+  border-radius: 10px;
+  background: #a78afc0a;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  width: 100%;
+}
+.xyq-balance header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #d5c6ff;
+}
+.xyq-balance header > svg {
+  flex: none;
+}
+.xyq-balance header strong {
+  flex: 1;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.xyq-balance .minor {
+  flex: none;
+  height: 28px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+.xyq-balance small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.xyq-balance [role='alert'],
+.provider .xyq-setup [role='alert'],
+.provider .profile-publish small.warning,
+.small-tag [data-low='true'] {
+  color: #ffbd8d;
+}
+.panel-body > .xyq-balance,
+.controls > .xyq-balance {
+  margin: 12px 0;
+}
+.cap-editor {
+  margin: 12px 0;
+  color: #d4d3da;
+  border: 1px solid #3b3b45;
+  border-radius: 10px;
+  padding: 12px;
+  background: #1b1b21;
+  font-size: 13px;
+}
+.cap-editor summary {
+  cursor: pointer;
+  color: #c7b3f8;
+}
+.cap-editor p {
+  font-size: 12px;
+  line-height: 1.6;
+  color: #aaaaba;
+}
+.cap-editor .cap-numbers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  gap: 9px;
+}
+.cap-editor .cap-numbers label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  min-width: 0;
+}
+.cap-editor input {
+  width: 100%;
+  min-width: 0;
+}
+.cap-editor section {
+  margin: 12px 0;
+  display: grid;
+  gap: 6px;
+}
+.cap-editor section b {
+  font-weight: 500;
+  font-size: 12px;
+}
+.cap-editor section div {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.cap-editor section button {
+  padding: 5px 9px;
+  background: #303038;
+  font-size: 12px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+.cap-editor section button[aria-pressed='true'] {
+  background: #3d3057;
+  color: #e8dcff;
+  border-color: #705c99;
+  opacity: 1;
 }

@@ -1,4 +1,4 @@
-import { providerFor } from './providers.mjs'
+import { providerFor, usesVideoField } from './providers.mjs'
 import { videoProblem } from './protocols.mjs'
 import { sameModel } from './takes.mjs'
 
@@ -107,8 +107,10 @@ export function trialEstimate(runs, connection, input, count, parallel) {
             sameModel(r, connection) &&
             r.input &&
             (providerFor(connection.protocol) || r.input.steps === input.steps) &&
-            r.input.duration === input.duration &&
-            r.input.ratio === input.ratio &&
+            (r.audioSeconds ?? r.input.duration) === input.duration &&
+            (!usesVideoField(connection.protocol, 'resolution') ||
+              (r.input.resolution || '720p') === (input.resolution || '720p')) &&
+            (!usesVideoField(connection.protocol, 'ratio') || r.input.ratio === input.ratio) &&
             r.input.files?.length === input.files.length &&
             r.updated > r.created &&
             r.updated - r.created < 86400000,

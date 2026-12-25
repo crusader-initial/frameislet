@@ -13,7 +13,9 @@ import {
   Upload,
   X,
 } from 'lucide-react'
-import { Studio, Button, Thumb } from './Nodes'
+import { usesVideoField } from '../shared/providers.mjs'
+import { assemble } from '../shared/graph.mjs'
+import { Studio, Button, Thumb, renderDuration } from './Nodes'
 import { t, statusLabel, takeLabel } from './language'
 import { download } from './model'
 import { episode } from '../shared/episode.mjs'
@@ -52,7 +54,7 @@ function values(initial: string, items: (string | number)[]) {
   ))
 }
 export default function Storyboard({ close, locate }: { close: () => void; locate: (id: string) => void }) {
-  const { graph, assets, runs, takes, open, limits, saved, patchGraph, busy } = useContext(Studio)
+  const { graph, assets, runs, takes, open, limits, saved, patchGraph, busy, protocol } = useContext(Studio)
   const [query, search] = useState('')
   const [scope, scopeTo] = useState<(typeof filters)[number][0]>('main')
   const [checked, select] = useState(new Set<string>())
@@ -432,11 +434,13 @@ export default function Storyboard({ close, locate }: { close: () => void; locat
                     change('')
                   }}
                 >
-                  {['scene', 'duration', 'ratio', 'suffix', 'prompt', 'line'].map((key) => (
-                    <option key={key} value={key}>
-                      {key === 'suffix' ? t('追加提示词', 'Append prompt') : labels[key]}
-                    </option>
-                  ))}
+                  {['scene', 'duration', 'ratio', 'suffix', 'prompt', 'line']
+                    .filter((k) => usesVideoField(protocol, k))
+                    .map((key) => (
+                      <option key={key} value={key}>
+                        {key === 'suffix' ? t('追加提示词', 'Append prompt') : labels[key]}
+                      </option>
+                    ))}
                 </select>
                 {field === 'ratio' || field === 'duration' ? (
                   options(field, value, change, labels[field], true)
@@ -530,17 +534,30 @@ export default function Storyboard({ close, locate }: { close: () => void; locat
                         </td>
                         <td>{cell('prompt', 3)}</td>
                         <td>
-                          {options(
-                            'duration',
-                            data.duration,
-                            (v) => update('duration', v),
-                            s.title + ' ' + labels.duration,
+                          {!usesVideoField(protocol, 'duration') ? (
+                            <span>
+                              {renderDuration(
+                                { protocol, input: assemble(graph, n.id, assets, runs) },
+                                assets,
+                              )}
+                            </span>
+                          ) : (
+                            options(
+                              'duration',
+                              data.duration,
+                              (v) => update('duration', v),
+                              s.title + ' ' + labels.duration,
+                            )
                           )}
-                          {options(
-                            'ratio',
-                            data.ratio,
-                            (v) => update('ratio', v),
-                            s.title + ' ' + labels.ratio,
+                          {!usesVideoField(protocol, 'ratio') ? (
+                            <small>{t('跟随首帧', 'First frame')}</small>
+                          ) : (
+                            options(
+                              'ratio',
+                              data.ratio,
+                              (v) => update('ratio', v),
+                              s.title + ' ' + labels.ratio,
+                            )
                           )}
                         </td>
                         <td>
@@ -622,10 +639,15 @@ export default function Storyboard({ close, locate }: { close: () => void; locat
                         'Apply to sync. Takes and explicit captions are preserved.',
                       )
                     : statusLabel(saved) +
-                      t(
-                        ' · 对白用于默认字幕，时长为生成参数。',
-                        ' · Dialogue supplies default captions. Duration sets the render length.',
-                      ))}
+                      (!usesVideoField(protocol, 'duration')
+                        ? t(
+                            ' · 时长跟随音频，草稿时长仍会保留。',
+                            ' · Audio sets length. Draft duration is preserved.',
+                          )
+                        : t(
+                            ' · 对白用于默认字幕，时长为生成参数。',
+                            ' · Dialogue supplies default captions. Duration sets the render length.',
+                          )))}
           </div>
           {staged && (
             <>

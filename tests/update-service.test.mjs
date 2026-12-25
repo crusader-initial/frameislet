@@ -91,6 +91,7 @@ case "$1" in
    elif [[ "$*" == *' config --format json'* ]]; then
       if [[ "$FRAMEISLET_UPGRADE_DIR" == "$DEST" ]]; then cat new.json; else cat old.json; fi
    elif [[ "$*" == *' run '* ]]; then
+      if [[ "$*" == *"--pull"* ]]; then echo "unknown flag: --pull" >&2; exit 1; fi
       [[ "$*" == *"node -e"* ]] || exit 96
    elif [[ "$*" == *' stop frameislet'* ]]; then :
    elif [[ "$*" == *' up -d '* ]]; then
@@ -143,6 +144,7 @@ function scenario(t, fault = '', prior = '', host = true) {
         services: {
           frameislet: {
             image,
+            pull_policy: fault === 'pull-' + file ? (file === 'old' ? undefined : 'always') : 'never',
             environment: {},
             volumes: entries,
             network_mode: host ? 'host' : undefined,
@@ -198,9 +200,18 @@ test('预检保留已启用的 host 和 LAN 顺序，无停机、无备份，忽
     const { run } = scenario(t, '', '', host)
     const { status, output, log } = run('--check')
     assert.equal(status, 0, output)
+    assert.match(log, / run --rm --no-deps -T frameislet node -e /)
     assert.doesNotMatch(log, / stop | up -d /)
     if (host) assert.match(log, /compose.team.yaml -f .*host.yaml -f .*lan.yaml -f .*compose.upgrade.yaml/)
     else assert.doesNotMatch(log, /host.yaml|lan.yaml/)
+  }
+})
+test('离线升级在原配置或升级配置没有明确禁止拉取时跳过预检容器并保留原服务', (t) => {
+  for (const fault of ['pull-old', 'pull-new']) {
+    const { status, output, log } = scenario(t, fault).run()
+    assert.notEqual(status, 0, output)
+    assert.match(output, /pull_policy: never/)
+    assert.doesNotMatch(log, / run | stop | up -d /)
   }
 })
 test('更新复用原卷，留下私有备份和校验文件，同版本不重启', (t) => {

@@ -1,3 +1,4 @@
+import { validMode, validRole } from './videoRoles.mjs'
 import { providerFor } from './providers.mjs'
 import {
   EMPTY,
@@ -42,14 +43,84 @@ function readSourceOnly(version) {
   return sourceOnlyTake()
 }
 
+// Only portable data crosses a workspace boundary. Drop model connections,
+// credentials, private video mappings and unrecognised UI state on both sides.
+// Roles follow source node IDs, not file hashes (two nodes can use one file).
+const portableFields = new Set([
+  'kind',
+  'title',
+  'assetId',
+  'text',
+  'prompt',
+  'duration',
+  'steps',
+  'seed',
+  'ratio',
+  'resolution',
+  'videoMode',
+  'videoRoles',
+  'ltxResolution',
+  'ltxBackground',
+  'paint',
+  'extracted',
+  'owner',
+  'usage',
+  'branchOf',
+  'marker',
+  'frame',
+  'scene',
+  'shot',
+  'runId',
+  'keepUntilNext',
+  'finalized',
+  'takeNotes',
+  'timeNotes',
+  'originalReference',
+  'caption',
+  'cues',
+  'cueVariants',
+  'cuts',
+])
+function portableGraph(source) {
+  const { id, name } = source
+  const edges = source.edges.map(({ id, source, target }) => ({ id, source, target }))
+  const connected = new Map()
+  for (const { source, target } of edges) {
+    if (!connected.has(target)) connected.set(target, new Set())
+    connected.get(target).add(source)
+  }
+  const nodes = source.nodes.map(({ id, position: { x, y }, data: raw }) => {
+    const data = Object.fromEntries(Object.entries(raw).filter(([key]) => portableFields.has(key)))
+    if (data.videoRoles) {
+      const roles = Object.entries(data.videoRoles).filter(([key]) => connected.get(id)?.has(key))
+      if (roles.length) data.videoRoles = Object.fromEntries(roles)
+      else delete data.videoRoles
+    }
+    return { id, position: { x, y }, data }
+  })
+  return structuredClone({ id, name, nodes, edges })
+}
+
 function copyInput(input, resolve) {
   if (!Array.isArray(input?.files) || typeof input.prompt !== 'string') throw Error('缺少版本参数')
-  const { prompt, ratio, duration, steps, seed } = input
-  const files = input.files.map(({ id, label, title }) => {
+  const { prompt, ratio, duration, steps, seed, videoMode } = input
+  if (videoMode !== undefined && !validMode(videoMode)) throw Error('版本生成模式无效')
+  const files = input.files.map(({ id, label, title, role }) => {
     if (typeof label !== 'string' || typeof title !== 'string') throw Error('版本参考无效')
-    return { id: resolve(id), label, title }
+    if (role !== undefined && !validRole(role)) throw Error('版本素材角色无效')
+    return { id: resolve(id), label, title, ...(role !== undefined && { role }) }
   })
-  return { prompt, ratio, duration, steps, seed, files }
+  return {
+    prompt,
+    ratio,
+    duration,
+    steps,
+    seed,
+    ...(videoMode !== undefined && { videoMode }),
+    ...(input.resolution !== undefined && { resolution: input.resolution }),
+    ...(input.ltxBackground === true && { ltxBackground: true }),
+    files,
+  }
 }
 
 // Keep only ordinal group/axis coordinates. The prompt, seed and reference
@@ -165,9 +236,8 @@ function mapTakes(data, ids) {
 }
 
 export function portableProject(source, assets, runs, order = source.shotOrder || []) {
-  const { id, name, nodes, edges } = source
-  const graph = structuredClone({ id, name, nodes, edges })
-  validateGraph(graph)
+  validateGraph(source)
+  const graph = portableGraph(source)
   const media = new Map()
   const byId = new Map(assets.map((a) => [a.id, a]))
   const kinds = new Map(assets.map((a) => [a.id, a.kind]))
@@ -202,7 +272,7 @@ export function portableProject(source, assets, runs, order = source.shotOrder |
       return {
         ...take,
         model: r.model,
-        ...(providerFor(r.protocol) ? { protocol: r.protocol } : {}),
+        ...(providerFor(r.protocol) || r.protocol === 'ltx-msr' ? { protocol: r.protocol } : {}),
         input: copyInput(r.input, include),
         ...exportTrial(r, groups),
       }
@@ -234,6 +304,8 @@ export function portableProject(source, assets, runs, order = source.shotOrder |
 // All referenced assets must have come from this archive, including references
 // that are only used by a historical take. Reuse never depends on a remote URL.
 export function remapPackage(doc, ids) {
+  validateGraph(doc.graph)
+  doc.graph = portableGraph(doc.graph)
   const resolve = (id) => {
     if (!ids.has(id)) throw Error('工程包缺少版本或参考素材')
     return ids.get(id)
@@ -289,7 +361,7 @@ export function remapPackage(doc, ids) {
           return {
             ...take,
             model: v.model,
-            ...(providerFor(v.protocol) ? { protocol: v.protocol } : {}),
+            ...(providerFor(v.protocol) || v.protocol === 'ltx-msr' ? { protocol: v.protocol } : {}),
             input,
             ...importTrial(v, input, groups),
           }
@@ -306,7 +378,7 @@ export function remapPackage(doc, ids) {
 export function restoreProject({ graph: source, versions, timelineOrder: order }, assets) {
   validateGraph(source)
   if (!Array.isArray(versions)) throw Error('缺少版本清单')
-  const graph = structuredClone(source)
+  const graph = portableGraph(source)
   graph.shotOrder = timelineOrder(graph, order ?? source.shotOrder)
   graph.id = uid()
   graph.name = graph.name.slice(0, 95) + ' · 导入'
@@ -330,7 +402,7 @@ export function restoreProject({ graph: source, versions, timelineOrder: order }
     const source = v.sourceOnly === undefined ? undefined : readSourceOnly(v)
     const input = source?.input ?? copyInput(v.input, (id) => id)
     if (!source) {
-      const problem = check(input, assets, providerFor(v.protocol)?.text)
+      const problem = check(input, assets, providerFor(v.protocol)?.text, v.protocol)
       if (problem) throw Error('历史版本的参考无效，' + problem)
     }
     const run = {
@@ -340,7 +412,7 @@ export function restoreProject({ graph: source, versions, timelineOrder: order }
       assetId: v.assetId,
       created: v.created,
       model: v.model,
-      ...(providerFor(v.protocol) ? { protocol: v.protocol } : {}),
+      ...(providerFor(v.protocol) || v.protocol === 'ltx-msr' ? { protocol: v.protocol } : {}),
       status: 'completed',
       progress: 100,
       input,

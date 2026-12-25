@@ -1,3 +1,4 @@
+import { planCosts } from '../shared/videoPricing.mjs'
 import { isDeepStrictEqual } from 'node:util'
 import { uid, validId } from '../shared/graph.mjs'
 import { trialPlan } from '../shared/trials.mjs'
@@ -13,22 +14,52 @@ const finished = (item) => ['completed', 'skipped'].includes(item.status)
 // One persistent queue per studio. Independent trials can share a bounded pool.
 // The queue file holds confirmed inputs,
 // while jobs remain the durable source of truth for remote IDs and media.
-export function createQueue(store, h3) {
+export function createQueue(store, h3, pool) {
   const { queues, jobs } = store
   let current = queues.rows.find(active) || [...queues.rows].sort((a, b) => b.created - a.created)[0]
   const project = (id) => store.projects.rows.find((g) => g.id === id)
   const task = (item) => item.jobId && jobs.rows.find((j) => j.id === item.jobId)
   const busy = () => h3.active()?.id || (active(current) ? current.id : undefined)
-  const matches = (q) =>
+  const matches = (q, creating = false) =>
     (q.protocol || q.connection?.protocol || 'h3') === (h3.protocol || 'h3') &&
     q.endpoint === h3.base &&
     q.model === h3.model &&
+    (h3.protocol !== 'xyq' || creating || (q.teamId === h3.teamId && q.billingId === h3.billingId)) &&
     (!q.profileId || q.profileId === h3.profileId)
+  const events = pool || h3
+  const renderer = (id) => {
+    if (pool) return pool.rendererFor(id)
+    if (id !== undefined && id !== h3.profileId) fail('模型连接已变化，请重新选择模型', 409)
+    return h3
+  }
+  const binding = (graph, id) => graph?.nodes.find((node) => node.id === id)?.data.videoProfileId
+  function forDispatch(graph, item) {
+    const pinned = binding(graph, item.nodeId)
+    const target = renderer(pinned)
+    // Old queues never had per-item receivers. Never let a new card binding
+    // redirect an item queued against an earlier workspace-wide connection.
+    const saved = item.connection
+    if (
+      saved
+        ? pinned !== item.videoProfileId ||
+          target.profileId !== saved.id ||
+          saved.protocol !== target.protocol ||
+          saved.base !== target.base ||
+          saved.model !== target.model ||
+          !!saved.external !== !!target.external ||
+          (target.protocol === 'xyq' &&
+            (target.teamId !== saved.teamId || target.billingId !== item.billingId))
+        : pinned !== undefined
+    )
+      fail('镜头模型连接或扣费空间已变更，请停止队列并重新确认', 409)
+    return target
+  }
   function view(q = current) {
     if (!q) return null
+    const { billingId, ...summary } = q
     return {
-      ...q,
-      items: q.items.map(({ expected, ...item }) => {
+      ...summary,
+      items: q.items.map(({ expected, billingId, videoProfileId, ...item }) => {
         const job = task(item)
         return {
           ...item,
@@ -52,6 +83,7 @@ export function createQueue(store, h3) {
   function dispatch(item) {
     if (!matches(current)) fail('模型服务已变更，请停止剩余队列并检查连接', 409)
     const g = project(current.projectId)
+    const target = forDispatch(g, item)
     const owners = new Set(current.items.map((i) => i.nodeId))
     if (!g?.nodes.some((n) => n.data.owner === item.nodeId)) fail('生成或结果节点已移除，请恢复或重新建队')
     const dependencies = g.edges
@@ -78,9 +110,7 @@ export function createQueue(store, h3) {
     let index = 0
     const expected = {
       ...item.expected,
-      files: item.expected.files.map((f) =>
-        f.id ? f : { id: results[index++], label: f.label, title: f.title },
-      ),
+      files: item.expected.files.map((f) => (f.id ? f : { ...f, id: results[index++] })),
     }
     // Reserve the run ID before sending. A crash between this write and job
     // creation requires an explicit decision, never a blind second POST.
@@ -89,7 +119,7 @@ export function createQueue(store, h3) {
     save()
     // Reassemble from the latest saved revision and compare every prompt,
     // parameter and file in submit(). Moving cards alone needn't abort a batch.
-    h3.submit(
+    target.submit(
       { id: item.jobId, nodeId: item.nodeId, projectId: g.id, revision: g.revision, expected },
       { id: current.id, versions, seed: item.seed, cell: item.cell, parallel: current.variants?.parallel },
     )
@@ -99,7 +129,7 @@ export function createQueue(store, h3) {
     for (const running of current.items.filter((i) => i.status === 'running')) {
       const job = task(running)
       if (current.status === 'stopping' && job?.teamWaiting && !job.videoId) {
-        h3.waiting(job, 'stop')
+        events.waiting(job, 'stop')
         running.status = 'skipped'
         continue
       }
@@ -129,7 +159,7 @@ export function createQueue(store, h3) {
       for (const item of current.items.filter((i) => i.status === 'running')) {
         const job = task(item)
         if (job?.teamWaiting && !job.videoId)
-          h3.waiting(job, current.status === 'paused' ? 'pause' : 'resume')
+          events.waiting(job, current.status === 'paused' ? 'pause' : 'resume')
       }
     }
   }
@@ -169,16 +199,30 @@ export function createQueue(store, h3) {
     }
     if (busy()) fail('已有任务或队列运行中', 409)
     h3.checkConnection(body.connection)
-    if (!matches(body)) fail('模型连接已变化，请重新确认', 409)
+    if (!matches(body, true)) fail('模型连接已变化，请重新确认', 409)
     const g = project(projectId)
     if (!g || g.revision !== revision) fail('画布已变化，请重新确认队列', 409)
+    const targets = new Map()
+    for (const item of items) {
+      const pinned = binding(g, item.nodeId)
+      const target = renderer(pinned)
+      // A pinned card always needs explicit per-item confirmation, even
+      // when it currently points at the workspace default.
+      if (pinned !== undefined || item.connection !== undefined) target.checkConnection(item.connection)
+      targets.set(item.nodeId, target)
+    }
+    const assets = store.allAssets()
     const plan = planQueue(
       g,
       ids,
-      store.allAssets(),
+      assets,
       store.projectRuns(projectId),
       h3.protocol,
       h3.limits?.(),
+      (nodeId) => {
+        const target = targets.get(nodeId)
+        return { protocol: target.protocol, limits: target.limits?.() }
+      },
     )
     for (const item of plan) {
       if (item.error) fail(item.title + ' · ' + item.error)
@@ -188,12 +232,13 @@ export function createQueue(store, h3) {
     }
     let entries = plan
     if (variants) {
+      const target = targets.get(plan[0].nodeId)
       const { error, trials } = trialPlan(
         plan[0].expected,
         variants,
-        store.allAssets(),
-        h3.protocol,
-        h3.limits?.(),
+        assets,
+        target.protocol,
+        target.limits?.(),
       )
       if (error) fail(error)
       entries = trials.map(({ seed, cell }, i) => ({
@@ -202,6 +247,10 @@ export function createQueue(store, h3) {
         cell,
         title: plan[0].title + ' · 候选 ' + (i + 1),
       }))
+    }
+    const quotes = new Map()
+    for (const target of new Set(targets.values())) {
+      quotes.set(target, planCosts(target, entries, assets))
     }
     const snapshot = store.snapshots.capture(
       {
@@ -224,10 +273,25 @@ export function createQueue(store, h3) {
       protocol: h3.protocol,
       external: !!h3.external,
       profileId: h3.profileId,
+      ...(h3.protocol === 'xyq' && { teamId: h3.teamId, teamName: h3.teamName, billingId: h3.billingId }),
       status: 'running',
       error: '',
       created: Date.now(),
-      items: entries.map((item) => ({ ...item, status: 'waiting' })),
+      items: entries.map((item, i) => {
+        const target = targets.get(item.nodeId)
+        const cost = quotes.get(target)[i]
+        const pinned = binding(g, item.nodeId)
+        return {
+          ...item,
+          ...(pool && {
+            connection: target.connection,
+            ...(pinned && { videoProfileId: pinned }),
+            ...(target.protocol === 'xyq' && { billingId: target.billingId }),
+          }),
+          ...(cost && { estimatedCost: cost }),
+          status: 'waiting',
+        }
+      }),
     }
     save()
     advance()
@@ -279,10 +343,11 @@ export function createQueue(store, h3) {
   }
 
   function resumeJob(id, videoId, connection) {
-    if (!active(current)) return h3.resume(id, videoId, connection)
+    const target = renderer(jobs.rows.find((job) => job.id === id)?.profileId)
+    if (!active(current)) return target.resume(id, videoId, connection)
     const item = current.items.find((i) => i.status === 'failed' && i.jobId === id)
     if (!item) fail('已有队列，请先结束当前队列', 409)
-    const job = h3.resume(id, videoId, connection)
+    const job = target.resume(id, videoId, connection)
     item.status = 'running'
     item.error = current.error = ''
     save()
@@ -290,9 +355,9 @@ export function createQueue(store, h3) {
   }
   function manual(body) {
     if (active(current)) fail('已有队列，请先结束当前队列', 409)
-    return h3.submit(body)
+    return renderer(binding(project(body.projectId), body.nodeId)).submit(body)
   }
-  h3.onSettled((job) => {
+  events.onSettled((job) => {
     if (active(current) && job.queueId === current.id) advance()
   })
   if (active(current)) {

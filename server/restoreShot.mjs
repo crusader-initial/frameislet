@@ -108,11 +108,26 @@ function merge(graph, source, shotId, runs, assets) {
   }
   for (const e of graph.edges) {
     if (e.target === shotId || e.source === shotId) continue
-    next.edges.push(downstream && e.source === currentResult.id ? edge(downstream, e.target) : e)
+    if (!downstream || e.source !== currentResult.id) {
+      next.edges.push(e)
+      continue
+    }
+    next.edges.push(edge(downstream, e.target))
+    const index = nodes.findIndex((n) => n.id === e.target)
+    const peer = nodes[index]
+    const roles = peer.data.videoRoles
+    if (roles && Object.hasOwn(roles, e.source)) {
+      // The frozen video keeps its former purpose in the downstream shot.
+      // Copy on write so a restore preview cannot alter the live canvas.
+      const videoRoles = { ...roles, [downstream]: roles[e.source] }
+      delete videoRoles[e.source]
+      nodes[index] = { ...peer, data: { ...peer.data, videoRoles } }
+    }
   }
   const incoming = source.edges.filter((e) => e.target === shotId)
   const present = graph.edges.filter((e) => e.target === shotId)
   const used = new Set()
+  const sourceIds = new Map()
   let copies = 0,
     frozen = 0
   for (const [i, e] of incoming.entries()) {
@@ -135,7 +150,15 @@ function merge(graph, source, shotId, runs, assets) {
       )
     if (!match) copies++
     used.add(id)
+    sourceIds.set(e.source, id)
     next.edges.push(edge(id, shotId))
+  }
+  if (shot.data.videoRoles) {
+    shot.data.videoRoles = Object.fromEntries(
+      Object.entries(shot.data.videoRoles)
+        .filter(([id]) => sourceIds.has(id))
+        .map(([id, role]) => [sourceIds.get(id), role]),
+    )
   }
   if (result) next.edges.push(edge(shotId, result.id))
   if (!current) {

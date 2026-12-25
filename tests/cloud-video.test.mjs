@@ -44,19 +44,19 @@ function clientConfig(protocol) {
   const { base, model } = providerFor(protocol)
   return { protocol, base, model, key: randomUUID() }
 }
-function fixture(t) {
+function fixture(t, files = ['boat.png'], assets = samples) {
   const dir = mkdtempSync(join(tmpdir(), 'studio-cloud-'))
   t.after(() => rmSync(dir, { force: true, recursive: true }))
   const sample = join(dir, 'frame')
   writeFileSync(sample, 'fixture')
-  const graph = { ...template({ files: ['boat.png'], prompt: '湖面上的纸船' }), revision: 1 }
+  const graph = { ...template({ files, prompt: '湖面上的纸船' }), revision: 1 }
   const generator = graph.nodes.find((n) => n.data.kind === 'generate')
   generator.data.duration = 6
   const history = []
   const saved = []
   const store = {
     projects: { rows: [graph] },
-    allAssets: () => samples,
+    allAssets: () => assets,
     projectRuns: () => history,
     pathFor: () => sample,
     jobs: {
@@ -75,6 +75,63 @@ function fixture(t) {
     },
   }
   return { store, saved, input: { id: randomUUID(), revision: 1, nodeId: generator.id, projectId: graph.id } }
+}
+
+for (const [url, audioType] of [
+  ['asset://asset-' + randomUUID(), 'wav'],
+  ['https://media.example.org/motion.mp4', 'mp3'],
+]) {
+  test('Seedance 混合参考仅转交绑定的视频地址，内嵌图片和 ' + audioType + '，历史不含映射', async (t) => {
+    const config = clientConfig('seedance')
+    const { base } = config
+    const assets = structuredClone(samples)
+    const video = assets.find((a) => a.kind === 'video')
+    Object.assign(video, { width: 1280, height: 720, mappingId: randomUUID() })
+    if (audioType === 'mp3') assets.find((a) => a.kind === 'audio').mime = 'audio/mpeg'
+    const { store, saved, input } = fixture(t, ['motion.mp4', 'lake.wav', 'boat.png'], assets)
+    const path = store.pathFor
+    store.pathFor = (file) => {
+      assert.notEqual(file.kind, 'video')
+      return path()
+    }
+    const generator = store.projects.rows[0].nodes.find((n) => n.id === input.nodeId)
+    generator.data.resolution = '480p'
+    const service = createH3(store, { ...config, interval: 2 })
+    t.after(() => service.close())
+    const calls = []
+    const result = 'https://' + services.seedance.host + '/clip.mp4'
+    t.mock.method(global, 'fetch', async (link, init) => {
+      calls.push([link, init])
+      if (link === base + services.seedance.create) return Response.json({ id: 'remote' })
+      if (link === base + services.seedance.check)
+        return Response.json({ id: 'remote', status: 'succeeded', content: { video_url: result } })
+      if (link === result) return new Response(mp4)
+      throw Error('unexpected request')
+    })
+    for (const bad of [undefined, 'asset://../id', 'http://example.org/movie', url + '?signature=test']) {
+      video.seedanceVideo = bad
+      assert.throws(() => service.submit(input), /方舟/)
+    }
+    assert.equal(calls.length, 0)
+    video.seedanceVideo = url
+    const job = service.submit(input)
+    for (let i = 0; i < 200 && service.active(); i++) await sleep(5)
+    assert.equal(job.status, 'completed', job.error)
+    assert.deepEqual(
+      calls.map(([link]) => link),
+      [base + services.seedance.create, base + services.seedance.check, result],
+    )
+    const body = JSON.parse(calls[0][1].body)
+    assert.equal(body.resolution, '480p')
+    assert.equal(body.generate_audio, true)
+    const data = ';base64,' + Buffer.from('fixture').toString('base64')
+    assert.deepEqual(body.content.slice(1), [
+      { type: 'video_url', role: 'reference_video', video_url: { url } },
+      { type: 'audio_url', role: 'reference_audio', audio_url: { url: 'data:audio/' + audioType + data } },
+      { type: 'image_url', role: 'reference_image', image_url: { url: 'data:image/png' + data } },
+    ])
+    assert.ok(saved.every((row) => !row.includes(url) && !row.includes('base64')))
+  })
 }
 
 for (const [protocol, expect] of Object.entries(services)) {

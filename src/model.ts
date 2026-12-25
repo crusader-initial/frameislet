@@ -9,6 +9,9 @@ import { reusableCards } from '../shared/workspace.mjs'
 export type Media = 'video' | 'image' | 'audio'
 export type Kind = Media | 'text' | 'generate' | 'result'
 export type Asset = {
+  seedanceVideo?: string
+  happywanVideo?: string
+  mappingId?: string
   id: string
   kind: Media
   name: string
@@ -39,6 +42,12 @@ export type ImageJob = { id: string; prompt: string; size: string; model: string
 export type ImageVersion = Omit<ImageJob, 'id'> & { assetId: string }
 export type Painting = { prompt: string; size: string; versions: ImageVersion[]; job?: ImageJob }
 export type Info = {
+  videoProfileId?: string
+  videoMode?: string
+  videoRoles?: Record<string, string>
+  resolution?: string
+  ltxResolution?: string
+  ltxBackground?: boolean
   usage?: 'trial' | 'off'
   branchOf?: string
   paint?: Painting
@@ -89,7 +98,10 @@ export type Graph = {
 }
 export type Project = { id: string; name: string; count: number; updated: number }
 export type Input = {
-  files: { id: string; title: string; label: string }[]
+  videoMode?: string
+  resolution?: string
+  ltxBackground?: boolean
+  files: { id: string; title: string; label: string; mappingId?: string; role?: string }[]
   prompt: string
   ratio: string
   duration: number
@@ -105,7 +117,19 @@ export type TrialCell = {
   imageId?: string
   imageLabel?: string
 }
+export type CreditReceipt = {
+  checkedAt: number
+  settled: boolean
+  deducted: number
+  preDeducted: number
+  returned: number
+}
 export type Run = {
+  teamId?: string
+  teamName?: string
+  credits?: CreditReceipt
+  estimatedCost?: ReturnType<typeof import('../shared/videoPricing.mjs').videoCost>
+  audioSeconds?: number
   sourceOnly?: boolean
   teamWaiting?: boolean
   teamPosition?: number
@@ -117,6 +141,7 @@ export type Run = {
   teamMs?: number
   timing?: { at: number; interval: number; sample?: { basis: string; count: number; ms: number } }
   startedAt?: number
+  remoteComplete?: boolean
   remoteCompletedAt?: number
   id: string
   nodeId: string
@@ -137,6 +162,9 @@ export type Run = {
   model?: string
 }
 export type BatchItem = {
+  connection?: Connection
+  estimatedCost?: ReturnType<typeof import('../shared/videoPricing.mjs').videoCost>
+  billableSeconds?: number
   teamWaiting?: boolean
   teamPosition?: number
   cell?: TrialCell
@@ -160,6 +188,9 @@ export type Variants = {
   imageLabel?: string
 }
 export type Batch = {
+  teamId?: string
+  teamName?: string
+  profileId?: string
   external?: boolean
   created: number
   protocol?: string
@@ -178,7 +209,7 @@ export type BatchRequest = {
   connection: Connection
   variants?: Variants
   id: string
-  items: { nodeId: string; expected: Input }[]
+  items: { nodeId: string; connection?: Connection; expected: Input; dependsOn?: string[] }[]
   endpoint: string
   model: string
 }
@@ -203,7 +234,25 @@ export type Initial = Activity & {
   graph: Graph
   notice?: string
 }
+export type Capabilities = Partial<
+  Pick<
+    VideoLimits,
+    | 'maxImages'
+    | 'maxVideos'
+    | 'maxAudio'
+    | 'maxReferences'
+    | 'maxPrompt'
+    | 'ratios'
+    | 'durations'
+    | 'maxSteps'
+    | 'minSteps'
+    | 'resolutions'
+  >
+> & { modes?: string[] }
 export type Connection = {
+  capabilities?: Capabilities
+  teamId?: string
+  teamName?: string
   external?: boolean
   base?: string
   id: string
@@ -273,6 +322,7 @@ export type Overlay = {
   files?: File[]
   preset?: { prompt: string; start: number; end: number }
   imageSetup?: boolean
+  initialProtocol?: string
   desk?: 'unknown' | 'all' | 'pending' | 'gap' | 'final' | 'changed' | 'issue'
   advanceTo?: string
   ids?: string[]
@@ -395,6 +445,10 @@ export function cloneSet(g: Graph, ids: string[], dx: number, dy: number, runs: 
     const data = n.data
     if (data.owner) data.owner = next.get(data.owner)
     if (data.kind === 'generate') {
+      if (data.videoRoles)
+        data.videoRoles = Object.fromEntries(
+          Object.entries(data.videoRoles).map(([id, role]) => [next.get(id) ?? id, role]),
+        )
       if (trial) {
         data.branchOf = data.branchOf ?? n.id
         data.usage = 'trial'

@@ -1,3 +1,4 @@
+import { ChannelSummary, type Channels } from './ChannelCosts'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowRight,
@@ -23,6 +24,7 @@ import { api, type Health, type Project } from './model'
 import { externalVideo } from './VideoChoice'
 import { t, language, languageKey, statusLabel } from './language'
 import { team, type TeamUser } from './team'
+import { DiskSpace, diskBytes as bytes } from './DiskSpace'
 
 type Person = Pick<TeamUser, 'id' | 'username'>
 type Share = NonNullable<typeof team.share>
@@ -41,6 +43,7 @@ type Usage = {
     seconds: number
     active: number
     waiting: number
+    channels?: Channels
     quota: Quota
     position?: number
   })[]
@@ -248,17 +251,12 @@ function duration(seconds: number) {
   return Math.floor(n / 3600) + t(' 小时 ', 'h ') + (Math.floor(n / 60) % 60) + t(' 分', 'm')
 }
 
-function bytes(n: number) {
-  const power = n < 1024 ? 0 : n < 1024 ** 2 ? 1 : n < 1024 ** 3 ? 2 : 3
-  return Number((n / 1024 ** power).toFixed(2)) + ' ' + ['B', 'KiB', 'MiB', 'GiB'][power]
-}
-
 function QuotaUsage({ quota }: { quota: Quota }) {
   const { usedBytes, limitBytes, availableBytes } = quota
   return (
     <div className="tm-quota">
       <small>
-        {t('素材空间', 'Media')} {bytes(usedBytes)} /{' '}
+        {t('个人素材配额', 'Personal media quota')} {bytes(usedBytes)} /{' '}
         {limitBytes ? bytes(limitBytes) : t('不限额', 'Unlimited')}
       </small>
       {limitBytes && (
@@ -284,6 +282,7 @@ function UsagePanel() {
   const me = data?.users.find((u) => u.id === team.user?.id)
   return (
     <>
+      <DiskSpace />
       {info}
       {data && (
         <>
@@ -339,6 +338,7 @@ function UsagePanel() {
                     </div>
                   ))}
                 </dl>
+                {u.channels && <ChannelSummary channels={u.channels} />}
                 {u.quota && <QuotaUsage quota={u.quota} />}
               </div>
             ))}

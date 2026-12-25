@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { createSettings, defaultBase } from '../server/settings.mjs'
 import { providerFor, providerIds } from '../shared/providers.mjs'
+import { edge, generator } from '../shared/graph.mjs'
 import { planQueue } from '../shared/queue.mjs'
 import { mockH3 } from './mock.mjs'
 
@@ -160,9 +161,19 @@ test('内置云模型保留本连接密钥，禁止跨地址或协议传递，�
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const s = createSettings(root, {})
   for (const protocol of providerIds) {
-    const { base, model } = providerFor(protocol)
+    const { model } = providerFor(protocol)
+    const base =
+      protocol === 'happywan' ? 'https://ws-demo.cn-beijing.maas.aliyuncs.com' : providerFor(protocol).base
     const key = randomUUID()
-    const profile = { name: protocol, protocol, base, model, activate: false, teamVisible: true }
+    const profile = {
+      name: protocol,
+      protocol,
+      base,
+      model,
+      activate: false,
+      teamVisible: true,
+      ...(protocol === 'xyq' && { teamId: '9007199254740993' }),
+    }
     const list = s.saveProfile({ ...profile, key, external: false })
     assert.ok(!JSON.stringify(list).includes(key))
     assert.equal(list.items.at(-1).external, true)
@@ -174,6 +185,7 @@ test('内置云模型保留本连接密钥，禁止跨地址或协议传递，�
     assert.throws(() => s.saveProfile({ ...profile, id, base: base + '/other', key }), { status: 400 })
     assert.equal(s.config({ profileId: id, protocol: 'h3' }).key, '')
     const restarted = createSettings(root, {})
+    if (protocol === 'xyq') assert.equal(restarted.forWorkspace(id, false).config.teamId, profile.teamId)
     assert.equal(restarted.forWorkspace(id, false).config.key, key)
     assert.equal(restarted.forWorkspace(id, false).view.connection.external, true)
     assert.ok(!JSON.stringify(restarted.forWorkspace(id, false).view).includes(key))
@@ -406,4 +418,179 @@ test('个人模式也可选私有模型，仅保存保留当前选择，设为�
   await choose(admin, active, id)
   await admin.api('settings/reset', {})
   assert.equal((await admin.api('video-choice')).videoChoices.selectedId, '')
+})
+
+test('视频绑定仅本人可用，跨账号、共享画布与过期页面不能读取或覆盖', async (t) => {
+  const { member, restart, signIn } = await fixture(t)
+  const a = await member('alice'),
+    b = await member('bob')
+  const body = { protocol: 'seedance', id: 'motion', value: 'asset://example-ref' }
+  const route = 'assets/video-reference'
+  await a.api(route, { ...body, value: 'https://cdn.example.com/v?token=' + randomUUID() }, 400)
+  await a.api(route, body)
+  await a.api(route, { ...body, value: '' }, 409)
+  const state = await a.api('state')
+  const video = state.assets.find((asset) => asset.id === body.id)
+  assert.equal(video.seedanceVideo, body.value)
+  assert.ok(video.mappingId)
+  assert.ok(!JSON.stringify(await b.api('state')).includes(body.value))
+  const grant = (
+    await a.api('team/shares', { projectId: state.graph.id, memberId: b.user.id, permission: 'edit' })
+  ).outgoing[0]
+  const shared = await b.api('state', undefined, 200, grant.id)
+  assert.ok(!JSON.stringify(shared).includes(body.value))
+  await b.api(route, body, 403, grant.id)
+  await restart()
+  const resumed = await signIn('alice')
+  assert.equal(
+    (await resumed.api('jobs')).assets.find((asset) => asset.id === body.id).seedanceVideo,
+    body.value,
+  )
+  await resumed.api(route, { ...body, previous: video.mappingId, value: '' })
+  assert.ok(!JSON.stringify(await resumed.api('state')).includes(body.value))
+})
+
+async function pinnedShots(api, profileId, dependency = false) {
+  const { graph } = await api('state')
+  const shot = graph.nodes.find((n) => n.data.kind === 'generate')
+  shot.data.videoProfileId = profileId
+  const second = 'following'
+  graph.nodes.push(...generator(second, 'following-out', 1000, 0, 'follow'))
+  graph.edges.push(
+    edge(second, 'following-out'),
+    edge(
+      dependency
+        ? graph.nodes.find((n) => n.data.owner === shot.id).id
+        : graph.nodes.find((n) => n.data.kind === 'image').id,
+      second,
+    ),
+  )
+  await api('projects', { graph, revision: graph.revision })
+  const state = await api('state?project=' + graph.id)
+  const bound = state.videoChoices.items.find((entry) => entry.id === profileId)
+  const first = shot.id
+  const items = planQueue(state.graph, [first, second], state.assets, state.runs).map((item) => ({
+    nodeId: item.nodeId,
+    expected: item.expected,
+    connection: item.nodeId === first ? bound : state.connection,
+  }))
+  const batch = {
+    ...request(state),
+    items,
+    endpoint: state.connection.base,
+    model: state.connection.model,
+  }
+  return { state, first, second, bound, batch }
+}
+
+test('单卡独立模型校验连接、权限和共享编辑，始终保留个人默认选择', async (t) => {
+  const { member, save, local, cloud } = await fixture(t)
+  const alice = await member('alice')
+  const bob = await member('bob')
+  const { id } = (await save()).items[1]
+  const { state, bound, first } = await pinnedShots(alice.api, id)
+  const grant = (
+    await alice.api('team/shares', { projectId: state.graph.id, memberId: bob.user.id, permission: 'edit' })
+  ).outgoing[0]
+  const shared = await bob.api('state', undefined, 200, grant.id)
+  assert.ok(!JSON.stringify(shared).includes(id))
+  shared.graph.name = 'changed'
+  const shareEdit = (status) =>
+    bob.api('projects', { graph: shared.graph, revision: shared.graph.revision }, status, grant.id)
+  const changed = await shareEdit(200)
+  assert.ok(!JSON.stringify(changed).includes(id))
+  shared.graph = changed
+  shared.graph.nodes.find((n) => n.id === first).data.videoProfileId = 'default'
+  await shareEdit(403)
+  const current = await alice.api('state')
+  assert.equal(current.graph.nodes.find((n) => n.id === first).data.videoProfileId, id)
+  assert.equal((await alice.api('health?profileId=' + id)).connection.id, id)
+  assert.equal((await alice.api('health')).connection.id, 'default')
+  const job = request(current)
+  await alice.api('jobs', job, 409)
+  await alice.api('jobs', { ...job, connection: { ...bound, base: local.base } }, 409)
+  assert.equal(local.state.posts + cloud.state.posts, 0)
+  const submitted = await alice.api('jobs', { ...job, connection: bound })
+  assert.equal(submitted.profileId, id)
+  await until(async () => (await alice.api('state')).runs[0]?.status === 'completed')
+  assert.equal((await alice.api('state')).connection.id, 'default')
+  assert.equal(cloud.state.posts, 1)
+  assert.equal(cloud.requests[0].get('model'), 'render-v2')
+  await save({ id, teamVisible: false })
+  await alice.api('health?profileId=' + id, undefined, 409)
+  await alice.api('xyq/balance?profileId=' + id, undefined, 409)
+  const revoked = await alice.api('state')
+  await alice.api('jobs', request(revoked), 409)
+  assert.equal(local.state.posts, 0)
+  assert.equal(cloud.state.posts, 1)
+})
+
+test('混合模型队列逐镜核实接收方，重启只恢复原模型并交付下游新成片', async (t) => {
+  const { member, save, local, cloud, restart, signIn } = await fixture(t)
+  const alice = await member('alice')
+  const { id } = (await save({ external: true })).items[1]
+  const { batch } = await pinnedShots(alice.api, id, true)
+  const wrong = structuredClone(batch)
+  delete wrong.items[0].connection
+  await alice.api('queue', wrong, 409)
+  wrong.items[0].connection = batch.connection
+  await alice.api('queue', wrong, 409)
+  wrong.items[0].connection = batch.items[0].connection
+  wrong.items[1].connection = batch.items[0].connection
+  await alice.api('queue', wrong, 409)
+  assert.equal(local.state.posts + cloud.state.posts, 0)
+  cloud.state.mode = 'waiting'
+  const q = await alice.api('queue', batch)
+  assert.deepEqual(
+    q.items.map((item) => item.connection.id),
+    [id, 'default'],
+  )
+  assert.equal(q.items[0].connection.external, true)
+  await until(() => cloud.state.polls > 0)
+  assert.equal(local.state.posts, 0)
+  await restart()
+  const resumed = await signIn('alice')
+  cloud.state.mode = 'normal'
+  await until(async () => (await resumed.api('queue')).status === 'completed')
+  assert.equal(cloud.state.posts, 1)
+  assert.equal(cloud.state.downloads, 1)
+  assert.equal(local.state.posts, 1)
+  assert.equal(local.state.downloads, 1)
+  assert.equal(local.requests[0].get('input_references').type, 'video/mp4')
+  const final = await resumed.api('state')
+  assert.equal(final.runs.find((r) => r.nodeId === batch.items[0].nodeId).profileId, id)
+  assert.equal(final.runs.find((r) => r.nodeId === batch.items[1].nodeId).profileId, 'default')
+  assert.equal(final.connection.id, 'default')
+})
+
+test('镜头在建队后更换绑定时暂停，组合试片只走所选卡片连接', async (t) => {
+  const { admin, save, local, cloud } = await fixture(t, false)
+  const { id } = (await save()).items[1]
+  const { batch, state, first, second } = await pinnedShots(admin.api, id)
+  cloud.state.mode = 'waiting'
+  await admin.api('queue', batch)
+  await until(() => cloud.state.polls > 0)
+  state.graph.nodes.find((n) => n.id === second).data.videoProfileId = id
+  const next = await admin.api('projects', { graph: state.graph, revision: state.graph.revision })
+  cloud.state.mode = 'normal'
+  await until(async () => (await admin.api('queue')).status === 'paused')
+  assert.match((await admin.api('queue')).error, /模型连接/)
+  assert.equal(local.state.posts, 0)
+  assert.equal(cloud.state.posts, 1)
+  await admin.api('queue/control', { id: batch.id, action: 'stop' })
+  const trial = await admin.api('queue', {
+    ...batch,
+    id: randomUUID(),
+    revision: next.revision,
+    items: batch.items.slice(0, 1),
+    variants: { seeds: [1, 2], parallel: 1 },
+  })
+  assert.deepEqual(
+    trial.items.map((i) => i.connection.id),
+    [id, id],
+  )
+  await until(async () => (await admin.api('queue')).status === 'completed')
+  assert.equal(local.state.posts, 0)
+  assert.equal(cloud.state.posts, 3)
+  assert.ok((await admin.api('state')).runs.every((job) => job.nodeId === first && job.profileId === id))
 })

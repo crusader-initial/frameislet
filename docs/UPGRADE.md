@@ -4,15 +4,15 @@
 
 ## 从 GitHub 更新运行中的团队版
 
-请先确认目标版本已发布对应 GitHub 标签和增量包。已有 1.19 覆盖层的部署仍然以原版 1.18.0 镜像为基础，使用同一增量包。在原仓库根目录、使用原部署账号和 Docker 上下文执行。仅在受信任的 Linux 主机和仓库中运行。需要 Bash、Docker Compose v2、curl、tar、gzip、sha256sum、flock、diff 等常用工具。先确认可恢复的独立备份、服务器可用空间和版本标签。若最初按标签浅克隆，以下命令也可用。遇到本地文件冲突时先检查变更，勿强制覆盖。
+请先确认目标版本已发布对应 GitHub 标签和增量包。已有 1.19 至 1.24 覆盖层的部署仍然以原版 1.18.0 镜像为基础，使用同一增量包。在原仓库根目录、使用原部署账号和 Docker 上下文执行。仅在受信任的 Linux 主机和仓库中运行。需要 Bash、Docker Compose v2、curl、tar、gzip、sha256sum、flock、diff 等常用工具。先确认可恢复的独立备份、服务器可用空间和版本标签。若最初按标签浅克隆，以下命令也可用。遇到本地文件冲突时先检查变更，勿强制覆盖。
 
 ```bash
-git fetch --depth 1 origin refs/tags/v1.20.0 &&
+git fetch --depth 1 origin refs/tags/v1.25.0 &&
 git checkout --detach FETCH_HEAD &&
 bash scripts/update.sh --check
 ```
 
-预检会下载、校验和解压约 0.6 MiB 的升级包，按现有容器读取配置，检查镜像、卷、挂载、可用空间与活动任务。会启动临时检查容器，原服务不停机，不向模型提交生成。确认所有人已保存并退出，等生成、队列、上传、导出都结束，保留当前终端环境再执行。
+预检会下载、校验和解压约 0.7 MiB 的升级包，按现有容器读取配置，检查镜像、卷、挂载、可用空间与活动任务。会启动临时检查容器，原服务不停机，不向模型提交生成。确认所有人已保存并退出，等生成、队列、上传、导出都结束，保留当前终端环境再执行。
 
 ```bash
 bash scripts/update.sh
@@ -37,7 +37,7 @@ npm run upgrade:kit
 node scripts/upgrade-kit.mjs --verify
 ```
 
-产物为 `output/release/frameislet-1.20.0-upgrade-from-1.18.0.tar.gz` 及旁边的 `.sha256`。打包前会检查发布白名单，并用临时目录中的公开源码重建前端，核对已构建的文件。不会打入本地工作区、素材样本、私有配置或整个依赖目录。代码改变后须重新构建。
+产物为 `output/release/frameislet-1.25.0-upgrade-from-1.18.0.tar.gz` 及旁边的 `.sha256`。打包前会检查发布白名单，并用临时目录中的公开源码重建前端，核对已构建的文件。不会打入本地工作区、素材样本、私有配置或整个依赖目录。代码改变后须重新构建。
 
 发布时将脚本中的 `version` 和 `expected` 与最终官方升级包的版本和 SHA-256 同步，重新检查源码包。为同一标签上传该升级包、导入工具包和各自校验文件。不同构建环境的压缩结果可能不同，自构建包请走下方手工流程。
 
@@ -47,7 +47,7 @@ node scripts/upgrade-kit.mjs --verify
 
 ```bash
 set -euo pipefail
-kit=frameislet-1.20.0-upgrade-from-1.18.0
+kit=frameislet-1.25.0-upgrade-from-1.18.0
 sha256sum -c "$kit.tar.gz.sha256"
 test ! -e "$kit"
 (umask 022 && tar --no-same-owner -xzf "$kit.tar.gz")
@@ -75,14 +75,19 @@ docker inspect -f '{{range .Mounts}}{{println .Name .Destination .RW}}{{end}}' "
 ```bash
 base=(docker compose --env-file .env.team -f compose.team.yaml)
 next=("${base[@]}" -f "$FRAMEISLET_UPGRADE_DIR/compose.upgrade.yaml")
-"${base[@]}" config --quiet
-"${next[@]}" config --quiet
+check_offline_plan() {
+  "$@" config --format json | docker exec -i "$running" node -e '
+    const config = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+    if (config.services.frameislet.pull_policy !== "never") throw Error("请设置 pull_policy: never")'
+}
+check_offline_plan "${base[@]}"
+check_offline_plan "${next[@]}"
 test "$("${base[@]}" ps -q frameislet)" = "$(docker inspect -f '{{.Id}}' "$running")"
 test "$("${next[@]}" config --images)" = "$image"
 "${next[@]}" config --volumes
 ```
 
-确认 Docker 数据盘和备份盘均有足够空间，确保 UID 1000 能读取解压目录。宿主机若启用了 SELinux，先按当地策略核准新增绑定目录。
+确认 Docker 数据盘和备份盘均有足够空间，确保 UID 1000 能读取解压目录。宿主机若启用了 SELinux，先按当地策略核准新增绑定目录。预检核对两份配置都有 `pull_policy: never`，以兼容不支持 `docker compose run --pull` 的 Compose 版本，确保备份只使用本地镜像。
 
 ## 停机、备份、启动
 
@@ -92,7 +97,7 @@ test "$("${next[@]}" config --images)" = "$image"
 umask 077
 backup=$(mktemp -d ./team-before-upgrade.XXXXXXXX)
 "${base[@]}" stop frameislet
-"${base[@]}" run --rm -T --no-deps --pull never frameislet tar -C /app/data -czf - team > "$backup/team.tar.gz"
+"${base[@]}" run --rm -T --no-deps frameislet tar -C /app/data -czf - team > "$backup/team.tar.gz"
 tar -tzf "$backup/team.tar.gz" > "$backup/files.txt"
 grep -Fx 'team/.frameislet-accounts.json' "$backup/files.txt"
 grep -Fx 'team/workspaces/' "$backup/files.txt"

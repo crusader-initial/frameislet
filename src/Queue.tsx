@@ -1,4 +1,6 @@
-import { t, shotUnit, statusLabel } from './language'
+import { XyqBalance } from './XyqCredits'
+import { modeName, roleName, resolveMode, resolveRoles } from '../shared/videoRoles.mjs'
+import { language, t, shotUnit, statusLabel } from './language'
 import { useContext, useEffect, useMemo, useState, useRef } from 'react'
 import {
   ArrowLeft,
@@ -17,9 +19,11 @@ import {
   Timer,
   Link2,
 } from 'lucide-react'
-import { output, uid } from '../shared/graph.mjs'
-import { providerFor } from '../shared/providers.mjs'
-import { confirmExternal, externalVideo } from './VideoChoice'
+import { assemble, output, uid } from '../shared/graph.mjs'
+import { audioSeconds, providerFor, usesVideoField } from '../shared/providers.mjs'
+import { msr, msrQuality } from './ltx'
+import { planCosts, totalVideoCost } from '../shared/videoPricing.mjs'
+import { costText, confirmExternal, externalVideo } from './VideoChoice'
 import { planQueue } from '../shared/queue.mjs'
 import { describeRun, unresolvedRun } from '../shared/generation.mjs'
 import {
@@ -33,6 +37,7 @@ import {
   type Connection,
   type Input,
 } from './model'
+import { displayName } from './shotRouting'
 import { Button, Studio, Thumb } from './Nodes'
 import { clock } from './Scenes'
 import './queue.css'
@@ -51,6 +56,9 @@ type Props = {
   changeProject: (id: string) => void
 }
 type Plan = {
+  connection?: Connection
+  mode?: string
+  roles?: string[]
   match?: string
   other?: string
   nodeId: string
@@ -93,8 +101,20 @@ const confirmation = {
 }
 
 export function Queue({ ids, apply, close, start, refresh, health, changeProject }: Props) {
-  const { graph, runs, assets, busy, queue, open, offline, takes, chooseVideo, videoRevision } =
-    useContext(Studio)
+  const {
+    graph,
+    runs,
+    assets,
+    busy,
+    queue,
+    open,
+    offline,
+    takes,
+    chooseVideo,
+    videoRevision,
+    shotRoute,
+    chooseShot,
+  } = useContext(Studio)
   const [config, setConfig] = useState<Settings>()
   const [err, setError] = useState('')
   const [working, wait] = useState(false)
@@ -125,15 +145,26 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
           (a.data.shot?.start ?? Infinity) - (b.data.shot?.start ?? Infinity),
       )
       .map((n, i) => {
+        const { protocol, videoConnection, model, error } = shotRoute(n.id)
         const result = results.get(n.id)
         const done = result && getAsset(assets, output(result, runs)?.assetId || result.assetId)
         const media = graph.edges
           .filter((e) => e.target === n.id)
           .map((e) => graph.nodes.find((k) => k.id === e.source)?.data)
+        const refs = media.map((a, index) => ({
+          kind: a?.kind === 'result' ? 'video' : a?.kind,
+          source: String(index),
+        }))
+        const mode = modeName(resolveMode(protocol, n.data.videoMode, refs), language === 'en')
         const cover = media.find((r) => r?.kind === 'image')
         const title = n.data.title || t('未命名镜头', 'Untitled shot')
         return {
           id: n.id,
+          mode,
+          protocol,
+          videoConnection,
+          model,
+          error,
           number: i + 1,
           scene: n.data.scene,
           title:
@@ -148,30 +179,48 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
           fixed: !!result?.finalized,
           unresolved: unresolvedRun(runs, n.id),
           changed: !!takes.get(n.id)?.changes.length,
-          steps: n.data.steps,
-          duration: n.data.duration || 0,
+          steps: protocol === msr ? (n.data.ltxResolution === '960p' ? 11 : 8) : n.data.steps,
+          resolution: protocol === msr ? n.data.ltxResolution : n.data.resolution,
+          duration:
+            (providerFor(protocol)?.maxAudio || n.data.videoMode === 'edit'
+              ? audioSeconds(protocol, assemble(graph, n.id, assets, runs, protocol), assets)
+              : undefined) ??
+            (n.data.duration || 0),
           ratio: n.data.ratio,
         }
       })
-  }, [graph, runs, assets, takes])
+  }, [graph, runs, assets, takes, shotRoute])
   const scenes = [...new Map(shots.filter((s) => s.scene).map((s) => [s.scene!.id, s.scene!.name])).entries()]
   const visible = shots.filter((s) => !scope || (s.scene?.id || '-') === scope)
   const chosen = shots.filter((s) => picked.has(s.id))
-  const currentDuration = chosen.reduce((s, n) => s + n.duration, 0)
+  const currentDuration = Number(chosen.reduce((s, n) => s + n.duration, 0).toFixed(2))
   const reruns = chosen.filter((s) => s.done).length
   const repeated = preview?.plan.filter((s) => s.match).length || 0
   const labels = new Map(shots.map((s) => [s.id, s.title]))
+  const groups = new Map<string, { connection: Connection; count: number }>()
+  for (const { videoConnection: c } of chosen)
+    if (c) groups.set(c.id, { connection: c, count: (groups.get(c.id)?.count ?? 0) + 1 })
+  const single = groups.size === 1 ? [...groups.values()][0].connection : undefined
+  const costs = useMemo(() => {
+    if (!preview) return []
+    const byProfile = new Map<string, ReturnType<typeof planCosts>>()
+    return preview.plan.map((item, i) => {
+      if (!item.connection) return
+      if (!byProfile.has(item.connection.id))
+        byProfile.set(item.connection.id, planCosts(item.connection, preview.plan, assets))
+      return byProfile.get(item.connection.id)?.[i]
+    })
+  }, [preview, assets])
   const selectedErrors = preview?.plan.filter((p) => p.error).length || 0
   const pendingReview = chosen.filter((s) => s.unresolved)
-  const provider = providerFor(config?.connection.protocol)
-  const hasSeed = provider?.seed !== false
   const ready =
     config &&
     config.connection.revision === videoRevision &&
-    health?.ok &&
-    !health.changed &&
-    health.endpoint === config.base &&
-    health.connection?.revision === config.connection?.revision
+    !health?.changed &&
+    chosen.every((s) => {
+      const route = shotRoute(s.id)
+      return !route.error && route.health?.ok && route.health.connection?.revision === videoRevision
+    })
   function excludeUnresolved() {
     const next = new Set(picked)
     for (const shot of pendingReview) next.delete(shot.id)
@@ -207,12 +256,22 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
     firstPreview.current = false
     preflight()
   }, [config, tracking])
-  const estimate = batchEstimate(runs, config, chosen)
+  const estimate = single?.base
+    ? batchEstimate(runs, { base: single.base, model: single.model, connection: single }, chosen)
+    : undefined
+  const trackingModels = new Map(
+    queue?.items.flatMap((i) => (i.connection ? [[i.connection.id, i.connection] as const] : [])),
+  )
+  const trackingModel = trackingModels.size === 1 ? [...trackingModels.values()][0] : undefined
   const remaining =
-    same && queue && !queue.variants && queue.status === 'running'
+    same && queue && trackingModels.size < 2 && !queue.variants && queue.status === 'running'
       ? batchEstimate(
           runs,
-          { base: queue.endpoint, model: queue.model, protocol: queue.protocol },
+          {
+            base: trackingModel?.base ?? queue.endpoint,
+            model: trackingModel?.model ?? queue.model,
+            protocol: trackingModel?.protocol ?? queue.protocol,
+          },
           queue.items
             .filter((i) => i.status === 'waiting')
             .map((i) => shots.find((s) => s.id === i.nodeId) || {}),
@@ -226,12 +285,25 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
     trialInput && queue?.variants && config?.base === queue.endpoint && config.model === queue.model
       ? trialEstimate(
           runs,
-          config.connection,
-          trialInput,
+          trackingModel ?? config.connection,
+          {
+            ...trialInput,
+            duration:
+              audioSeconds(trackingModel?.protocol ?? queue.protocol, trialInput, assets) ??
+              trialInput.duration,
+          },
           queue.items.filter((i) => i.status === 'waiting').length,
           queue.variants.parallel,
         )
       : undefined
+  function previewRoles(item: Plan, protocol: string) {
+    const refs = item.expected.files.map((f, i) => ({
+      source: String(i),
+      kind: f.id ? assets.find((a) => a.id === f.id)?.kind : 'video',
+    }))
+    const roles = resolveRoles(protocol, item.expected.videoMode, refs, {}, item.expected.ltxBackground)
+    return item.expected.files.map((f, i) => roleName(f.role || roles[i], language === 'en'))
+  }
   function preflight() {
     if (!config || !chosen.length) return
     try {
@@ -242,11 +314,15 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
         runs,
         config.connection.protocol,
         config.connection.revision === health?.connection?.revision ? health?.limits : undefined,
+        shotRoute,
       ) as Plan[]
       // A dependency uses a future clip, so its current bytes cannot establish a match.
       setPreview({
         plan: plan.map((s) => ({
           ...s,
+          connection: shotRoute(s.nodeId).videoConnection,
+          mode: shots.find((r) => r.id === s.nodeId)?.mode,
+          roles: previewRoles(s, shotRoute(s.nodeId).protocol),
           match: s.dependsOn.length ? undefined : takes.get(s.nodeId)?.matches.at(-1)?.label,
           other:
             !s.dependsOn.length && takes.get(s.nodeId)?.otherModel
@@ -281,7 +357,12 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
     void execute(async () => {
       await start({
         id: preview.id,
-        items: preview.plan.map(({ nodeId, expected }) => ({ nodeId, expected })),
+        items: preview.plan.map(({ nodeId, expected, dependsOn, connection }) => ({
+          nodeId,
+          expected,
+          dependsOn,
+          connection,
+        })),
         endpoint: preview.config.base,
         connection: preview.config.connection,
         model: preview.config.model,
@@ -296,14 +377,20 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
     if (
       action === 'retry' &&
       !confirmExternal(
-        {
+        item?.connection ?? {
           protocol: queue.protocol,
+          id: queue.profileId,
+          revision: config?.connection.revision,
+          teamId: queue.teamId,
+          teamName: queue.teamName,
           external: queue.external ?? (queue.endpoint === config?.base && config.connection.external),
           model: queue.model,
           base: queue.endpoint,
         },
         1,
         item?.duration || 0,
+        item?.billableSeconds,
+        item?.estimatedCost,
       )
     )
       return
@@ -407,7 +494,9 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
               <progress max={queue.items.length} value={completed + skipped} />
               <div className="row">
                 <small>
-                  {queue.model || t('服务默认模型', 'Default model')} · {queue.endpoint}
+                  {trackingModels.size
+                    ? [...trackingModels.values()].map((c) => displayName(c)).join(' · ')
+                    : queue.model || queue.endpoint}
                 </small>
                 {skipped > 0 && (
                   <small>
@@ -458,8 +547,10 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                     <div className="q-description">
                       <strong>{item.title}</strong>
                       <small>
+                        {item.connection && displayName(item.connection) + ' · '}
                         {item.cell && `P${item.cell.promptIndex + 1} · I${item.cell.imageIndex + 1} · `}
-                        {item.seed !== undefined && providerFor(queue.protocol)?.seed !== false
+                        {item.seed !== undefined &&
+                        providerFor(item.connection?.protocol ?? queue.protocol)?.seed !== false
                           ? t('种子 ', 'Seed ') + item.seed + ' · '
                           : ''}
                         {item.duration} {t('秒', 's')}{' '}
@@ -583,7 +674,12 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                       onClick={() => {
                         if (health?.changed) return chooseVideo()
                         void execute(async () => {
-                          await api('resume', { id: failure.jobId, connection: health?.connection })
+                          await api('resume', {
+                            id: failure.jobId,
+                            connection: failure.connection
+                              ? { ...failure.connection, revision: videoRevision }
+                              : health?.connection,
+                          })
                           await refresh()
                         })
                       }}
@@ -676,16 +772,24 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                           <div className="q-description">
                             <strong>{item.title}</strong>
                             <small>
-                              {hasSeed ? item.expected.ratio : t('跟随首帧', 'First frame')} · {item.duration}{' '}
-                              {t('秒 ·', 's ·')}{' '}
-                              {!provider && (
-                                <>
-                                  {item.expected.steps} {t('步 ·', 'steps ·')}{' '}
-                                </>
-                              )}
+                              {item.mode} · {item.connection && displayName(item.connection) + ' · '}
+                              {usesVideoField(item.connection?.protocol, 'ratio')
+                                ? item.expected.ratio
+                                : t('跟随首帧', 'First frame')}{' '}
+                              · {item.duration} {t('秒 ·', 's ·')}{' '}
+                              {providerFor(item.connection?.protocol)?.referenceVideos &&
+                                (item.expected.resolution || '720p') + ' · '}
+                              {item.connection?.protocol === msr
+                                ? msrQuality(item.expected.resolution) + ' · '
+                                : !providerFor(item.connection?.protocol) && (
+                                    <>
+                                      {item.expected.steps} {t('步 ·', 'steps ·')}{' '}
+                                    </>
+                                  )}
                               {item.expected.files.length}{' '}
                               {t('份参考', item.expected.files.length === 1 ? 'ref' : 'refs')}
                             </small>
+                            {costs[i] && <small>{costText(costs[i])}</small>}
                             {!!item.dependsOn.length && (
                               <small className="q-dep">
                                 <Link2 />
@@ -707,7 +811,7 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                             {item.match && (
                               <p className="q-warning">
                                 {t(`与 ${item.match} 输入相同`, `Same inputs as ${item.match}`)}
-                                {hasSeed && (
+                                {providerFor(item.connection?.protocol)?.seed !== false && (
                                   <>
                                     {' '}
                                     · {t('种子', 'Seed')} {item.expected.seed}
@@ -724,14 +828,24 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                           <ChevronRight />
                         </summary>
                         <div className="q-full">
-                          {hasSeed && (
+                          {providerFor(item.connection?.protocol)?.seed !== false && (
                             <b>
                               {t('种子', 'Seed')} {item.expected.seed}
                             </b>
                           )}
-                          {item.expected.files.map((f) => (
+                          <button
+                            type="button"
+                            className="q-link"
+                            onClick={() => {
+                              setPreview(undefined)
+                              chooseShot(item.nodeId)
+                            }}
+                          >
+                            {t('调整本镜模型和素材用途', 'Edit model and reference roles')}
+                          </button>
+                          {item.expected.files.map((f, j) => (
                             <p key={f.label}>
-                              {f.label} · {f.title}
+                              {f.label} · {f.title} · {item.roles?.[j]}
                               {!f.id ? t('（本批成片）', ' (new take)') : ''}
                             </p>
                           ))}
@@ -758,13 +872,17 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                           <span className="q-description">
                             <strong>{s.title}</strong>
                             <small>
-                              {hasSeed ? s.ratio : t('跟随首帧', 'First frame')} · {s.duration} {t('秒', 's')}
-                              {!provider && (
-                                <>
-                                  {' '}
-                                  · {s.steps} {t('步', 'steps')}
-                                </>
-                              )}
+                              {s.model} · {s.mode} ·{' '}
+                              {usesVideoField(s.protocol, 'ratio') ? s.ratio : t('跟随首帧', 'First frame')} ·{' '}
+                              {s.duration} {t('秒', 's')}
+                              {s.protocol === msr
+                                ? ' · ' + msrQuality(s.resolution)
+                                : !providerFor(s.protocol) && (
+                                    <>
+                                      {' '}
+                                      · {s.steps} {t('步', 'steps')}
+                                    </>
+                                  )}
                             </small>
                           </span>
                           <small className={s.changed || s.unresolved ? 'q-warning' : s.done ? 'q-done' : ''}>
@@ -814,26 +932,56 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                   )}
                 </small>
               )}
-              {!preview && (
-                <BatchEdit key={videoRevision} ids={chosen.map((n) => n.id)} graph={graph} apply={apply} />
+              {!preview && !!single && (
+                <BatchEdit
+                  key={single.id + videoRevision}
+                  ids={chosen.map((n) => n.id)}
+                  graph={graph}
+                  apply={apply}
+                />
               )}
               <div className="q-provider">
                 <strong>
-                  <i className={'dot ' + (!ready ? 'off' : health?.configuredOnly ? 'vc-configured' : '')} />
-                  {config?.model || health?.model || t('服务默认模型', 'Default model')}
+                  {groups.size
+                    ? t('本批使用', 'This batch') + ' · ' + groups.size + t(' 个模型', ' model(s)')
+                    : t('按每张卡片的模型生成', 'Uses each shot’s model')}
                 </strong>
-                <small>
-                  {config?.connection?.name} {config?.base || t('读取配置中…', 'Loading settings…')}
-                </small>
-                {externalVideo(config?.connection) && (
-                  <small className="q-warning">
-                    {ready && health?.configuredOnly && t('仅检查了配置 · ', 'Configuration checked only · ')}
-                    {t('外部模型，可能按任务计费', 'External provider. Each job may incur charges.')}
-                  </small>
-                )}
-                {!preview && ready && (
-                  <button className="q-link" onClick={chooseVideo} disabled={working}>
-                    {t('切换视频模型', 'Switch video model')}
+                {[...groups.values()].map(({ connection: c, count }) => (
+                  <div className="q-target" key={c.id}>
+                    <b>
+                      {displayName(c)} · {count} {t('镜', 'shots')}
+                    </b>
+                    <small>{c.base}</small>
+                    {externalVideo(c) && (
+                      <small className="q-warning">
+                        {t('外部模型，提交前单独确认', 'External provider, confirm before submission')}
+                      </small>
+                    )}
+                    {c.protocol === 'xyq' && <XyqBalance connection={c} />}
+                    {preview && providerFor(c.protocol)?.referenceVideos && c.protocol !== 'xyq' && (
+                      <small>
+                        {costText(
+                          totalVideoCost(
+                            c,
+                            preview.plan.filter((p) => p.connection?.id === c.id),
+                            assets,
+                            1,
+                            preview.plan,
+                          ),
+                        )}
+                      </small>
+                    )}
+                  </div>
+                ))}
+                {!preview && (
+                  <button
+                    className="q-link"
+                    onClick={() => (chosen.length === 1 ? chooseShot(chosen[0].id) : chooseVideo())}
+                    disabled={working}
+                  >
+                    {chosen.length === 1
+                      ? t('更换本镜模型', 'Change shot model')
+                      : t('更换默认模型', 'Change default model')}
                     <ChevronRight />
                   </button>
                 )}
@@ -927,8 +1075,14 @@ export function Queue({ ids, apply, close, start, refresh, health, changeProject
                   </button>
                 </div>
               )}
-              {!ready && config && (
-                <button className="q-link" onClick={chooseVideo}>
+              {!ready && config && chosen.length > 0 && (
+                <button
+                  className="q-link"
+                  onClick={() => {
+                    const shot = chosen.find((s) => s.error || !shotRoute(s.id).health?.ok)
+                    shot ? chooseShot(shot.id) : chooseVideo()
+                  }}
+                >
                   {t('检查模型连接', 'Check connection')}
                   <ChevronRight />
                 </button>

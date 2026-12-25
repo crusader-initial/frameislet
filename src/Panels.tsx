@@ -1,4 +1,18 @@
-import { providerFor } from '../shared/providers.mjs'
+import { roleName } from '../shared/videoRoles.mjs'
+import { videoCost } from '../shared/videoPricing.mjs'
+import { costText } from './VideoChoice'
+import { msr, msrGuide, msrQuality } from './ltx'
+import { ChannelSummary, RunCost } from './ChannelCosts'
+import { XyqBalance } from './XyqCredits'
+import {
+  resolutionsFor,
+  validPublicVideo,
+  validSeedanceVideo,
+  audioSeconds,
+  billableSeconds,
+  providerFor,
+  usesVideoField,
+} from '../shared/providers.mjs'
 import { useContext, useState, type ReactNode } from 'react'
 import { team } from './team'
 import {
@@ -41,10 +55,22 @@ import {
   type Health,
   type Connection,
   type Graph,
+  type Input,
   type Overlay,
   type Run,
 } from './model'
-import { Button, Prompt, Studio, Thumb } from './Nodes'
+import {
+  Button,
+  Prompt,
+  Studio,
+  Thumb,
+  cardRoles,
+  referenceRoles,
+  renderDuration,
+  renderRatio,
+  renderResolution,
+  speakerOrder,
+} from './Nodes'
 import { describeRun, needsReview, unresolvedRun, isPending, elapsedTime } from '../shared/generation.mjs'
 import { freshSeed } from '../shared/takes.mjs'
 import './takes.css'
@@ -139,7 +165,8 @@ function RepeatPanel({
   close: () => void
   notify: Props['notify']
 }) {
-  const { graph, runs, takes, generate, edit, busy, protocol, videoModel } = useContext(Studio)
+  const { graph, runs, assets, takes, generate, edit, busy, protocol, videoModel, videoConnection } =
+    useContext(Studio)
   const shot = graph.nodes.find((n) => n.id === id)
   const take = takes.get(id)
   const match = take?.repeat
@@ -208,18 +235,18 @@ function RepeatPanel({
             </small>
           )}
           <div className="repeat-facts">
-            <span>{run.protocol === 'hailuo' ? t('跟随首帧', 'First frame ratio') : run.input.ratio}</span>
-            <span>
-              {run.input.duration}
-              {t(' 秒', ' s')}
-            </span>
-            {!providerFor(run.protocol) && (
+            <span>{renderRatio(run.protocol, run.input.ratio)}</span>
+            <span>{renderDuration(run, assets)}</span>
+            {usesVideoField(run.protocol, 'resolution') && (
+              <span>{renderResolution(run.protocol, run.input.resolution)}</span>
+            )}
+            {usesVideoField(run.protocol, 'steps') && (
               <span>
                 {run.input.steps}
                 {t(' 步', ' steps')}
               </span>
             )}
-            {providerFor(run.protocol)?.seed !== false && (
+            {usesVideoField(run.protocol, 'seed') && (
               <span>
                 {t('种子', 'Seed')} {run.input.seed}
               </span>
@@ -246,7 +273,7 @@ function RepeatPanel({
           </div>
         )
       )}
-      {providerFor(protocol)?.seed !== false && (
+      {usesVideoField(protocol, 'seed') && (
         <div className="seed-variant">
           <div>
             <strong>{t('想试试不同的画面？', 'Try another look?')}</strong>
@@ -268,6 +295,7 @@ function RepeatPanel({
           </button>
         </div>
       )}
+      <XyqBalance connection={videoConnection} />
       <div className="repeat-actions">
         <button className="minor repeat-use" autoFocus onClick={useExisting}>
           {match.current ? t('保留', 'Keep') : t('使用', 'Use')} {takeLabel(match.label)}
@@ -279,7 +307,7 @@ function RepeatPanel({
         >
           {take.otherModel ? t('当前模型生成', 'Use current model') : t('按原参数生成', 'Render again')}
         </button>
-        {providerFor(protocol)?.seed !== false && (
+        {usesVideoField(protocol, 'seed') && (
           <button
             className="primary repeat-new"
             disabled={!!busy}
@@ -333,13 +361,180 @@ function ClipPicker({ id, close }: { id: string; close: () => void }) {
     </>
   )
 }
-function ContextPanel({ id, notify }: { id: string; notify: Props['notify'] }) {
-  const { graph, assets, runs, order, disconnect, open, takes, protocol, videoModel, limits } =
-    useContext(Studio)
+function AudioSummary({ input }: { input: Input }) {
+  const { protocol, assets } = useContext(Studio)
+  const vendor = providerFor(protocol)
+  if (protocol === msr) return <p className="profile-cloud-note">{msrGuide}</p>
+  if (!vendor?.maxAudio) return null
+  const duration = audioSeconds(protocol, input, assets)
+  const billed = duration && billableSeconds(protocol, input, assets)
+  return (
+    <p className="profile-cloud-note">
+      {vendor.maxAudio === 2 && (
+        <>
+          {speakerOrder}
+          <br />
+        </>
+      )}
+      {duration ? (
+        <>
+          {t('音频总时长 ', 'Audio length ')}
+          {duration}
+          {t(' 秒', ' s')}
+          {billed !== duration && t(' · 预计计费 ' + billed + ' 秒', ' · Estimated billing ' + billed + ' s')}
+        </>
+      ) : (
+        t(
+          '时长由音频决定，请检查配音数量和时长。',
+          'Duration follows the audio. Check the number and length of the clips.',
+        )
+      )}
+    </p>
+  )
+}
+
+function CostPreview({ input }: { input: Input }) {
+  const { protocol, videoModel: model, videoBase: base, assets, videoConnection } = useContext(Studio)
+  if (protocol === 'xyq') return <XyqBalance connection={videoConnection} />
+  if (!providerFor(protocol)?.referenceVideos) return null
+  const quote = videoCost({ protocol, model, base }, input, assets)
+  const audio = input.files.some((f) => assets.some((a) => a.id === f.id && a.kind === 'audio'))
+  return (
+    <div className="cost-preview" aria-live="polite">
+      <strong>{costText(quote)}</strong>
+      <span>
+        {audio
+          ? t('含音频参考，输出有声', 'Audio reference · sound enabled')
+          : t('无声输出', 'Silent output')}
+      </span>
+      {quote && <small>{t(quote.detail, quote.english)}</small>}
+      <small>
+        {t('按公开单价估算，实际费用以平台账单为准。', 'List price estimate. Actual charges may differ.')}
+      </small>
+    </div>
+  )
+}
+
+function VideoReference({
+  asset,
+  label,
+  refresh,
+}: {
+  asset: Asset
+  label: string
+  refresh: Props['refreshAssets']
+}) {
+  const { protocol, limits, busy } = useContext(Studio)
+  const ark = protocol === 'seedance'
+  const saved = (ark ? asset.seedanceVideo : asset.happywanVideo) || ''
+  const [draft, setDraft] = useState(saved)
+  const [saving, setSaving] = useState(false)
+  const [error, report] = useState('')
+  const value = draft.trim()
+  const required = ark || !limits.temporaryVideo
+  const valid = !value || (ark ? validSeedanceVideo(value) : validPublicVideo(value))
+  async function save(text: string) {
+    if (saving || busy) return
+    setSaving(true)
+    report('')
+    try {
+      await api('assets/video-reference', { id: asset.id, protocol, value: text, previous: asset.mappingId })
+      await refresh()
+    } catch (e) {
+      report(e instanceof Error ? statusLabel(e.message) : t('无法保存，请重试。', 'Save failed. Try again.'))
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <div className="video-reference">
+      <strong>
+        {label} · {asset.title || asset.name}
+      </strong>
+      <small>
+        {saved
+          ? t('已绑定 · 仅发送所填地址或素材 ID', 'Linked · sends the URL or ID only')
+          : required
+            ? t('生成前需绑定同一段视频。', 'Link the same video before rendering.')
+            : t(
+                '未绑定时将临时上传至百炼，链接有效期 48 小时。',
+                'If unlinked, Model Studio will temporarily store this video for 48 hours.',
+              )}
+      </small>
+      <div className="row">
+        <input
+          aria-label={label + t('视频绑定', ' video link')}
+          value={draft}
+          spellCheck={false}
+          autoComplete="off"
+          maxLength={1024}
+          onChange={(e) => {
+            setDraft(e.target.value)
+            report('')
+          }}
+          placeholder={ark ? 'asset://…  /  https://…' : 'https://…'}
+        />
+        <button
+          className="minor"
+          disabled={!!busy || saving || !valid || value === saved || !value}
+          onClick={() => void save(value)}
+        >
+          {saving ? t('保存中', 'Saving') : t('绑定', 'Link')}
+        </button>
+        {saved && (
+          <button className="minor" disabled={!!busy || saving} onClick={() => void save('')}>
+            {t('解绑', 'Unlink')}
+          </button>
+        )}
+      </div>
+      <small>
+        {ark && t('可填方舟 asset:// 素材 ID。', 'Ark asset:// IDs accepted. ')}
+        {t(
+          '仅用无签名的公开 HTTPS 视频直链。此绑定适用于个人空间内使用该素材的所有画布，不随工程导出。',
+          'Only unsigned public HTTPS video links. Applies to this asset across your workspace. Excluded from exports.',
+        )}
+      </small>
+      {(!valid || error) && (
+        <small role="alert">
+          {error ||
+            t(
+              '请检查格式，不要填写带参数或凭据的链接。',
+              'Check the format. Remove query strings or credentials.',
+            )}
+        </small>
+      )}
+    </div>
+  )
+}
+
+function ContextPanel({
+  id,
+  notify,
+  refreshAssets,
+}: {
+  id: string
+  notify: Props['notify']
+  refreshAssets: Props['refreshAssets']
+}) {
+  const {
+    graph,
+    assets,
+    runs,
+    order,
+    disconnect,
+    open,
+    takes,
+    protocol,
+    videoModel,
+    limits,
+    shotRoute,
+    chooseShot,
+  } = useContext(Studio)
   const take = takes.get(id)
   const refs = inputs(graph, id, assets, runs)
-  const input = assemble(graph, id, assets, runs)
-  const error = videoProblem(input, assets, protocol, limits)
+  const input = assemble(graph, id, assets, runs, protocol)
+  const roles = cardRoles(protocol, graph.nodes.find((n) => n.id === id)?.data, refs)
+  const error = shotRoute(id).error || videoProblem(input, assets, protocol, limits)
   const descriptor = videoDescriptor(protocol)
   const preview = descriptor.preview(
     input,
@@ -353,16 +548,21 @@ function ContextPanel({ id, notify }: { id: string; notify: Props['notify'] }) {
         <div role="alert" className="task-help" data-tone="bad">
           <strong>{t('暂时无法生成', 'Cannot render yet')}</strong>
           <div>{statusLabel(error)}</div>
-          {(!limits.ratios.includes(input.ratio) ||
-            !limits.durations.includes(input.duration) ||
-            input.steps < limits.minSteps ||
-            input.steps > limits.maxSteps) && (
+          {((input.resolution && limits.resolutions && !limits.resolutions.includes(input.resolution)) ||
+            (usesVideoField(protocol, 'ratio') && !limits.ratios.includes(input.ratio)) ||
+            (usesVideoField(protocol, 'duration') && !limits.durations.includes(input.duration)) ||
+            (usesVideoField(protocol, 'steps') &&
+              (input.steps < limits.minSteps || input.steps > limits.maxSteps)) ||
+            (providerFor(protocol)?.seed && input.seed > 2147483647)) && (
             <button type="button" className="minor" onClick={() => open({ type: 'params', id })}>
               {t('调整生成参数', 'Adjust render settings')}
             </button>
           )}
         </div>
       )}
+      <button type="button" className="minor tm-private" onClick={() => chooseShot(id)}>
+        {t('本镜模型与素材角色', 'Shot model and roles')} · {shotRoute(id).model}
+      </button>
       {!!take?.changes.length && (
         <div className="repeat-note">
           {t(
@@ -384,11 +584,42 @@ function ContextPanel({ id, notify }: { id: string; notify: Props['notify'] }) {
           'Reordering media updates the numbers in the shot prompt. Text nodes are prepended in list order. Check the numbers in those nodes manually.',
         )}
       </p>
+      <AudioSummary input={input} />
+      <CostPreview input={input} />
+      {!team.share &&
+        (protocol === 'seedance' || protocol === 'happywan') &&
+        refs.map(
+          (r, i) =>
+            r.kind === 'video' &&
+            r.asset &&
+            refs.findIndex((x) => x.asset?.id === r.asset?.id) === i && (
+              <VideoReference
+                key={[protocol, r.asset.id, r.asset.mappingId].join(':')}
+                label={r.label}
+                asset={r.asset}
+                refresh={refreshAssets}
+              />
+            ),
+        )}
       {refs.map((r, i) => (
         <div key={r.source} className="ref-row">
           <div className="mini">{r.kind === 'text' ? 'T' : <Thumb asset={r.asset} />}</div>
-          <span>{r.label}</span>
-          <strong>{r.title}</strong>
+          <span>
+            {r.label}
+            {roles[i] && (
+              <>
+                <br />
+                {roles[i]}
+              </>
+            )}
+          </span>
+          <strong title={r.title}>{r.title}</strong>
+          {r.kind === 'audio' && !!r.asset?.duration && (
+            <small>
+              {+r.asset.duration.toFixed(2)} s
+              {protocol === msr && r.asset.duration > 5 && t(' · 取前 5 秒', ' · First 5 s')}
+            </small>
+          )}
           <Button title={t('上移', 'Move up')} disabled={!i} onClick={() => order(id, i, i - 1)}>
             <ArrowUp />
           </Button>
@@ -443,8 +674,20 @@ function Version({
   run: Run
   take?: ShotVersion
 }) {
-  const { assets, graph, edit, open, chooseVideo, restoreShot, offline, generate, busy, runs } =
-    useContext(Studio)
+  const {
+    assets,
+    graph,
+    edit,
+    open,
+    chooseVideo,
+    restoreShot,
+    offline,
+    generate,
+    busy,
+    runs,
+    protocol,
+    limits,
+  } = useContext(Studio)
   const info = describeRun(run, offline)
   const latest = nodeRun(runs, run.nodeId)?.id === run.id
   const shot = graph.nodes.find((n) => n.id === run.nodeId)
@@ -471,6 +714,32 @@ function Version({
   const node = graph.nodes.find((n) => n.data.owner === run.nodeId)
   const asset = getAsset(assets, run.assetId)
   const p = run.input
+  const roles = run.sourceOnly
+    ? []
+    : referenceRoles(
+        run.protocol,
+        p.files.map((f) => getAsset(assets, f.id)?.kind),
+        p.ltxBackground,
+      ).map((role, i) => (p.files[i].role ? roleName(p.files[i].role, language === 'en') : role))
+  const canReuse = (field: string) => usesVideoField(run.protocol, field) && usesVideoField(protocol, field)
+  const reusable = run.sourceOnly
+    ? {}
+    : {
+        ...(protocol === msr && run.protocol === msr
+          ? { ltxResolution: p.resolution || '480p', ltxBackground: !!p.ltxBackground }
+          : protocol !== msr &&
+              run.protocol !== msr &&
+              canReuse('resolution') &&
+              limits.resolutions?.includes(p.resolution || '720p')
+            ? { resolution: p.resolution || '720p' }
+            : {}),
+        ...(canReuse('ratio') && limits.ratios.includes(p.ratio) ? { ratio: p.ratio } : {}),
+        ...(canReuse('seed') && (!providerFor(protocol) || p.seed <= 2147483647) ? { seed: p.seed } : {}),
+        ...(canReuse('steps') && p.steps >= limits.minSteps && p.steps <= limits.maxSteps
+          ? { steps: p.steps }
+          : {}),
+        ...(canReuse('duration') && limits.durations.includes(p.duration) ? { duration: p.duration } : {}),
+      }
   return (
     <section className="version">
       <div className="row">
@@ -484,6 +753,7 @@ function Version({
       </div>
       {!take && <RunHelp run={run} offline={offline} />}
       <FinishedTiming run={run} />
+      <RunCost run={run} refresh={refreshAssets} />
       {run.videoId && (
         <div className="job-id">
           <span>
@@ -514,6 +784,14 @@ function Version({
             </p>
           ) : (
             <>
+              {!run.videoId && run.protocol === 'xyq' && (
+                <p>
+                  {t(
+                    '请从小云雀核对 thread_id 和 run_id，再按「thread_id 字符数_thread_id_run_id」填写。例如 thread_id 为 abc、run_id 为 def 时填 3_abc_def。',
+                    'Verify both Xiaoyunque IDs. Enter thread length_thread_id_run_id. For thread abc and run def, use 3_abc_def.',
+                  )}
+                </p>
+              )}
               {!run.videoId && (
                 <input
                   aria-label={t('远端任务 ID', 'Remote job ID')}
@@ -609,16 +887,19 @@ function Version({
         <>
           <p className="full-prompt">{p.prompt}</p>
           <div className="source-summary">
-            {p.files.map((f) => (
+            {p.files.map((f, i) => (
               <button key={f.label} onClick={() => open({ type: 'media', id: f.id })} title={f.title}>
-                {f.label} · {f.title}
+                {f.label} · {roles[i] && roles[i] + ' · '}
+                {f.title}
               </button>
             ))}
           </div>
           <small>
-            {run.protocol === 'hailuo' ? t('跟随首帧', 'First frame ratio') : p.ratio}　{p.duration}s　
-            {providerFor(run.protocol)?.resolution || p.steps + t(' 步', ' steps')}
-            {providerFor(run.protocol)?.seed !== false && ' · ' + t('种子 ', 'Seed ') + p.seed}
+            {renderRatio(run.protocol, p.ratio)}　{renderDuration(run, assets)}　
+            {usesVideoField(run.protocol, 'steps')
+              ? p.steps + t(' 步', ' steps')
+              : renderResolution(run.protocol, p.resolution)}
+            {usesVideoField(run.protocol, 'seed') && ' · ' + t('种子 ', 'Seed ') + p.seed}
           </small>
         </>
       )}
@@ -647,17 +928,11 @@ function Version({
             {node.data.finalized ? t('查看候选', 'Preview take') : t('使用该版本', 'Use take')}
           </button>
         )}
-        {node && !run.sourceOnly && (
+        {node && Object.keys(reusable).length > 0 && (
           <button
             className="minor"
             onClick={() => {
-              const { files, ...settings } = p
-              edit(run.nodeId, {
-                ...(run.protocol !== 'hailuo' ? { ratio: settings.ratio } : {}),
-                ...(providerFor(run.protocol)?.seed !== false ? { seed: settings.seed } : {}),
-                ...(!providerFor(run.protocol) ? { steps: settings.steps } : {}),
-                duration: settings.duration,
-              })
+              edit(run.nodeId, reusable)
               notify(t('已套用此版本支持的参数', 'Applied supported settings from this take.'))
             }}
           >
@@ -713,6 +988,7 @@ export function Panel({
     attempt,
     offline,
     protocol,
+    videoModel,
     limits,
     images,
     takes: inspections,
@@ -724,6 +1000,17 @@ export function Panel({
   const [tab, choose] = useState('')
   const vendor = providerFor(protocol)
   const [steps, setSteps] = useState(String(data?.steps ?? 12))
+  const resolutions = limits.resolutions ?? resolutionsFor(protocol, videoModel)
+  const [resolution, setResolution] = useState(
+    protocol === msr ? data?.ltxResolution || '480p' : data?.resolution || '720p',
+  )
+  const sourceTiming = protocol === 'happywan' && data?.videoMode === 'edit'
+  const canSetRatio =
+    usesVideoField(protocol, 'ratio') &&
+    !(protocol === 'happywan' && ['edit', 'extend', 'first', 'frames'].includes(data?.videoMode || ''))
+  const canSetDuration = usesVideoField(protocol, 'duration') && !sourceTiming
+  const canSetSteps = usesVideoField(protocol, 'steps')
+  const canSetSeed = usesVideoField(protocol, 'seed')
   const [seed, setSeed] = useState(String(data?.seed ?? 3100))
   const [duration, setDuration] = useState(data?.duration ?? 5)
   const [ratio, setRatio] = useState(data?.ratio || '16:9')
@@ -794,6 +1081,7 @@ export function Panel({
           )}
           <div className="row">
             <span>{asset.name}</span>
+            {asset.kind === 'audio' && !!asset.duration && <small>{+asset.duration.toFixed(2)} s</small>}
             <div className="spacer" />
             {asset.kind === 'video' && (
               <button
@@ -880,7 +1168,9 @@ export function Panel({
               <button key={a.id} onClick={() => addAsset(a)} title={a.name}>
                 <div>
                   <Thumb asset={a} />
-                  {a.duration && <small>{timeText(a.duration)}</small>}
+                  {a.duration && (
+                    <small>{a.kind === 'audio' ? +a.duration.toFixed(2) + ' s' : timeText(a.duration)}</small>
+                  )}
                 </div>
                 <span>{mediaName(a)}</span>
               </button>
@@ -894,6 +1184,7 @@ export function Panel({
       content = (
         <>
           {local && <RunHelp run={local} offline={offline} />}
+          <ChannelSummary runs={history} />
           {!!takes.length && (
             <button className="minor block" onClick={() => open({ type: 'compare', id })}>
               <Columns2 />
@@ -988,7 +1279,7 @@ export function Panel({
       )
       break
     case 'context':
-      content = <ContextPanel id={id} notify={notify} />
+      content = <ContextPanel id={id} notify={notify} refreshAssets={refreshAssets} />
       break
     case 'presets':
       content = <PromptLibrary panel={panel} close={close} notify={notify} />
@@ -1042,11 +1333,28 @@ export function Panel({
           className="controls"
           onSubmit={(e) => {
             e.preventDefault()
-            if (!Number.isSafeInteger(+seed) || !Number.isSafeInteger(+steps))
+            if (
+              (canSetSeed && !Number.isSafeInteger(+seed)) ||
+              (canSetSteps && !Number.isSafeInteger(+steps))
+            )
               return notify(t('种子与步数必须为安全整数', 'Seed and steps must be safe integers.'))
-            if (!limits.ratios.includes(ratio) || !limits.durations.includes(duration))
-              return notify(t('请选择模型支持的画幅和时长。', 'Choose a supported ratio and duration.'))
-            edit(id, { seed: +seed, steps: +steps, ratio, duration })
+            if (canSetRatio && !limits.ratios.includes(ratio))
+              return notify(t('请选择模型支持的画幅。', 'Choose a supported aspect ratio.'))
+            if (canSetDuration && !limits.durations.includes(duration))
+              return notify(t('请选择模型支持的时长。', 'Choose a supported duration.'))
+            if (resolutions.length && !resolutions.includes(resolution))
+              return notify(t('请选择支持的分辨率', 'Choose a supported resolution.'))
+            edit(id, {
+              ...(protocol === msr
+                ? { ltxResolution: resolution }
+                : resolutions.length
+                  ? { resolution }
+                  : {}),
+              ...(canSetSeed ? { seed: +seed } : {}),
+              ...(canSetSteps ? { steps: +steps } : {}),
+              ...(canSetRatio ? { ratio } : {}),
+              ...(canSetDuration ? { duration } : {}),
+            })
             close()
           }}
         >
@@ -1055,7 +1363,31 @@ export function Panel({
               {vendor.name} · {t(vendor.help, vendor.english)}
             </p>
           )}
-          {protocol !== 'hailuo' && (
+          {resolutions.length > 0 && (
+            <label>
+              {t('输出分辨率', 'Output resolution')}
+              <select value={resolution} onChange={(e) => setResolution(e.target.value)}>
+                {!resolutions.includes(resolution) && (
+                  <option disabled value={resolution}>
+                    {resolution} · {t('不支持', 'Unsupported')}
+                  </option>
+                )}
+                {resolutions.map((r) => (
+                  <option key={r} value={r}>
+                    {protocol === msr ? msrQuality(r) : r}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {sourceTiming ? (
+            <p>
+              {t('编辑时沿用原片的时长和画幅。', 'Editing keeps the original duration and aspect ratio.')}
+            </p>
+          ) : (
+            !canSetDuration && data && <AudioSummary input={assemble(graph, id, assets, runs, protocol)} />
+          )}
+          {canSetRatio && (
             <label>
               {t('画幅比例', 'Aspect ratio')}
               <select value={ratio} onChange={(e) => setRatio(e.target.value)}>
@@ -1070,36 +1402,45 @@ export function Panel({
               </select>
             </label>
           )}
-          <label>
-            {t('视频时长', 'Duration')}
-            <span>
-              {duration}
-              {t(' 秒', ' s')}
-            </span>
-            {limits.durations.length === 12 ? (
-              <input
-                type="range"
-                value={duration}
-                min="4"
-                max="15"
-                onChange={(e) => setDuration(+e.target.value)}
-              />
-            ) : (
-              <select value={duration} onChange={(e) => setDuration(+e.target.value)}>
-                {!limits.durations.includes(duration) && (
-                  <option disabled value={duration}>
-                    {duration} s · {t('不支持', 'Unavailable')}
-                  </option>
-                )}
-                {limits.durations.map((n) => (
-                  <option key={n} value={n}>
-                    {n} s
-                  </option>
-                ))}
-              </select>
-            )}
-          </label>
-          {!vendor && (
+          {canSetDuration && (
+            <label>
+              {t('视频时长', 'Duration')}
+              <span>
+                {duration}
+                {t(' 秒', ' s')}
+              </span>
+              {limits.durations.length === 12 &&
+              limits.durations.every((n, i) => n === i + 4) &&
+              limits.durations.includes(duration) ? (
+                <input
+                  type="range"
+                  value={duration}
+                  min="4"
+                  max="15"
+                  onChange={(e) => setDuration(+e.target.value)}
+                />
+              ) : (
+                <select value={duration} onChange={(e) => setDuration(+e.target.value)}>
+                  {!limits.durations.includes(duration) && (
+                    <option disabled value={duration}>
+                      {duration} s · {t('不支持', 'Unavailable')}
+                    </option>
+                  )}
+                  {limits.durations.map((n) => (
+                    <option key={n} value={n}>
+                      {n} s
+                    </option>
+                  ))}
+                </select>
+              )}
+            </label>
+          )}
+          {!!resolutions.length && data && (
+            <CostPreview
+              input={{ ...assemble(graph, id, assets, runs, protocol), ratio, duration, resolution }}
+            />
+          )}
+          {canSetSteps && (
             <label>
               {t('推理步数', 'Steps')}
               <input
@@ -1113,7 +1454,7 @@ export function Panel({
               />
             </label>
           )}
-          {vendor?.seed !== false && (
+          {canSetSeed && (
             <label>
               {t('随机种子', 'Random seed')}
               <div className="row">
@@ -1135,18 +1476,34 @@ export function Panel({
               </div>
             </label>
           )}
-          {!vendor && (
-            <p>
-              {videoDescriptor(protocol).name}
-              {t(' · 短边 768 像素 · 24 fps', ' · 768 px on the short side · 24 fps')}
+          {protocol === msr ? (
+            <p className="profile-cloud-note">
+              {msrQuality(resolution)} · 24 fps
               <br />
-              {t('推理步数', 'Steps')}{' '}
-              {limits.maxSteps === Number.MAX_SAFE_INTEGER
-                ? '≥ ' + limits.minSteps
-                : limits.minSteps + '–' + limits.maxSteps}
-              {limits.maxPrompt < Number.MAX_SAFE_INTEGER &&
-                ' · ' + t('提示词上限 ', 'Prompt limit ') + limits.maxPrompt}
+              {resolution === '960p'
+                ? t(
+                    '先生成 480p，再放大精修，耗时和显存需求更高。',
+                    'Renders at 480p, then upscales and refines. Uses more time and memory.',
+                  )
+                : t(
+                    '建议先用 5 秒预览确认主体和音色，再选择 960p 精修。',
+                    'Try 5 s first to check subjects and voices, then refine at 960p.',
+                  )}
             </p>
+          ) : (
+            !vendor && (
+              <p>
+                {videoDescriptor(protocol).name}
+                {t(' · 短边 768 像素 · 24 fps', ' · 768 px on the short side · 24 fps')}
+                <br />
+                {t('推理步数', 'Steps')}{' '}
+                {limits.maxSteps === Number.MAX_SAFE_INTEGER
+                  ? '≥ ' + limits.minSteps
+                  : limits.minSteps + '–' + limits.maxSteps}
+                {limits.maxPrompt < Number.MAX_SAFE_INTEGER &&
+                  ' · ' + t('提示词上限 ', 'Prompt limit ') + limits.maxPrompt}
+              </p>
+            )
           )}
           <div className="modal-actions">
             <button type="button" className="minor" onClick={close}>
@@ -1199,6 +1556,7 @@ export function Panel({
           connect={connect}
           busy={busy}
           imageChanged={images.configure}
+          initialProtocol={panel.initialProtocol}
           initialTab={panel.imageSetup ? 'image' : 'video'}
         />
       )

@@ -4,19 +4,54 @@
 
 **A local-first infinite canvas for AI filmmaking**
 
-Connect visual and audio references, queue dependent shots, compare takes in sync, and assemble local MP4 rough cuts. FrameIslet includes a Chinese editor with English controls in beta, an offline demo and adapters for H3 Ref2VA, Seedance, Hailuo, SiliconFlow, FrameIslet JSON gateways and optional image generation. Model weights and an inference server are not included.
+Connect visual and audio references, queue dependent shots, compare takes in sync, and assemble local MP4 rough cuts. FrameIslet includes a Chinese editor with English controls in beta, an offline demo and adapters for H3 Ref2VA, WaveSpeed, LTX, HappyWan, Seedance via Xiaoyunque credits or Volcengine Ark, Hailuo, SiliconFlow, FrameIslet JSON gateways and optional image generation. Model weights and an inference server are not included.
 
 一款本地优先的无限画布，支持个人创作和内网团队部署，用于组织多模态视频生成。把图片、视频、声音、文本和上一镜成片连接到生成节点，检查实际提示词和参考顺序，再提交给你选择的视频服务。断开模型后也可以编辑、保存、复用模板和导出工程。
+
+**自部署 LTX-2.5 · MSR V2** 可在顶栏的视频模型选择器中添加。连接 ComfyUI 后可直接用多张角色图、场景和声音参考生成视频，详见[模型接入说明](docs/ADAPTERS.md)。
 
 [产品对照和迭代计划](docs/COMPARISON.md) · [参与开发](CONTRIBUTING.md) · [安全与隐私](SECURITY.md) · [MIT](LICENSE)
 
 ![帧屿在空白工作区中打开双图示例，左侧是纸船与水巷，两条连线指向视频生成卡](docs/preview.png)
 
-## 1.20 团队视频模型
+## 1.25 逐镜选择模型
+
+点顶栏设置 **工作区默认模型**，点视频卡的模型名称打开 **镜头模型与素材**。旧画布沿用默认模型。选择一条连接并应用后，该卡显示「固定」。即使固定的连接和当前默认相同，后续切换默认模型也不会改变这张卡。选择「跟随工作区」可恢复跟随。
+
+- 模型列表会用当前素材检查兼容性。两张人物和场景参考图切到首尾帧模型时，即使文件都能用，也会提醒用途变化。可直接指定生成模式，在每份素材右侧选择角色。
+- 试另一种模型可用「适配副本」。例如双图切海螺时选定首帧，检查约定时长，直接修改副本提示词中断开的引用。生成结果保留在独立的试验镜头里。批量生成时需要手动勾选试验镜头。
+- 「批量生成」可混选不同模型。检查每镜接收方、素材和费用，再分别确认外部服务。取消任意一次确认，整批均不提交。组合试片使用所选镜头的模型。
+- 同一镜头可以换模型继续生成，历史版本仍可查看。导出工程和模板后保留模式及素材用途，导入时重新确认接收方。更多信息见[协议和能力配置](docs/ADAPTERS.md)。
+
+## 1.23 小云雀积分与视频渠道用量
+
+可以保留自部署 H3 作为默认连接，先用本地算力试镜，再切到小云雀为同一张卡生成新版本。帧屿服务端按[小云雀官方 CLI](https://github.com/Pippit-dev/cli)（`@pippit-dev/cli` 1.0.58）的 HTTP 协议接入，无需安装 CLI 或登录浏览器。
+
+1. 在[小云雀开放平台](https://www.xiaoyunque.com/cli)获取 Access Key。点击顶栏模型名称，在「添加云端模型」中选择「Seedance · 小云雀积分」。已有连接时可通过「管理连接」再建一条。
+2. 选择模型，填写 Access Key，点击「读取空间」，选定个人或团队空间。核对积分余额和账号可见的模型，再保存连接。上述查询不会发起生成。[团队版](docs/TEAM.md#小云雀积分空间)由管理员配置，成员可使用已开放的团队空间。
+3. 回到模型菜单选中该连接，点击「确认选择」。提交前核对扣费空间、外发素材和任务数。可纯文本生成，也可直接上传本地图片、视频和音频，单图按参考图发送。
+
+帧屿提供 Seedance 2.0、Fast、Mini、Mini Lite 和 2.5 预设，支持 4–15 秒，默认 720p。2.0 标准版和 2.5 还可选 1080p。单次最多 9 张图、3 段视频、3 段音频，共 12 份、32 MiB。可用模型、参数和权限以小云雀为准。
+
+可用积分低于 100 时会提醒。每条任务上传前会重新检查余额，余额无法确认或已用完时停止提交。当前接入的接口没有单次生成的预报价，剩余积分也可能不足以支付整批任务。会员折扣和赠送积分的适用范围请以平台结算为准。
+
+在「生成记录 → 视频渠道用量」查看各模型用量。自部署 H3 单列任务数，支持报价的云端模型按提交时的单价估算成功任务的金额。小云雀任务结束后按会话和任务编号核对官方明细，实扣、预扣和退还分别显示。若账单尚未入账，可在原任务点击「同步账单」，无需再次生成。
+
+## 1.22 混合参考和服务器磁盘
+
+从顶栏模型菜单添加 HappyWan 或火山方舟 Seedance 2.0。HappyWan 需要百炼业务空间 ID、地域和该地域的 API Key，火山方舟使用自己的 API Key。连接图片、音频或视频后，在「查看上下文」核对参考素材。通过方舟提交的参考视频需绑定方舟素材 ID 或公开 HTTPS 直链。[查看配置示例与限制](docs/ADAPTERS.md#happywan-与-seedance-混合参考)。
+
+单击生成卡上的分辨率打开参数面板。调整时长、比例和分辨率可查看费用估算，批量生成也会显示合计。个人工作区从左上角画布菜单打开「素材空间」，团队还可以进入「团队工作区 → 队列与用量」查看数据目录所在分区的可用容量。低空间提醒不会自动删除素材。
+
+## 对白与视频模型
+
+点顶栏模型名称，在「添加云端模型」里选 InfiniteTalk Fast、LongCat Avatar 1.6 或 LTX-2.5 Fast。输入一次 [WaveSpeed Key](https://wavespeed.ai/accesskey) 可勾选添加四个单人和双人预设。使用单独的 [LTX Key](https://console.ltx.io/) 可添加音频驱动与图生视频两种模式。保存后回到画布选模型，原来的默认连接保持不变。密钥只在管理员的连接设置中填写。
+
+单人对白接一张图和一段音频。Multi 接一张双人合照和两段音频，第一段给左侧，第二段给右侧，先左后右。提交前核对时长、参考价格和接收方。详见[配置、素材限制和计费示例](docs/ADAPTERS.md#对白镜头的快速配置)。
 
 点击顶栏的模型名称 →「管理连接」。管理员选择火山方舟 Seedance 2.0、MiniMax 海螺 2.3 或硅基流动托管的 H3，粘贴对应平台的 API Key。自部署 H3 和兼容的托管网关也可以一起使用。新连接独立保存，勾选「允许团队成员选择此模型」即可开放。要继续默认走内网 H3，保留原默认值即可。
 
-成员在顶栏或生成卡打开「选择视频模型」，选定后用于自己账号下所有画布。提交前请核对接收方、参考素材和任务数。云端「检查配置」仅做本地校验，实际调用可能计费。详见[接入与限制](docs/ADAPTERS.md)和[团队权限](docs/TEAM.md)。
+成员在顶栏设定个人默认模型，生成卡可单独固定连接。提交前请核对接收方、参考素材和任务数。云端「检查配置」不会提交生成，实际调用可能计费。详见[接入与限制](docs/ADAPTERS.md)和[团队权限](docs/TEAM.md)。
 
 ## 团队版升级
 

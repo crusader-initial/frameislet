@@ -1,4 +1,4 @@
-import { providerFor } from '../shared/providers.mjs'
+import { usesVideoField } from '../shared/providers.mjs'
 import { t, statusLabel, takeLabel, changeLabels } from './language'
 import { useContext, useEffect, useRef, useState } from 'react'
 import {
@@ -23,7 +23,7 @@ import { videoProblem } from '../shared/protocols.mjs'
 import { assemble, selectVersion } from '../shared/graph.mjs'
 import type { timeline } from '../shared/timeline.mjs'
 import { downloadTake, type Overlay } from './model'
-import { Studio, Button, Generate } from './Nodes'
+import { Studio, Button, Generate, renderDuration, renderResolution } from './Nodes'
 import { clock } from './Scenes'
 import './shot-editor.css'
 import { describeRun } from '../shared/generation.mjs'
@@ -59,8 +59,9 @@ export default function ShotEditor({
   reviewIds,
   desk,
 }: Props) {
-  const { graph, assets, runs, open, takes, edit, generate, flush, notice, offline, protocol, limits } =
+  const { graph, assets, runs, open, takes, edit, generate, flush, notice, offline, shotRoute } =
     useContext(Studio)
+  const { protocol, limits, error: routeError } = shotRoute(id)
   const task = notice?.nodeId === id ? describeRun(notice, offline) : undefined
   const player = useRef<HTMLVideoElement>(null)
   const review = useDesk(reviewScope(shots, reviewIds), desk, !!reviewIds)
@@ -143,8 +144,8 @@ export default function ShotEditor({
     return () => window.removeEventListener('keydown', handler)
   })
   if (!shot || !data) return null
-  const input = assemble(graph, id, assets, runs)
-  const problem = statusLabel(videoProblem(input, assets, protocol, limits))
+  const input = assemble(graph, id, assets, runs, protocol)
+  const problem = statusLabel(routeError || videoProblem(input, assets, protocol, limits))
   const changed = take?.changes || []
   const label = takeLabel(version?.label)
   const showPrevious = parent?.type === 'review' || parent?.type === 'timeline' || parent?.type === 'episode'
@@ -282,7 +283,7 @@ export default function ShotEditor({
                       {v.favorite ? '★ ' : ''}
                       {takeLabel(v.label)}
                       {v.finalized ? t(' · 定稿', ' · Final') : ''}
-                      {v.run && !v.run.sourceOnly && providerFor(v.run.protocol)?.seed !== false
+                      {v.run && !v.run.sourceOnly && usesVideoField(v.run.protocol, 'seed')
                         ? t(' · 种子 ', ' · Seed ') + v.run.input.seed
                         : ''}
                     </option>
@@ -421,12 +422,11 @@ export default function ShotEditor({
                         : t('已具备生成条件', 'Ready to render'))}
               </span>
               <button onClick={() => open({ type: 'params', id })}>
-                {providerFor(protocol) ? (
-                  providerFor(protocol).resolution +
+                {!usesVideoField(protocol, 'steps') ? (
+                  renderResolution(protocol, input.resolution) +
                   ' · ' +
-                  data.duration +
-                  t(' 秒', ' s') +
-                  (providerFor(protocol).seed ? t(' · 种子 ', ' · Seed ') + data.seed : '')
+                  renderDuration({ protocol, input }, assets) +
+                  (usesVideoField(protocol, 'seed') ? t(' · 种子 ', ' · Seed ') + data.seed : '')
                 ) : (
                   <>
                     {data.steps} {t('步 · 种子', 'steps · Seed')} {data.seed}

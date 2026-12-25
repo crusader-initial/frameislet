@@ -48,6 +48,15 @@ export function progressOf(run) {
 /** @param {State} run */
 function failure(run) {
   const error = run.error || ''
+  if (/小云雀.*积分不足/.test(error))
+    return [
+      run.videoId ? '生成失败' : '积分不足',
+      '小云雀积分不足',
+      '请核对所选空间和积分余额，充值或切换模型后再试。',
+      'settings',
+    ]
+  if (/无法确认小云雀积分余额/.test(error))
+    return ['未能提交', '积分余额待核对', '请在模型连接里检查密钥与空间权限，本次未提交生成。', 'settings']
   if (/out of memory|CUDA OOM|显存不足/i.test(error))
     return ['生成失败', '模型服务显存不足', '缩短视频时长或减少参考素材，等显存空闲后再试。', 'context']
   if (run.videoId && /HTTP 404\b/.test(error))

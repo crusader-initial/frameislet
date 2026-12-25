@@ -464,3 +464,14 @@ label.q-row:hover,
     overflow-x: auto;
   }
 }
+.q-target {
+  display: grid;
+  gap: 4px;
+  border-top: 1px solid #ffffff16;
+  padding-top: 7px;
+  overflow-wrap: anywhere;
+}
+.q-target b {
+  font-size: 12px;
+  font-weight: 500;
+}

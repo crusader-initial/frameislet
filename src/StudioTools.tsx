@@ -1,5 +1,6 @@
 import { providerFor } from '../shared/providers.mjs'
-import { teamFetch } from './team'
+import { msr, msrQuality } from './ltx'
+import { team, teamFetch } from './team'
 import { t, statusLabel } from './language'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -18,7 +19,7 @@ import {
   Music,
   ListVideo,
 } from 'lucide-react'
-import { Studio, Button, Thumb } from './Nodes'
+import { Studio, Button, Thumb, renderDuration, renderRatio } from './Nodes'
 import { TrialSetup } from './TrialSetup'
 import { TrialMatrix } from './TrialMatrix'
 import { assemble, inputs } from '../shared/graph.mjs'
@@ -43,6 +44,7 @@ import './studio-tools.css'
 import { SnapshotDiff } from './SnapshotDiff'
 import RestoreShot from './RestoreShot'
 import { RepairFiles, type MissingFile } from './StorageWarnings'
+import { DiskSpace, diskBytes as bytes } from './DiskSpace'
 
 type Props = {
   panel: Overlay
@@ -319,21 +321,14 @@ function Snapshots({ load }: Props) {
   )
 }
 
-const bytes = (n: number) =>
-  n >= 1024 ** 3
-    ? (n / 1024 ** 3).toFixed(1) + ' GiB'
-    : n >= 1024 ** 2
-      ? (n / 1024 ** 2).toFixed(1) + ' MiB'
-      : Math.ceil(n / 1024) + ' KiB'
-type Disk = {
+type MediaReport = {
   exports: number
-  available: number
-  total: number
+  quota: { availableBytes: number | null; limitBytes: number | null }
   items: { id: string; bytes: number; missing: boolean; refs: string[] }[]
 }
 function Storage({ add, refresh }: Props) {
   const { flush, assets, open } = useContext(Studio)
-  const [report, set] = useState<Disk>()
+  const [report, set] = useState<MediaReport>()
   const [filter, select] = useState('all')
   const [search, query] = useState('')
   const [limit, more] = useState(40)
@@ -342,7 +337,7 @@ function Storage({ add, refresh }: Props) {
     action.run(async () => {
       await flush()
       await refresh()
-      set(await api<Disk>('storage'))
+      set(await api<MediaReport>('storage'))
     })
   useEffect(() => {
     void scan()
@@ -373,10 +368,11 @@ function Storage({ add, refresh }: Props) {
   })
   return (
     <>
+      <DiskSpace />
       <div className="disk-summary">
         <div className="studio-line">
           <strong>
-            {t('本机媒体 ·', 'Local media ·')} {bytes(total)}
+            {t('我的素材 ·', 'My media ·')} {bytes(total)}
           </strong>
           <button className="minor" disabled={action.working} onClick={scan}>
             <RefreshCw />
@@ -398,22 +394,32 @@ function Storage({ add, refresh }: Props) {
         </div>
         {report && (
           <p>
-            {t('磁盘可用', 'Available')} {bytes(report.available)} / {bytes(report.total)}　
-            {t('·　未引用', '· Unused')} {unused.length}{' '}
+            {team.mode === 'team' && report.quota && (
+              <>
+                {t('个人素材配额', 'Personal media quota')}{' '}
+                {report.quota.limitBytes
+                  ? bytes(report.quota.availableBytes ?? 0) +
+                    t(' 可用 / ', ' free / ') +
+                    bytes(report.quota.limitBytes)
+                  : t('不限额', 'Unlimited')}
+                {' · '}
+              </>
+            )}
+            {t('未引用', 'Unused')} {unused.length}{' '}
             {t('份，共', unused.length === 1 ? 'file totaling' : 'files totaling')} {bytes(sum(unused))}
           </p>
         )}
         {!!report?.exports && (
           <small>
-            {t('另有本机导出文件', 'Local exports use another')} {bytes(report.exports)}
-            {t('，单独存放在 data/exports 中。', ', stored separately in data/exports.')}
+            {t('另有导出文件', 'Exports use another')} {bytes(report.exports)}
+            {t('，单独存放。', ', stored separately.')}
           </small>
         )}
       </div>
       <p>
         {t(
-          '统计所有画布的本地媒体，同一文件只计一次。已检查画布、生成记录、快照、模板和未结束的队列。未引用的素材仍留在库中。',
-          'Each local file is counted once across all canvases. References include renders, snapshots, templates and unfinished queues. Unused files stay in your library.',
+          '统计我的所有画布，同一份素材只计一次。已检查画布、生成记录、快照、模板和未结束的队列。未引用的素材仍留在库中。',
+          'Each file is counted once across your canvases. References include renders, snapshots, templates and unfinished queues. Unused files stay in your library.',
         )}
       </p>
       {action.alert}
@@ -518,7 +524,7 @@ function Storage({ add, refresh }: Props) {
 
 type Frame = { file: File; url: string; index: number; count: number; time: number; name: string }
 function Frames({ panel, add }: Props) {
-  const { graph, assets, runs, limits } = useContext(Studio)
+  const { graph, assets, runs, shotRoute } = useContext(Studio)
   const video = useRef<HTMLVideoElement>(null)
   const asset = assets.find((a) => a.id === panel.id && a.kind === 'video')
   const shots = useMemo(
@@ -531,6 +537,7 @@ function Frames({ panel, add }: Props) {
   const [position, select] = useState(panel.time === undefined ? 'last' : 'time')
   const [time, seek] = useState(panel.time || 0)
   const action = useAction()
+  const { limits } = shotRoute(target)
   const refs = inputs(graph, target, assets, runs)
   const pictures = refs.filter((r) => r.kind === 'image').length
   const full =
@@ -709,8 +716,19 @@ function Frames({ panel, add }: Props) {
   )
 }
 
-function Variants({ panel, start, adopt, health, refresh }: Props) {
-  const { graph, assets, runs, takes, busy, queue, open, videoRevision } = useContext(Studio)
+function Variants({ panel, start, adopt, refresh }: Props) {
+  const {
+    graph,
+    assets,
+    runs,
+    takes,
+    busy,
+    queue,
+    open,
+    videoRevision,
+    shotRoute,
+    videoConnection: workspace,
+  } = useContext(Studio)
   const shots = timeline(graph, assets, runs, loadOrder(graph), 'all').shots
   const last = queue?.projectId === graph.id && queue.variants ? queue : undefined
   const [id, pick] = useState(
@@ -718,8 +736,11 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
   )
   const shot = shots.find((s) => s.id === id)
   const take = takes.get(id)
-  const input = shot && assemble(graph, id, assets, runs)
-  const [config, connection] = useState<{ base: string; model: string; connection: Connection }>()
+  const { videoConnection, protocol, health } = shotRoute(id)
+  const input = shot && assemble(graph, id, assets, runs, protocol)
+  const config = videoConnection
+    ? { base: videoConnection.base || '', model: videoConnection.model || '', connection: videoConnection }
+    : undefined
   const [group, select] = useState(last?.items[0].nodeId === id ? last.id : '')
   const [preview, review] = useState<BatchRequest>()
   const action = useAction()
@@ -730,23 +751,15 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
   )
   const groups = Array.from(new Set([...(last?.items[0].nodeId === id ? [last.id] : []), ...history]))
   useEffect(() => {
-    let active = true
     review(undefined)
-    connection(undefined)
-    api<{ base: string; model: string; connection: Connection }>('settings')
-      .then((settings) => {
-        if (active) connection(settings)
-      })
-      .catch((e) => {
-        if (active) action.error(message(e))
-      })
-    return () => {
-      active = false
-    }
-  }, [videoRevision])
+  }, [videoRevision, videoConnection?.id])
   const profile = providerFor(config?.connection.protocol)
   const hasSeed =
-    providerFor(current?.protocol ?? runs.find((r) => r.queueId === group)?.protocol)?.seed !== false
+    providerFor(
+      current?.items[0]?.connection?.protocol ??
+        current?.protocol ??
+        runs.find((r) => r.queueId === group)?.protocol,
+    )?.seed !== false
   const historyItems = new Map<number, BatchItem>()
   for (const run of runs.filter((r) => r.nodeId === id && r.queueId === group && r.variant).reverse()) {
     const status = run.status === 'completed' ? 'completed' : 'failed'
@@ -754,7 +767,7 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
       cell: run.cell,
       nodeId: id,
       title: shot?.title || '',
-      duration: run.input.duration,
+      duration: run.audioSeconds ?? run.input.duration,
       dependsOn: [],
       seed: run.input.seed,
       jobId: run.id,
@@ -775,14 +788,19 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
     select(next === last?.items[0].nodeId ? last.id : '')
   }
   function submit() {
-    if (!preview) return
+    if (!preview || !workspace) return
     if (inputChanges(preview.items[0].expected, input!, preview.connection.protocol).length) {
       review(undefined)
       action.error(t('镜头输入有变化，请重新预检', 'Shot inputs changed. Run preflight again.'))
       return
     }
     void action.run(async () => {
-      await start(preview)
+      await start({
+        ...preview,
+        connection: workspace,
+        endpoint: workspace.base || '',
+        model: workspace.model || '',
+      })
       select(preview.id)
       review(undefined)
     })
@@ -897,13 +915,15 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
             )}
             <section>
               <strong>
-                {profile?.seed === false ? t('跟随首帧', 'First frame') : input.ratio} · {input.duration}{' '}
-                {t('秒', 's')} ·{' '}
-                {!profile && (
-                  <>
-                    {input.steps} {t('步', 'steps')} ·{' '}
-                  </>
-                )}
+                {renderRatio(config?.connection.protocol, input.ratio)} ·{' '}
+                {renderDuration({ protocol: config?.connection.protocol, input }, assets)} ·{' '}
+                {config?.connection.protocol === msr
+                  ? msrQuality(input.resolution) + ' · '
+                  : !profile && (
+                      <>
+                        {input.steps} {t('步', 'steps')} ·{' '}
+                      </>
+                    )}
                 {input.files.length} {t('份参考', input.files.length === 1 ? 'reference' : 'references')}
               </strong>
               <details>
@@ -918,7 +938,7 @@ function Variants({ panel, start, adopt, health, refresh }: Props) {
             </section>
           </div>
           <TrialSetup
-            key={id}
+            key={id + videoConnection?.id}
             id={id}
             input={input}
             config={config}

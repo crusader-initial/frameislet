@@ -8,7 +8,7 @@ import { generator, node, edge, assemble, output, ORIGINAL, EMPTY, validateGraph
 import { timeline } from '../shared/timeline.mjs'
 import { snapshotDiff } from '../shared/snapshotDiff.mjs'
 
-async function fixture(t) {
+async function fixture(t, roles = false) {
   const root = mkdtempSync(join(tmpdir(), 'restore-shot-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const store = createStore(root)
@@ -21,6 +21,12 @@ async function fixture(t) {
   first.data.cueVariants = [{ assetId: 'motion', caption: '一' }]
   first.data.title = 'one'
   second.data.title = 'two'
+  if (roles) {
+    first.data.videoProfileId = 'snapshot-model'
+    first.data.videoMode = 'reference'
+    first.data.videoRoles = { shared: 'character1' }
+    second.data.videoRoles = { shared: 'scene', start: 'video' }
+  }
   const g = store.saveProject(
     {
       id: 'demo',
@@ -201,4 +207,35 @@ test('历史上的空结果保持空白，不隐式选中后来生成的版本',
   await store.snapshots.shotPlan({ ...body, token }, assets, true)
   assert.equal(graph().nodes[1].data.runId, EMPTY)
   assert.equal(store.projectRuns(empty.id).length, 1)
+})
+
+test('单镜恢复给复制的素材及下游冻结视频重绑原来的角色，预览不改当前画布', async (t) => {
+  const { graph, store, run, plan, assets, runs } = await fixture(t, true)
+  const next = structuredClone(graph())
+  const [first, , , , shared] = next.nodes
+  shared.data.assetId = 'canal'
+  delete first.data.videoProfileId
+  first.data.videoMode = 'first'
+  first.data.videoRoles = { shared: 'first' }
+  run('changed', 1)
+  const before = store.saveProject(next, 1)
+  const report = await plan()
+  for (const field of ['素材用途', '生成模式', '视频模型'])
+    assert.ok(report.diff.fields.some((f) => f.label === field))
+  assert.deepEqual(graph().nodes, before.nodes)
+  assert.deepEqual(graph().nodes[2].data.videoRoles, { shared: 'scene', start: 'video' })
+  await plan({ token: report.token }, true)
+  const restored = graph()
+  const input = restored.edges.find((e) => e.target === 'first').source
+  const downstream = restored.edges.find((e) => e.target === 'second' && e.source !== 'shared').source
+  assert.notEqual(input, 'shared')
+  assert.notEqual(downstream, 'start')
+  assert.equal(restored.nodes[0].data.videoProfileId, 'snapshot-model')
+  assert.deepEqual(restored.nodes[0].data.videoRoles, { [input]: 'character1' })
+  assert.deepEqual(restored.nodes[2].data.videoRoles, { shared: 'scene', [downstream]: 'video' })
+  assert.deepEqual(
+    assemble(restored, 'second', assets, runs(), 'h3').files.map((f) => f.role),
+    ['scene', 'video'],
+  )
+  assert.equal((await plan()).changed, false)
 })

@@ -58,3 +58,11 @@
 .repair-files li small {
   color: #b8ab9b;
 }
+
+.storage-issues[data-level='critical'] {
+  background: #391f26;
+  border-color: #a75c67;
+}
+.storage-issues[data-level='critical'] summary {
+  color: #ffb2b4;
+}

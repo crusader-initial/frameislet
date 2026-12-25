@@ -1,4 +1,4 @@
-import { providerFor } from './providers.mjs'
+import { providerFor, usesVideoField } from './providers.mjs'
 import { assemble, shotVersions, ORIGINAL } from './graph.mjs'
 
 /** @typedef {import('../src/model').Input} Input */
@@ -60,15 +60,32 @@ export function recordOriginals(graph, assets, runs, source, owner) {
 export function inputChanges(before, current, protocol = '') {
   const vendor = providerFor(protocol)
   const changes = []
+  if ((before.videoMode || 'auto') !== (current.videoMode || 'auto')) changes.push('生成模式')
+  if (
+    before.files.length === current.files.length &&
+    before.files.some((f, i) => f.role !== current.files[i].role)
+  )
+    changes.push('素材角色')
   if (before.prompt !== current.prompt) changes.push('提示词')
   if (
     before.files.length !== current.files.length ||
-    before.files.some((f, i) => f.id !== current.files[i].id || f.label !== current.files[i].label)
+    before.files.some(
+      (f, i) =>
+        f.id !== current.files[i].id ||
+        f.label !== current.files[i].label ||
+        (vendor?.referenceVideos && f.mappingId !== current.files[i].mappingId),
+    )
   )
     changes.push('参考素材')
-  if (protocol !== 'hailuo' && before.ratio !== current.ratio) changes.push('画幅')
-  if (before.duration !== current.duration) changes.push('时长')
-  if (!vendor && before.steps !== current.steps) changes.push('步数')
+  if (usesVideoField(protocol, 'ratio') && before.ratio !== current.ratio) changes.push('画幅')
+  if (usesVideoField(protocol, 'duration') && before.duration !== current.duration) changes.push('时长')
+  if (
+    usesVideoField(protocol, 'resolution') &&
+    (before.resolution || '720p') !== (current.resolution || '720p')
+  )
+    changes.push('分辨率')
+  if (protocol === 'ltx-msr' && !!before.ltxBackground !== !!current.ltxBackground) changes.push('背景图')
+  if (usesVideoField(protocol, 'steps') && before.steps !== current.steps) changes.push('步数')
   if (vendor?.seed !== false && before.seed !== current.seed) changes.push('种子')
   return changes
 }
@@ -85,16 +102,21 @@ export function sameModel(run, receiver) {
   )
 }
 
-/** @param {Graph} graph @param {Asset[]} assets @param {Run[]} runs @param {import('../src/model').Connection=} receiver */
-export function inspectTakes(graph, assets, runs, receiver) {
+/** @param {Graph} graph @param {Asset[]} assets @param {Run[]} runs @param {import('../src/model').Connection=} receiver
+ * @param {((id:string) => import('../src/model').Connection | undefined)=} resolveShot */
+export function inspectTakes(graph, assets, runs, receiver, resolveShot) {
   const results = graph.nodes.filter((n) => n.data.kind === 'result' && n.data.owner)
   const entries = results.map((result) => {
     const owner = /** @type {string} */ (result.data.owner)
+    const destination = resolveShot ? resolveShot(owner) : receiver
     const versions = shotVersions(result.data, runs, assets)
     const current = versions.find((v) => v.current)
     const baseline = result.data.originalReference
     const originalStatus = result.data.assetId ? baseline?.source || 'unknown' : undefined
-    const input = baseline || versions.some((v) => v.run) ? assemble(graph, owner, assets, runs) : undefined
+    const input =
+      baseline || versions.some((v) => v.run)
+        ? assemble(graph, owner, assets, runs, destination?.protocol ?? current?.run?.protocol)
+        : undefined
     const originalChanges = baseline && input ? inputChanges(baseline, reference(input, baseline.source)) : []
     const changes =
       current?.id === ORIGINAL
@@ -106,7 +128,8 @@ export function inspectTakes(graph, assets, runs, receiver) {
     const identical = versions.filter(
       (v) => v.run && !v.run.sourceOnly && input && !inputChanges(v.run.input, input, v.run.protocol).length,
     )
-    const matches = identical.filter((v) => v.run && sameModel(v.run, receiver))
+    const matches =
+      resolveShot && !destination ? [] : identical.filter((v) => v.run && sameModel(v.run, destination))
     const repeat = matches.at(-1) || identical.at(-1)
     const otherModel = !!repeat && !matches.length
     return /** @type {const} */ ([

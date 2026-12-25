@@ -1,4 +1,5 @@
 import { usesVideoField } from '../shared/providers.mjs'
+import { msr } from './ltx'
 import {
   useContext,
   useEffect,
@@ -34,7 +35,8 @@ import {
 } from '../shared/compare.mjs'
 import { Button, Studio, Thumb } from './Nodes'
 import { elapsedTime } from '../shared/generation.mjs'
-import { t, statusLabel } from './language'
+import { roleName, modeName } from '../shared/videoRoles.mjs'
+import { language, t, statusLabel } from './language'
 import { selectVersion } from '../shared/graph.mjs'
 import { sizeText } from './model'
 import './compare.css'
@@ -60,6 +62,9 @@ function Differences({ pair }: { pair: Version[] }) {
   const [only, setOnly] = useState(false)
   const delta = comparisonDelta(pair)
   const labels = {
+    videoMode: t('生成模式', 'Mode'),
+    resolution: t('分辨率', 'Resolution'),
+    ltxBackground: t('末图作背景', 'Last image as background'),
     ratio: t('画幅', 'Ratio'),
     duration: t('时长', 'Duration'),
     steps: t('步数', 'Steps'),
@@ -120,13 +125,23 @@ function Differences({ pair }: { pair: Version[] }) {
                       {t('用时', 'Elapsed')}{' '}
                       {elapsed !== undefined ? elapsedTime(elapsed) : t('未记录', 'Unknown')}
                     </span>
-                    {(['ratio', 'duration', 'steps', 'seed'] as const).map((key) => {
+                    {(!filter || delta.fields.includes('videoMode')) && (
+                      <span className={delta.fields.includes('videoMode') ? 'diff' : ''}>
+                        {labels.videoMode} {modeName(input.videoMode || 'auto', language === 'en')}
+                      </span>
+                    )}
+                    {run.protocol === msr && (!filter || delta.fields.includes('ltxBackground')) && (
+                      <span className={delta.fields.includes('ltxBackground') ? 'diff' : ''}>
+                        {labels.ltxBackground} {input.ltxBackground ? t('开', 'On') : t('关', 'Off')}
+                      </span>
+                    )}
+                    {(['ratio', 'duration', 'resolution', 'steps', 'seed'] as const).map((key) => {
                       if (!usesVideoField(run.protocol, key)) return null
                       const diff = delta.fields.includes(key)
                       return (
                         (!filter || diff) && (
                           <span key={key} className={diff ? 'diff' : ''}>
-                            {labels[key]} {input[key]}
+                            {labels[key]} {input[key] ?? (key === 'resolution' ? '720p' : '')}
                             {key === 'duration' ? t(' 秒', ' s') : ''}
                           </span>
                         )
@@ -149,6 +164,7 @@ function Differences({ pair }: { pair: Version[] }) {
                                 <Thumb asset={asset} />
                                 <em>
                                   {f.label} · {f.title}
+                                  {f.role ? ' · ' + roleName(f.role, language === 'en') : ''}
                                 </em>
                               </>
                             ) : (

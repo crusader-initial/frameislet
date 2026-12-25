@@ -1,3 +1,4 @@
+import { validPublicVideo, validSeedanceVideo } from '../shared/providers.mjs'
 import {
   mkdirSync,
   unlinkSync,
@@ -11,7 +12,7 @@ import {
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { join, resolve } from 'node:path'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   template,
   samples,
@@ -124,7 +125,27 @@ export function createStore(root, quotaMiB = () => 0) {
     ...a,
     size: statSync(resolve('public/samples', a.name), { throwIfNoEntry: false })?.size ?? a.size,
   }))
-  const allAssets = () => [...assets.rows].sort((a, b) => b.created - a.created).concat(builtins)
+  // Keep platform references out of project exports and the original asset files.
+  const mappings = collection('video-references')
+  const byVideo = new Map(mappings.rows.map((row) => [row.id, row]))
+  const allAssets = () =>
+    [...assets.rows]
+      .sort((a, b) => b.created - a.created)
+      .concat(builtins)
+      .map((a) => (byVideo.has(a.id) ? { ...a, ...byVideo.get(a.id) } : a))
+  function linkVideo({ id, protocol, value, previous } = {}) {
+    const video = allAssets().find((a) => a.id === id && a.kind === 'video')
+    if (!video) fail('找不到参考视频', 404)
+    if (video.mappingId !== previous) fail('视频绑定已变更，请刷新后重试', 409)
+    if (!['happywan', 'seedance'].includes(protocol) || typeof value !== 'string') fail('不支持此视频绑定')
+    const valid = protocol === 'seedance' ? validSeedanceVideo : validPublicVideo
+    if (value && !valid(value))
+      fail('请使用公开 HTTPS 视频地址，不含账号、参数或签名。方舟还支持 asset:// 素材 ID。')
+    const next = { ...byVideo.get(id), id, mappingId: randomUUID() }
+    if (value) next[protocol + 'Video'] = value
+    else delete next[protocol + 'Video']
+    byVideo.set(id, mappings.save(next))
+  }
   const projectRuns = (id) => [
     ...jobs.rows.filter((j) => j.projectId === id).sort((a, b) => b.created - a.created),
     ...(projects.rows.find((p) => p.id === id)?.importedRuns || []),
@@ -371,6 +392,7 @@ export function createStore(root, quotaMiB = () => 0) {
     jobs,
     queues,
     allAssets,
+    linkVideo,
     projectRuns,
     saveProject,
     saveEdit: (g, revision) => saveProject(g, revision, undefined, true),

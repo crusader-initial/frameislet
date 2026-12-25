@@ -105,6 +105,7 @@ verify_plan() {
     const service=config.services.frameislet, entries=service.volumes
     const data=entries.find(v=>v.type==="volume" && v.target==="/app/data" && !v.read_only)
     if (!data || config.volumes[data.source].name!==name || service.image!==image) process.exit(1)
+    if (service.pull_policy!=="never") process.exit(1)
     if (entries.length!==(dir ? mounts.length+1 : 1)) process.exit(1)
     if ((service.network_mode || config.networks?.default?.name)!==network) process.exit(1)
     const planned=(service.ports||[]).map(v=>
@@ -118,14 +119,15 @@ verify_plan() {
   ' "$volume" "$image" "$network" "$bindings" "$dir" "${mounts[@]}"
 }
 verify_plan old_compose "$old_dir" && verify_plan next_compose "$target" ||
-  fail_update '环境、网络、端口、卷、镜像或只读挂载发生变化，请核对原 .env.team 和 Compose 配置'
+  fail_update '请核对原 .env.team 及 Compose 的网络、端口、卷、镜像和只读挂载，离线服务须设置 pull_policy: never'
 # Fail before stopping if target code is unreadable by the service user.
-next_compose run --rm --no-deps --pull never -T frameislet node -e '
+# Compose 2.27.1 lacks run --pull. Both resolved plans require pull_policy: never.
+next_compose run --rm --no-deps -T frameislet node -e '
   const fs=require("node:fs")
   for (const file of ["server/index.mjs","shared/cases.json","dist/index.html","dist/mark.svg","dist/frameislet-import.zip"])
     fs.accessSync(file, fs.constants.R_OK)
   if (!fs.readdirSync("dist/assets").length) process.exit(1)
-' || fail_update '服务用户无法读取升级文件，未停机。请核对目录权限及 SELinux 配置'
+' || fail_update '升级容器预检失败，未停机。请先查看上方 Compose 错误，若提示文件不可读再检查目录权限和 SELinux'
 
 # Check saved jobs without reading prompts or printing users and project IDs.
 docker exec "$original" node -e '

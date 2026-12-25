@@ -1,10 +1,59 @@
-import { providerFor, providerIds, providerPayload, providerProblem } from './providers.mjs'
-import { check, fields, fileKey } from './graph.mjs'
+import {
+  parseHappyBase,
+  validPublicVideo,
+  resolutionsFor,
+  providerFor,
+  providerIds,
+  providerPayload,
+  providerProblem,
+} from './providers.mjs'
+import { check, fields, fileKey, ltxBackgroundEnabled } from './graph.mjs'
+import { roleProblem, rolePrompt } from './videoRoles.mjs'
+import { ltxWorkflow } from './ltxWorkflow.mjs'
 import { limitsProblem, parseAdapter, protocolLimits, remapKeys } from './videoLimits.mjs'
 
 // Protocol IDs are persisted with connections and jobs. Missing IDs in older data mean H3.
 export const jsonImageLimit = 16 * 1024 ** 2
 export const videoProtocols = {
+  'ltx-msr': {
+    name: 'LTX-2.5 · MSR V2',
+    path: '/prompt',
+    format: 'application/json',
+    fallback: 'LTX-2.5 · MSR V2',
+    badge: ['多图 · 双音色', 'MSR · 2 voices'],
+    placeholder: 'http://127.0.0.1:18188',
+    help: [
+      '填写自部署 ComfyUI 根地址。需安装 Licon MSR V2 节点和配套权重。使用 SSH 转发时请保持隧道连接。',
+      'Enter the root URL of ComfyUI with Licon MSR V2 and its weights. Keep the SSH tunnel open if using port forwarding.',
+    ],
+    validate(input, assets) {
+      const refs = input.files.map((f) => assets.find((a) => a.id === f.id))
+      if (refs.some((a) => a.kind === 'video')) return 'LTX MSR 不支持视频参考，请改用图片或切换模型'
+      const images = refs.filter((a) => a.kind === 'image')
+      const audio = refs.filter((a) => a.kind === 'audio')
+      if (!images.length || images.length > 5) return 'LTX MSR 需要 1 到 5 张参考图'
+      if (audio.length > 2) return 'LTX MSR 最多支持 2 段参考音'
+      if (audio.length > images.length - Number(ltxBackgroundEnabled(images.length, input.ltxBackground)))
+        return '每段参考音都需要对应一张主体图，背景图不能绑定声音'
+      if (images.some((a) => !['image/png', 'image/jpeg', 'image/webp'].includes(a.mime)))
+        return '参考图请使用 PNG、JPEG 或 WebP'
+      if (audio.some((a) => !['audio/wav', 'audio/mpeg'].includes(a.mime))) return '参考音频请使用 WAV 或 MP3'
+      return ''
+    },
+    preview(input, _model, refs, missing) {
+      const names = (kind) =>
+        refs
+          .filter((r) => r.kind === kind)
+          .map(
+            (r) => '<' + r.label + ' · ' + (r.asset?.name || missing).replace(/[\\/:\x00-\x1f]/g, '_') + '>',
+          )
+      try {
+        return JSON.stringify({ prompt: ltxWorkflow(input, names('image'), names('audio')) }, null, 2)
+      } catch (e) {
+        return e.message
+      }
+    },
+  },
   h3: {
     name: 'H3 · Ref2VA',
     path: '/v1/videos',
@@ -71,7 +120,17 @@ for (const id of providerIds) {
     validate: (input, assets) => providerProblem(id, input, assets),
     preview(input, model, refs, missing) {
       const labels = refs.map((r) => '<' + (r.asset?.name || missing) + '>')
-      return JSON.stringify(providerPayload(id, input, model || vendor.model, labels), null, 2)
+      return JSON.stringify(
+        providerPayload(
+          id,
+          input,
+          model || vendor.model,
+          labels,
+          refs.map((r) => r.asset?.kind || r.kind),
+        ),
+        null,
+        2,
+      )
     },
   }
 }
@@ -108,17 +167,30 @@ export function configureAdapters(adapters = []) {
   for (const key of Object.keys(videoProtocols)) if (key.startsWith('local-')) delete videoProtocols[key]
   for (const [key, value] of additions) videoProtocols[key] = value
 }
-export function videoLimits(protocol = 'h3') {
+/** @returns {ReturnType<typeof protocolLimits> & {resolutions?: string[], temporaryVideo?: boolean, modes?:string[]}} */
+export function videoLimits(protocol = 'h3', model = '', base = '') {
+  if (protocol === 'ltx-msr')
+    return {
+      ...protocolLimits('h3', { maxImages: 5, maxVideos: 0, maxAudio: 2, maxReferences: 7 }),
+      resolutions: resolutionsFor(protocol),
+    }
   const vendor = providerFor(protocol)
   if (vendor)
-    return protocolLimits('h3', {
-      durations: vendor.seconds,
-      maxImages: vendor.maxImages,
-      maxVideos: 0,
-      maxAudio: 0,
-      maxReferences: vendor.maxImages,
-      maxPrompt: vendor.maxPrompt,
-    })
+    return {
+      ...(protocol === 'happywan' && {
+        temporaryVideo: ['cn-beijing', 'ap-southeast-1'].includes(parseHappyBase(base)?.region),
+      }),
+      ...(vendor.referenceVideos && { resolutions: resolutionsFor(protocol, model) }),
+      ...protocolLimits('h3', {
+        durations: vendor.seconds,
+        ...(vendor.ratios ? { ratios: vendor.ratios } : {}),
+        maxImages: vendor.maxImages,
+        maxVideos: vendor.referenceVideos || 0,
+        maxAudio: vendor.referenceAudio || vendor.maxAudio || 0,
+        maxReferences: vendor.referenceVideos ? 12 : vendor.maxImages + (vendor.maxAudio || 0),
+        maxPrompt: vendor.maxPrompt,
+      }),
+    }
   const descriptor = videoDescriptor(protocol)
   const plugin = descriptor.plugin
   return protocolLimits(
@@ -128,13 +200,25 @@ export function videoLimits(protocol = 'h3') {
 }
 /** @param {import('../src/model').Input} input @param {import('../src/model').Asset[]} assets @param {string} [protocol] @param {ReturnType<typeof videoLimits>} [limits] */
 export function videoProblem(input, assets, protocol = 'h3', limits) {
-  return (
-    check(input, assets, providerFor(protocol)?.text) ||
-    (Object.hasOwn(videoProtocols, protocol)
-      ? videoProtocols[protocol].validate(input, assets) ||
-        limitsProblem(input, assets, limits || videoLimits(protocol))
-      : '未识别的视频协议')
+  if (
+    protocol === 'happywan' &&
+    limits?.temporaryVideo === false &&
+    input.files.some((f) => {
+      const a = assets.find((a) => a.id === f.id)
+      return a?.kind === 'video' && !validPublicVideo(a.happywanVideo)
+    })
   )
+    return '该地域不支持临时上传，请在「上下文」绑定公开 HTTPS 视频地址，或选择北京、新加坡业务空间。'
+  const issue = check(input, assets, providerFor(protocol)?.text, protocol)
+  if (issue) return issue
+  limits ??= videoLimits(protocol)
+  if (input.resolution && limits.resolutions && !limits.resolutions.includes(input.resolution))
+    return '当前模型不支持 ' + input.resolution + '，请在生成参数中选择 ' + limits.resolutions.join(' / ')
+  return Object.hasOwn(videoProtocols, protocol)
+    ? roleProblem(input, assets, protocol, limits) ||
+        videoProtocols[protocol].validate(input, assets) ||
+        limitsProblem({ ...input, prompt: rolePrompt(input) }, assets, limits)
+    : '未识别的视频协议'
 }
 export function videoDescriptor(protocol = 'h3') {
   return Object.hasOwn(videoProtocols, protocol)
@@ -144,7 +228,7 @@ export function videoDescriptor(protocol = 'h3') {
 export function gatewayPayload(input, model, references) {
   return {
     ...(model ? { model } : {}),
-    prompt: input.prompt,
+    prompt: rolePrompt(input),
     aspect_ratio: input.ratio,
     duration: input.duration,
     fps: 24,

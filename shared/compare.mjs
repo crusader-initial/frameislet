@@ -99,12 +99,25 @@ export function comparisonPair(versions, chosen = []) {
 export function comparisonDelta(pair) {
   const runs = pair.map((v) => v?.run)
   const [a, b] = runs.map((run) => run?.input)
-  const fields = ['ratio', 'duration', 'steps', 'seed'].filter(
-    (key) => a && b && runs.every((run) => usesVideoField(run?.protocol, key)) && a[key] !== b[key],
+  const fields = ['ratio', 'duration', 'resolution', 'steps', 'seed'].filter(
+    (key) =>
+      a &&
+      b &&
+      runs.every((run) => usesVideoField(run?.protocol, key)) &&
+      (key === 'resolution' ? (a[key] || '720p') !== (b[key] || '720p') : a[key] !== b[key]),
   )
+  if (a && b && runs.every((run) => run?.protocol === 'ltx-msr') && !!a.ltxBackground !== !!b.ltxBackground)
+    fields.push('ltxBackground')
+  if (a && b && (a.videoMode || 'auto') !== (b.videoMode || 'auto')) fields.push('videoMode')
   const files = Array.from({ length: Math.max(a?.files.length || 0, b?.files.length || 0) }, (_, i) => i)
   const references = files.filter(
-    (i) => a && b && (a.files[i]?.id !== b.files[i]?.id || a.files[i]?.label !== b.files[i]?.label),
+    (i) =>
+      a &&
+      b &&
+      (a.files[i]?.id !== b.files[i]?.id ||
+        a.files[i]?.label !== b.files[i]?.label ||
+        a.files[i]?.role !== b.files[i]?.role ||
+        a.files[i]?.mappingId !== b.files[i]?.mappingId),
   )
   return {
     available: Boolean(a && b),

@@ -19,6 +19,84 @@ export const takeLabel = (label?: string) => (label === 'V0 原版' ? t(label, '
 // Shared state strings are also used by the server. Localize only their
 // presentation and leave the state values used by comparisons untouched.
 const en: Record<string, string> = {
+  '参考图请使用 PNG、JPEG 或 WebP': 'Use PNG, JPEG, or WebP reference images.',
+  '参考音频请使用 WAV 或 MP3': 'Use WAV or MP3 for voice references.',
+  '仅支持 PNG、JPEG、WebP 图片和 WAV、MP3 参考音':
+    'Use PNG, JPEG, or WebP images and WAV or MP3 voice references.',
+  '无法读取本地参考素材，请重新关联': 'Could not read local media. Relink the reference.',
+  参考素材为空或超过上传限制: 'The reference is empty or exceeds the upload limit.',
+  任务已被中断: 'The job was interrupted.',
+  '显存不足，请缩短时长、降低分辨率或减少参考图':
+    'Not enough VRAM. Shorten the video, lower the resolution, or remove reference images.',
+  '执行失败，请在 ComfyUI 历史记录中查看报错节点':
+    'Execution failed. Check the failing node in ComfyUI history.',
+  任务状态暂时无法确认: 'Job status is temporarily unavailable.',
+  '任务完成但未找到可安全取回的 MP4，请检查原任务输出':
+    'No safe MP4 download found. Check the original job output.',
+  '请求超时，请检查服务和隧道': 'Request timed out. Check the service and SSH tunnel.',
+  '连接失败，请检查服务地址、SSH 隧道及重定向设置':
+    'Connection failed. Check the service URL, SSH tunnel, and redirects.',
+  '成片超过 512 MiB，请在原服务取回': 'The output exceeds 512 MiB. Download it from the original service.',
+  '响应中断或过大，请核对原服务': 'Response interrupted or too large. Check the original service.',
+  '未收到有效的 MP4，请核对原任务的输出': 'Invalid MP4. Check the original job output.',
+  '工作流或素材校验未通过，请检查节点、权重和参考文件':
+    'Validation failed. Check nodes, weights, and references.',
+  请核对模型连接的密钥: 'Check the connection key.',
+  无权访问此服务: 'Access denied.',
+  '未找到原成片，文件可能已清理': 'The output file is missing. It may have expired.',
+  '未找到接口或任务，请核对服务地址': 'Endpoint or job missing. Check the service URL.',
+  '接口不支持该请求，请检查根地址': 'Request unsupported. Check the base URL.',
+  '文件过大，请压缩参考素材': 'File too large. Compress the reference.',
+  工作流参数不符合要求: 'Invalid workflow settings.',
+  '服务繁忙，请稍后重试': 'Service busy. Try again later.',
+  服务暂时不可用: 'Service temporarily unavailable.',
+  未收到有效的接口数据: 'Invalid service response.',
+  '未检测到可用的 CUDA 显卡，请检查显卡分配': 'No CUDA device available. Check the GPU assignment.',
+  '上传文件未确认，请核对服务的输入目录': 'Upload unconfirmed. Check the input directory.',
+  服务未确认任务编号: 'Job ID unconfirmed.',
+  '队列和历史中均未找到该任务，可能已清理或服务已重启，请先核对原任务':
+    'Job missing from the queue and history. Check the original job before retrying.',
+  任务编号或路径无效: 'Invalid job ID or path.',
+  '成片暂未就绪，请稍后取回原任务': 'The output is not ready. Check this job again later.',
+  'LTX MSR 不支持视频参考，请改用图片或切换模型':
+    'LTX MSR does not accept video references. Use images or switch models.',
+  'LTX MSR 需要 1 到 5 张参考图': 'LTX MSR requires 1–5 reference images.',
+  'LTX MSR 最多支持 2 段参考音': 'LTX MSR accepts up to two voice references.',
+  '每段参考音都需要对应一张主体图，背景图不能绑定声音':
+    'Each voice needs a subject image. The background cannot have a voice.',
+  '小云雀 · HTTP 401 · Access Key 无效或已过期': 'Xiaoyunque · HTTP 401 · Check or renew your Access Key.',
+  '小云雀 · HTTP 403 · 请核对空间和模型权限': 'Xiaoyunque · HTTP 403 · Check space and model access.',
+  '小云雀 · 当前账号未列出此模型，请检查模型和会员权限':
+    'Model unavailable for this account. Check the model and your membership.',
+  请选择小云雀个人或团队积分空间: 'Choose a personal or team Xiaoyunque space.',
+  小云雀积分不足: 'Insufficient Xiaoyunque credits',
+  积分不足: 'Insufficient credits',
+  积分余额待核对: 'Check credit balance',
+  '小云雀积分不足，请充值或切换模型。未提交生成。':
+    'Insufficient credits. Top up or switch models. No job was submitted.',
+  '请核对所选空间和积分余额，充值或切换模型后再试。':
+    'Check the selected space and balance. Top up or switch models before retrying.',
+  '请在模型连接里检查密钥与空间权限，本次未提交生成。':
+    'Check your key and space permissions in Settings. No job was submitted.',
+  '无法确认小云雀积分余额，请检查网络、密钥和空间权限。未提交生成。':
+    'Could not check Xiaoyunque credits. Check the network, key and space access. No job was submitted.',
+  '未查到匹配的任务账单，请稍后再试': 'No matching charge yet. Check again later.',
+  '原小云雀连接或扣费空间已变更，无法同步账单':
+    'The original Xiaoyunque account or billing space changed. Cannot sync this bill.',
+  '请使用自己的小云雀 Access Key 获取空间': 'Enter your own Xiaoyunque Access Key to load spaces.',
+  只有密钥配置者可以切换扣费空间: 'Only the key owner can switch billing spaces.',
+  '请在「上下文」为参考视频绑定方舟素材 ID 或公开 HTTPS 地址。新生成的上游视频需先完成绑定。':
+    'In Inputs, link each reference video to an Ark asset ID or public HTTPS URL. Render and link any new upstream videos first.',
+  '该地域不支持临时上传，请在「上下文」绑定公开 HTTPS 视频地址，或选择北京、新加坡业务空间。':
+    'Temporary uploads are unavailable in this region. Link a public HTTPS video in Inputs or choose a Beijing or Singapore workspace.',
+  '视频绑定已变更，请刷新后重试': 'Video link changed. Refresh and try again.',
+  请在生成任务和队列结束后修改视频绑定: 'Finish rendering and queued jobs before changing video links.',
+  请检查视频分辨率: 'Check the video resolution.',
+  背景图: 'Background image',
+  '单段参考音频不得超过 15 MB': 'Each audio reference must be at most 15 MB.',
+  '参考视频请使用 MP4 或 MOV': 'Use MP4 or MOV video references.',
+  'Seedance 图片或视频宽高须各在 300 到 6000 像素之间，宽高比须在 2:5 到 5:2 之间':
+    'Seedance requires images and videos with sides from 300 to 6000 px and an aspect ratio between 2:5 and 5:2.',
   团队排队中: 'Team queue',
   等待团队生成名额: 'Waiting for a team slot',
   '还未发送给模型，排到后会自动提交。':
@@ -61,6 +139,7 @@ const en: Record<string, string> = {
   提示词: 'Prompt',
   参考素材: 'References',
   画幅: 'Aspect ratio',
+  分辨率: 'Resolution',
   时长: 'Duration',
   步数: 'Steps',
   种子: 'Seed',
@@ -332,6 +411,16 @@ const en: Record<string, string> = {
 // Only translate known system messages. Keep prompts, filenames and server
 // diagnostics untouched, even when they contain words that match UI labels.
 const patterns: [RegExp, string][] = [
+  [/^缺少节点 (.+)，请核对 ComfyUI 和 Licon MSR 插件$/, 'Missing nodes · $1. Check ComfyUI and Licon MSR.'],
+  [/^未找到模型文件 (.+)$/, 'Missing model file · $1'],
+  [
+    /^Seedance 不支持参考视频的尺寸 (.+?)。请换用.*$/,
+    'Seedance cannot use a $1 reference. Choose a supported size such as 1280 × 720 or 720 × 1280 and link the matching clip.',
+  ],
+  [
+    /^当前模型不支持 (.+?)，请在生成参数中选择 (.+)$/,
+    'This model does not support $1. In Render settings, choose $2.',
+  ],
   [/^等待团队生成名额 · 第 (\d+) 位$/, 'Team queue · #$1'],
   [/^服务建议等待 (\d+) 秒后手动重试。$/, 'The service recommends waiting $1 s before retrying manually.'],
   [/^生成中 (\d+%)$/, 'Rendering $1'],

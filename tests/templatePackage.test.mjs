@@ -163,3 +163,30 @@ test('防止导错包或夹带无关媒体，校验失败不写素材', async ()
 async function inspectTemplatePromise(doc) {
   return inspectTemplate(await writePackage(doc, raw))
 }
+
+test('模板保留可搬运的生成模式、分辨率和角色，永不指定接收方或携带断线角色', async () => {
+  const { graph, assets } = fixture()
+  const [image, shot] = graph.nodes
+  Object.assign(shot.data, {
+    videoProfileId: 'private-original',
+    videoMode: 'reference',
+    resolution: '1080p',
+    videoRoles: { [image.id]: 'style', 'private-deleted': 'character1' },
+  })
+  const { doc } = templatePackage(graph, assets)
+  assert.doesNotMatch(JSON.stringify(doc), /private-|videoProfileId/)
+  assert.equal(shot.data.videoProfileId, 'private-original')
+  doc.graph.nodes[1].data.videoProfileId = 'default'
+  const { graph: copy } = await readPackage(
+    await writePackage(doc, raw),
+    (m) => 'import-' + m.id,
+    undefined,
+    undefined,
+    true,
+  )
+  assert.equal(copy.nodes[1].data.videoProfileId, undefined)
+  assert.equal(copy.nodes[1].data.videoMode, 'reference')
+  assert.equal(copy.nodes[1].data.resolution, '1080p')
+  assert.deepEqual(copy.nodes[1].data.videoRoles, { [copy.nodes[0].id]: 'style' })
+  assert.equal(copy.nodes[0].data.assetId, 'import-boat')
+})

@@ -112,7 +112,7 @@ export function createShares(root, accounts, workspace, settings) {
     const assets = store.allAssets().filter((a) => allowed.has(a.id) || a.url.startsWith('/samples/'))
     return { grant, store, graph, runs, assets }
   }
-  const linked = (a, g) =>
+  const linked = ({ seedanceVideo, happywanVideo, mappingId, ...a }, g) =>
     a.filename ? { ...a, url: '/api/team/shares/' + g.id + '/media/' + a.filename } : a
   const router = express.Router()
   router.get('/api/team/shares', (req, res) => res.json(list(req.user)))
@@ -124,12 +124,31 @@ export function createShares(root, accounts, workspace, settings) {
     res.sendFile(store.pathFor(file), { cacheControl: false, lastModified: false })
   })
   const shared = express.Router()
+  function sharedGraph(graph) {
+    return {
+      ...graph,
+      nodes: graph.nodes.map(({ data: { videoProfileId, ...data }, ...node }) => ({ ...node, data })),
+    }
+  }
   function read(req, res, full) {
     const { store, grant, graph, runs, assets } = context(req, req.get('X-FrameIslet-Share'))
     // Existing takes and references are part of the shared canvas. Provider
     // tracking IDs, upstream diagnostics and the rest of the library stay private.
     const activity = {
-      runs: runs.map(({ videoId, endpoint, profileId, error, ...run }) => run),
+      runs: runs.map(
+        ({
+          videoId,
+          endpoint,
+          profileId,
+          error,
+          billingId,
+          teamId,
+          teamName,
+          credits,
+          estimatedCost,
+          ...run
+        }) => run,
+      ),
       assets: assets.map((a) => linked(a, grant)),
       queue: null,
     }
@@ -138,7 +157,7 @@ export function createShares(root, accounts, workspace, settings) {
     res.json({
       ...activity,
       projects: [{ id, name, updated, count: nodes.length }],
-      graph: store.publicGraph(graph),
+      graph: sharedGraph(store.publicGraph(graph)),
       catalog: [],
       storageIssues: [],
       connection: settings.connection(),
@@ -176,7 +195,16 @@ export function createShares(root, accounts, workspace, settings) {
     const jobs = new Set(graph.nodes.map((n) => n.data.paint?.job?.id).filter(Boolean))
     if (candidate.nodes.some((n) => n.data.paint?.job && !jobs.has(n.data.paint.job.id)))
       fail('不能绑定其他图片任务', 403)
-    res.json(store.saveEdit(candidate, req.body.revision))
+    // Per-shot billing destinations stay private and owner-controlled.
+    // Preserve an existing pin on unrelated shared edits, including autosaves.
+    const pins = new Map(
+      graph.nodes.filter((n) => n.data.videoProfileId).map((n) => [n.id, n.data.videoProfileId]),
+    )
+    for (const node of candidate.nodes) {
+      if (node.data.videoProfileId !== undefined) fail('仅画布所有者可指定镜头模型', 403)
+      if (node.data.kind === 'generate' && pins.has(node.id)) node.data.videoProfileId = pins.get(node.id)
+    }
+    res.json(sharedGraph(store.saveEdit(candidate, req.body.revision)))
   })
   shared.post(
     '/api/assets',

@@ -1,4 +1,7 @@
-import { providerFor } from '../shared/providers.mjs'
+import { videoCost } from '../shared/videoPricing.mjs'
+import { costText } from './VideoChoice'
+import { XyqBalance } from './XyqCredits'
+import { audioSeconds, providerFor } from '../shared/providers.mjs'
 import { useContext, useState } from 'react'
 import { Dices, Plus, X, ArrowRight } from 'lucide-react'
 import { trialPlan, trialEstimate, trialLimits } from '../shared/trials.mjs'
@@ -40,12 +43,19 @@ function duration(seconds: number) {
     : Math.floor(mins / 60) + t(' 小时 ', ' h ') + (mins % 60) + t(' 分', ' min')
 }
 function Budget({ input, variants, config }: Pick<Props, 'input' | 'config'> & { variants: Variants }) {
-  const { runs } = useContext(Studio)
+  const { runs, assets } = useContext(Studio)
   const prompts = variants.prompts?.length || 1
   const images = variants.images?.length || 1
   const profile = providerFor(config?.connection.protocol)
   const count = prompts * images * variants.seeds.length
-  const estimate = trialEstimate(runs, config?.connection, input, count, variants.parallel)
+  const length = audioSeconds(config?.connection.protocol, input, assets) ?? input.duration
+  const estimate = trialEstimate(
+    runs,
+    config?.connection,
+    { ...input, duration: length },
+    count,
+    variants.parallel,
+  )
   const wait = estimate.waitSeconds,
     serial = estimate.serialSeconds
   return (
@@ -66,9 +76,14 @@ function Budget({ input, variants, config }: Pick<Props, 'input' | 'config'> & {
       <b>
         {count}
         {t(' 条任务 · 合计 ', count === 1 ? ' job · ' : ' jobs · ')}
-        {count * input.duration}
+        {Number((count * length).toFixed(2))}
         {t(' 秒视频', ' s of video')}
       </b>
+      {config?.connection.protocol === 'xyq' ? (
+        <XyqBalance connection={config.connection} />
+      ) : (
+        profile?.referenceVideos && <b>{costText(videoCost(config?.connection, input, assets, count))}</b>
+      )}
       <div>
         <span>
           {t(estimate.inferenceSeconds ? '累计推理约 ' : '累计推理耗时 ', 'Est. total inference ')}
@@ -110,7 +125,8 @@ function Budget({ input, variants, config }: Pick<Props, 'input' | 'config'> & {
 }
 
 export function TrialSetup({ id, input, config, health, preview, review, submit, working }: Props) {
-  const { assets, runs, takes, busy, open, chooseVideo, videoRevision } = useContext(Studio)
+  const { assets, runs, takes, busy, open, chooseShot, videoRevision, shotRoute } = useContext(Studio)
+  const chooseVideo = () => chooseShot(id)
   const profile = providerFor(config?.connection.protocol)
   const hasSeed = profile?.seed !== false
   const [drafts, edit] = useState<string[]>([])
@@ -139,7 +155,7 @@ export function TrialSetup({ id, input, config, health, preview, review, submit,
     variants,
     assets,
     config?.connection.protocol,
-    config?.connection.revision === health?.connection?.revision ? health?.limits : undefined,
+    shotRoute(id).limits,
   )
   const issue =
     !hasSeed && total < 2
@@ -183,7 +199,7 @@ export function TrialSetup({ id, input, config, health, preview, review, submit,
       endpoint: config.base,
       model: config.model,
       connection: config.connection,
-      items: [{ nodeId: id, expected: input }],
+      items: [{ nodeId: id, expected: input, connection: config.connection }],
       variants,
     })
   }

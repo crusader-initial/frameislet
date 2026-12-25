@@ -1,4 +1,4 @@
-import { providerFor } from './providers.mjs'
+import { providerFor, usesVideoField } from './providers.mjs'
 /** @typedef {import('../src/model').Run} Run */
 
 // Only compare runs with matching workloads. The reference labels carry the
@@ -36,8 +36,12 @@ export function renderSamples(job, history) {
         (!r.profileId || !job.profileId || r.profileId === job.profileId) &&
         r.input &&
         (providerFor(job.protocol) || r.input.steps === input.steps) &&
-        r.input.duration === input.duration &&
-        r.input.ratio === input.ratio &&
+        (providerFor(job.protocol)?.maxAudio
+          ? job.audioSeconds > 0 && r.audioSeconds === job.audioSeconds
+          : r.input.duration === input.duration) &&
+        (!usesVideoField(job.protocol, 'resolution') ||
+          (r.input.resolution || '720p') === (input.resolution || '720p')) &&
+        (!usesVideoField(job.protocol, 'ratio') || r.input.ratio === input.ratio) &&
         Array.isArray(r.input.files) &&
         r.input.files.length === input.files.length &&
         kinds(r.input) === profile &&

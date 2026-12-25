@@ -85,6 +85,17 @@ export function changeReferences(graph, next) {
     const before = inputs(graph, n.id, [], [])
     const after = inputs(next, n.id, [], [])
     const names = new Map(after.map((r) => [r.source, r.label]))
+    // Keep intentional assignments when slots move. Disconnecting a wire
+    // removes its assignment, so reconnecting cannot revive a hidden role.
+    if (n.data.videoRoles) {
+      const entries = Object.entries(n.data.videoRoles).filter(([id]) => names.has(id))
+      if (entries.length !== Object.keys(n.data.videoRoles).length) {
+        const data = { ...n.data }
+        if (entries.length) data.videoRoles = Object.fromEntries(entries)
+        else delete data.videoRoles
+        n = { ...n, data }
+      }
+    }
     const map = new Map(
       before
         .filter((r) => r.kind !== 'text' && names.get(r.source) !== r.label)

@@ -372,3 +372,57 @@ test('定稿需要已有成片，版本备注只接收长度受限的文字和�
   gen.data.takeNotes = { x: { favorite: true } }
   assert.throws(() => validateGraph(graph), /备注/)
 })
+
+test('工程和历史版本保留模式与素材节点角色，外部包不能导入本地模型或账单绑定', async () => {
+  const { graph, gen, runs, assets } = setup()
+  const sourceId = graph.nodes[0].id
+  Object.assign(gen.data, {
+    videoProfileId: 'private-destination',
+    videoMode: 'reference',
+    videoRoles: { [sourceId]: 'character1', 'private-unwired': 'scene' },
+    connection: { id: 'private-target', key: 'private-key' },
+  })
+  const run = runs[0]
+  run.input.videoMode = 'reference'
+  run.input.files[0].role = 'scene'
+  run.input.files[0].mappingId = 'private-mapping'
+  run.profileId = 'private-billing'
+  const doc = portableProject(graph, assets, runs)
+  assert.equal(gen.data.videoProfileId, 'private-destination')
+  assert.doesNotMatch(JSON.stringify(doc), /private-/)
+  assert.equal(doc.versions[0].input.videoMode, 'reference')
+  assert.equal(doc.versions[0].input.files[0].role, 'scene')
+  const edited = doc.graph.nodes.find((n) => n.id === gen.id).data
+  assert.deepEqual(edited.videoRoles, { [sourceId]: 'character1' })
+  Object.assign(edited, {
+    videoProfileId: 'default',
+    connection: { key: 'resurrect' },
+    endpoint: 'resurrect',
+  })
+  Object.assign(doc.versions[0], { profileId: 'resurrect', teamId: 'resurrect', videoId: 'resurrect' })
+  doc.versions[0].input.files[0].mappingId = 'resurrect'
+  const direct = restoreProject(doc, assets)
+  assert.doesNotMatch(JSON.stringify(direct), /resurrect|videoProfileId/)
+  const blob = await writePackage(doc, ({ id }) => new Blob([id]))
+  const read = await readPackage(blob, (m) => 'copy-' + m.id)
+  assert.doesNotMatch(JSON.stringify(read), /resurrect|videoProfileId/)
+  const mapped = assets.map((a) => ({ ...a, id: 'copy-' + a.id }))
+  const { graph: copy, restored } = restoreProject(read, mapped)
+  const shot = copy.nodes.find((n) => n.id === gen.id).data
+  assert.equal(shot.videoMode, 'reference')
+  assert.deepEqual(shot.videoRoles, { [sourceId]: 'character1' })
+  assert.equal(restored[0].input.files[0].id, 'copy-canal')
+  assert.equal(restored[0].input.files[0].role, 'scene')
+  assert.equal(restored[0].input.videoMode, 'reference')
+  const forged = structuredClone(doc)
+  forged.versions[0].input.files[0].role = { key: 'bad' }
+  assert.throws(() => restoreProject(forged, assets), /素材角色/)
+  await assert.rejects(
+    readPackage(await writePackage(forged, ({ id }) => new Blob([id])), () =>
+      assert.fail('must reject before upload'),
+    ),
+    /素材角色/,
+  )
+  forged.versions[0].input.videoMode = 'constructor'
+  assert.throws(() => restoreProject(forged, assets), /生成模式/)
+})

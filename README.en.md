@@ -2,13 +2,49 @@
 
 [简体中文](README.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
 
-FrameIslet is a local-first workspace for storyboards and AI video, with an optional intranet team mode. It runs on your computer. You can explore a practice board, cut clips and export offline. Video rendering supports H3 Ref2VA, Seedance 2.0, Hailuo 2.3, SiliconFlow-hosted H3 and compatible third-party video gateways. Optional text-to-image generation uses a separate Images JSON endpoint.
+FrameIslet is a local-first workspace for storyboards and AI video, with an optional intranet team mode. It runs on your computer. You can explore a practice board, cut clips and export offline. Video rendering supports H3 Ref2VA, WaveSpeed, LTX-2.5, HappyWan, Seedance via Xiaoyunque credits or Volcengine Ark, Hailuo 2.3, SiliconFlow-hosted H3 and compatible third-party video gateways. Optional text-to-image generation uses a separate Images JSON endpoint.
+
+For self-hosted LTX-2.5 with Licon MSR V2, add a ComfyUI connection in the video model picker. Use a base URL reachable by the FrameIslet server. The integration supports up to four subjects, one background, two optional voice references and 480p or 960p output. See the [adapter guide](docs/ADAPTERS.md).
+
+## Xiaoyunque credits and video usage (1.23)
+
+Keep H3 as the default for local previews and choose Xiaoyunque for another take on the same shot. FrameIslet uses the HTTP protocol of the [official CLI](https://github.com/Pippit-dev/cli) (`@pippit-dev/cli` 1.0.58). The server needs neither a CLI installation nor a browser session.
+
+1. Get an [Access Key](https://www.xiaoyunque.com/cli). Open the model menu and select **Seedance · 小云雀积分** under **Add cloud models**. Use **Manage** to add another connection.
+2. Select a model, enter the key and click **Load spaces**. Choose a personal or team space, review its balance and check that the model is listed. These checks do not render. Save the connection, return to the picker and click **Confirm**.
+3. Review the billing space, task count and media before submitting. You can submit text alone or upload local images, video and audio as references. A single image is a reference.
+
+FrameIslet offers 4–15 second presets for Seedance 2.0, Fast, Mini, Mini Lite and 2.5 at 720p. Standard 2.0 and 2.5 also offer 1080p. Use up to 9 images, 3 videos and 3 audio clips within a combined limit of 12 references and 32 MiB. Model access and supported options depend on Xiaoyunque.
+
+In team mode, admins manage keys. A personal connection stays private to the admin who created it. To let members render and see the balance, choose an authorized Xiaoyunque team space and enable **Offer this model to team members**. The [model list](https://github.com/Pippit-dev/cli/blob/main/skills/xyq-nest-skill/commands/model.md) reflects the key owner's account. Xiaoyunque checks team permissions separately.
+
+A warning appears below 100 credits. Each job checks the balance before upload and stops if it is unavailable or depleted. There is no advance quote. A positive balance may still fall short. Verify discounts and bonus credits on the provider statement.
+
+Open **History → Video usage** for self-hosted job counts, estimated costs for successful jobs with known rates and Xiaoyunque credits. After a job ends, FrameIslet matches the thread and run IDs to the provider statement. Charges, holds and returns appear separately. Use **Sync bill** on the original job if the entry arrives late. This never resubmits the render.
+
+## Mixed references and server storage
+
+Add HappyWan using a Model Studio workspace ID, region and API key. For Seedance 2.0 via Volcengine Ark, use an Ark API key and link reference videos to Ark asset IDs or public HTTPS URLs in the shot context. HappyWan can also upload local clips temporarily in Beijing and Singapore. Open render settings to choose a supported resolution and check the estimated price. Verify each destination before sending media. See the [provider guide](docs/ADAPTERS.md).
+
+Open **Media storage** or **Team workspace → Queue & usage** to check the free space on the server's data volume. The app shows warnings at 5 GiB and 1 GiB. Personal media quotas are tracked separately.
+
+## Per-shot models
+
+The top bar sets your workspace default. Open the model picker on a video card to pin a specific connection or return to the workspace default. The picker checks input compatibility before rendering and highlights changes in reference roles. Use **Adapt copy** to select references, adjust the prompt and create a separate trial shot. The original shot and its takes are preserved.
+
+Batches can mix models. Check the model and cost per shot and confirm each external destination before the batch starts. Trials use the source shot’s connection. A missing profile blocks submission. Portable projects and templates preserve modes and role assignments but omit local connection IDs. When importing, check the workspace default before rendering.
+
+Self-hosted profiles can restrict the supported inputs, durations, aspect ratios and modes. The server enforces these limits together with protocol and service limits. Generic reference roles are expressed in the outgoing prompt. Dedicated frame and voice slots are used where available.
+
+## Dialogue and video models
+
+Choose a model at the top of the canvas and select **Set up key**. One [WaveSpeed key](https://wavespeed.ai/accesskey) can add all four InfiniteTalk Fast and LongCat Avatar 1.6 presets. A separate [LTX key](https://console.ltx.io/) adds LTX-2.5 Fast audio-to-video and image-to-video. Return to the picker after saving to choose a model. The existing default stays in place. Multi uses one image and two audio clips. The left person speaks first, then the right. Verify the estimated charge and destination before rendering.
+
+In **Choose a video model → Manage**, add a preset with the provider’s API key or a compatible custom gateway. Team admins can offer individual connections to members while retaining the original default. Each member can follow that default or select a model for their own workspace. Checking settings never starts a render. A render may send media outside your network and incur charges. See [provider limits](docs/ADAPTERS.md).
 
 ## Updating an existing offline team server
 
-In **Choose a video model → Manage**, add a preset with the provider’s API key or a compatible custom gateway. Team admins can offer individual connections to members while retaining the original default. Each member can follow that default or select a model for their own workspace. Cloud settings are validated locally. A render may send media outside your network and incur charges. See [provider limits](docs/ADAPTERS.md).
-
-For the official Linux amd64 1.18.0 image, once released, fetch the v1.20.0 tag and check it out, then run `bash scripts/update.sh --check` from the repository root. Schedule downtime and wait for jobs and transfers to finish before running `bash scripts/update.sh`. The updater verifies the download, backs up the team volume, preserves Compose overrides and checks health. Automatic rollback stops if the new service may have changed the data. See [recovery and offline instructions](docs/UPGRADE.md).
+If you use the official Linux amd64 1.18.0 image, fetch and check out the v1.25.0 tag once it is released. Run `bash scripts/update.sh --check` from the repository root. Schedule downtime and wait for jobs and transfers to finish before running `bash scripts/update.sh`. The updater verifies the download, backs up the team volume, preserves Compose overrides and checks health. Automatic rollback stops if the new service may have changed the data. See [recovery and offline instructions](docs/UPGRADE.md).
 
 ## Import center (1.19)
 

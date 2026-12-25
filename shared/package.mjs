@@ -81,8 +81,18 @@ async function withPackage(file, template, use) {
       doc.graph = validateTemplatePackage(doc)
     }
     // Verify all cross-references before importing a single asset.
-    remapPackage(doc, ids)
-    return await use(doc, entries, ids, bytes - metadata.uncompressedSize)
+    const checked = remapPackage(doc, ids)
+    const manifest = {
+      ...checked,
+      version: doc.version,
+      ...(template && { kind: templateKind }),
+      media: doc.media.map(({ id, name, generated }) => ({
+        id,
+        name,
+        ...(generated === true && { generated: true }),
+      })),
+    }
+    return await use(manifest, entries, ids, bytes - metadata.uncompressedSize)
   } finally {
     await zip.close()
   }

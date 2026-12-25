@@ -40,6 +40,11 @@ function shareable(source) {
     if (kind === 'generate') {
       const { prompt, ratio, steps, duration, seed, usage, caption, cues } = d
       Object.assign(data, { prompt, ratio, steps, duration, seed, usage, caption, cues })
+      if (d.videoMode) data.videoMode = d.videoMode
+      if (d.videoRoles) data.videoRoles = { ...d.videoRoles }
+      if (d.resolution) data.resolution = d.resolution
+      if (d.ltxResolution) data.ltxResolution = d.ltxResolution
+      if (d.ltxBackground) data.ltxBackground = true
       if (d.branchOf && ids.has(d.branchOf)) data.branchOf = d.branchOf
       if (d.cuts) data.cuts = d.cuts.map(({ assetId, start, end }) => ({ assetId, start, end }))
       if (shot) {

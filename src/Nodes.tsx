@@ -1,5 +1,15 @@
-import { providerFor } from '../shared/providers.mjs'
-import { videoDescriptor } from '../shared/protocols.mjs'
+import {
+  resolutionsFor,
+  videoResolution,
+  audioSeconds,
+  providerFor,
+  usesVideoField,
+} from '../shared/providers.mjs'
+import { modeName, resolveMode, roleName, resolveRoles } from '../shared/videoRoles.mjs'
+import { language } from './language'
+import { assemble } from '../shared/graph.mjs'
+import { videoDescriptor, videoProblem } from '../shared/protocols.mjs'
+import { msr, msrQuality } from './ltx'
 import { t, statusLabel, takeLabel, changeLabels } from './language'
 import {
   createContext,
@@ -13,6 +23,7 @@ import {
 import { Handle, Position, useUpdateNodeInternals, type NodeProps } from '@xyflow/react'
 import {
   Cloud,
+  Server,
   Columns2,
   Camera,
   Dices,
@@ -48,9 +59,17 @@ import {
 } from 'lucide-react'
 import { mentionAt } from '../shared/catalog.mjs'
 import { presetTarget } from '../shared/presets.mjs'
-import { inputs, output, pinned, selectVersion, type ShotVersion } from '../shared/graph.mjs'
+import {
+  inputs,
+  ltxBackgroundEnabled,
+  output,
+  pinned,
+  selectVersion,
+  type ShotVersion,
+} from '../shared/graph.mjs'
 import { describeRun, needsReview } from '../shared/generation.mjs'
 import { TaskIcon, TaskProgress } from './Generation'
+import { XyqBadge } from './XyqCredits'
 import './takes.css'
 import './presets.css'
 import type { inspectTakes } from '../shared/takes.mjs'
@@ -79,11 +98,15 @@ export type Actions = Activity & {
   offline: boolean
   model: string
   chooseVideo: () => void
+  chooseShot: (id: string) => void
+  shotRoute: import('./shotRouting').ShotRoute
   selectionTitle: string
   videoRevision?: string
+  videoConnection?: import('./model').Connection
   videoExternal: boolean
   protocol?: string
   videoModel?: string
+  videoBase?: string
   limits: import('./model').VideoLimits
   flush: () => Promise<number>
   graph: Graph
@@ -101,6 +124,26 @@ export type Actions = Activity & {
   restoreShot: (run: Run) => void
 }
 export const Studio = createContext<Actions>(null!)
+export function ShotScope({ id, children }: { id?: string; children: ReactNode }) {
+  const studio = useContext(Studio)
+  const node = studio.graph.nodes.find((n) => n.id === id)
+  const owner = node?.data.kind === 'generate' ? node.id : node?.data.owner
+  if (!owner) return <>{children}</>
+  const config = studio.shotRoute(owner)
+  return (
+    <Studio.Provider value={{ ...studio, ...config, chooseVideo: () => studio.chooseShot(owner) }}>
+      {children}
+    </Studio.Provider>
+  )
+}
+export function cardRoles(
+  protocol: string | undefined,
+  data: Info | undefined,
+  refs: ReturnType<typeof inputs>,
+) {
+  const roles = resolveRoles(protocol || 'h3', data?.videoMode, refs, data?.videoRoles, data?.ltxBackground)
+  return refs.map((r) => (roles[r.source] ? roleName(roles[r.source], language === 'en') : ''))
+}
 export const icons = {
   audio: AudioLines,
   image: ImageIcon,
@@ -478,73 +521,237 @@ function useTask(id?: string) {
     local: !!run && run === attempt,
   }
 }
+
+function audioLength(seconds?: number) {
+  return seconds ? seconds + t(' 秒', ' s') : t('随音频', 'Audio')
+}
+
+function draftAudioLength(protocol: string | undefined, refs: ReturnType<typeof inputs>) {
+  const tracks = refs.flatMap((r) => (r.kind === 'audio' && r.asset ? [r.asset] : []))
+  return audioLength(audioSeconds(protocol, { files: tracks }, tracks))
+}
+
+export function renderDuration(
+  { protocol, input, audioSeconds: stored }: Pick<Run, 'protocol' | 'input' | 'audioSeconds'>,
+  assets: Asset[],
+) {
+  return usesVideoField(protocol, 'duration')
+    ? input.duration + t(' 秒', ' s')
+    : audioLength(stored ?? audioSeconds(protocol, input, assets))
+}
+
+export function renderResolution(protocol?: string, resolution?: string) {
+  const value = videoResolution(protocol, { resolution })
+  return value === 'Auto' ? t('自动', 'Auto') : value || '768p'
+}
+
+export function renderRatio(protocol: string | undefined, ratio?: string) {
+  return usesVideoField(protocol, 'ratio') ? ratio : t('跟随首帧', 'First frame')
+}
+
+export function referenceRoles(
+  protocol: string | undefined,
+  kinds: (string | undefined)[],
+  background?: boolean,
+) {
+  const vendor = providerFor(protocol)
+  let audio = 0,
+    image = 0
+  const single = kinds.filter((k) => k !== 'text').length === 1
+  const imageCount = kinds.filter((k) => k === 'image').length
+  const hasBackground = protocol === msr && ltxBackgroundEnabled(imageCount, background)
+  return kinds.map((kind) => {
+    if (protocol === msr) {
+      if (kind === 'image') {
+        image++
+        if (hasBackground && image === imageCount) return t('背景', 'Backdrop')
+        return image <= 4 ? t('主体 ', 'Subject ') + image : t('超出上限', 'Over limit')
+      }
+      if (kind === 'audio') {
+        audio++
+        if (audio > 2) return t('超出上限', 'Over limit')
+        if (audio > imageCount - Number(hasBackground)) return t('缺主体 ', 'Missing ') + audio
+        return t('音色 ', 'Voice ') + audio
+      }
+      if (kind === 'video') return t('不支持', 'Invalid')
+    }
+    if (vendor?.referenceVideos && kind !== 'text') {
+      if (kind === 'audio') return t('声音参考', 'Sound')
+      if (kind === 'video') return t('视频参考', 'Video')
+      return single && protocol !== 'xyq' ? t('首帧', 'First') : t('图像参考', 'Image')
+    }
+    if (vendor?.maxAudio === 2 && kind === 'audio')
+      return [t('左先说', 'Left · 1'), t('右后说', 'Right · 2')][audio++]
+    if (vendor?.family === 'ltx' && kind === 'image') return [t('首帧', 'First'), t('尾帧', 'Last')][image++]
+  })
+}
+
+function referenceGuide(protocol: string | undefined, count: number) {
+  const vendor = providerFor(protocol)
+  if (protocol === msr)
+    return [
+      t('多图 / 音色', 'Images & voices'),
+      t('连接 1–5 张图，可选两段音色参考', 'Use 1–5 images and up to two optional voices'),
+    ]
+  if (!vendor)
+    return [
+      t('参考素材', 'References'),
+      t('可直接拖入或粘贴，还可搭配音频', 'Drop or paste media, including audio'),
+    ]
+  if (protocol === 'xyq')
+    return [
+      t('图像 / 视频 / 音频', 'Image / video / audio'),
+      t(
+        '可用纯文本或混合参考，所选文件将上传至小云雀。',
+        'Use text or mixed references. Files upload to Xiaoyunque.',
+      ),
+    ]
+  if (vendor.referenceVideos)
+    return [
+      t('图像 / 视频 / 音频', 'Image / video / audio'),
+      t(
+        '可选参考。纯文本也可生成，单图用作首帧。',
+        'Optional. Use text only, one first frame or mixed media.',
+      ),
+    ]
+  if (vendor.maxAudio === 2)
+    return [
+      t('双人图 + 左右配音', 'Pair + L/R audio'),
+      t(
+        '一张双人图和两段音频，先左后右，可拖动交换',
+        'One photo, two clips. Left speaks first. Drag to swap.',
+      ),
+    ]
+  if (vendor.maxAudio)
+    return [
+      t('首帧 + 配音', 'Image + audio'),
+      vendor.family === 'ltx'
+        ? t('一张首帧和一段音频，可添加尾帧', 'First frame and audio, optional last frame')
+        : t('一张人物图和一段音频', 'One portrait and one audio clip'),
+    ]
+  if (vendor.family === 'ltx')
+    return [
+      t('首帧和可选尾帧', 'First + optional last'),
+      t('第一张图作为首帧，可选第二张图作为尾帧', 'Add a first frame and an optional last frame'),
+    ]
+  if (protocol === 'hailuo')
+    return [
+      t('首帧图片', 'First frame'),
+      t('需要一张首帧，画幅跟随原图', 'One image is required and sets the aspect ratio'),
+    ]
+  return [
+    count < 1
+      ? t('可选图片', 'Optional images')
+      : count === 1
+        ? t('首帧图片', 'First frame')
+        : protocol === 'siliconflow'
+          ? t('首尾帧图片', 'First & last frames')
+          : t('多图参考', 'Image references'),
+    t('不添加图片时使用文生视频', 'Leave empty for text to video'),
+  ]
+}
+
+export const speakerOrder = t(
+  '第一段音频由左侧人物先说，第二段由右侧人物接着说。调整音频顺序可交换配音。',
+  'The person on the left speaks first, followed by the person on the right. Reorder the audio clips to swap voices.',
+)
+
 export function Generate({ id, data, expanded = false }: { id: string; data: Info; expanded?: boolean }) {
+  const { assets, runs, graph, open, edit, order, disconnect, generate, busy, shotRoute, chooseShot } =
+    useContext(Studio)
   const {
-    assets,
-    runs,
-    graph,
-    open,
-    edit,
-    order,
-    disconnect,
-    generate,
-    busy,
     model,
     protocol,
+    videoModel,
+    videoConnection,
     limits,
-    chooseVideo,
     selectionTitle,
     videoExternal,
-  } = useContext(Studio)
+    error,
+    pinned,
+  } = shotRoute(id)
+  const chooseVideo = () => chooseShot(id)
   const refs = inputs(graph, id, assets, runs)
   const { badge } = videoDescriptor(protocol)
   const provider = providerFor(protocol)
+  const ltx = protocol === msr
+  const resolution = ltx ? data.ltxResolution : data.resolution
+  const imageCount = ltx ? refs.filter((ref) => ref.kind === 'image').length : 0
+  const mode = resolveMode(protocol, data.videoMode, refs)
+  const sourceTiming = protocol === 'happywan' && mode === 'edit'
+  const sourceRatio = protocol === 'happywan' && ['edit', 'extend'].includes(mode)
+  const useRatio =
+    usesVideoField(protocol, 'ratio') &&
+    !sourceRatio &&
+    !(protocol === 'happywan' && ['first', 'frames'].includes(mode))
+  const useDuration = usesVideoField(protocol, 'duration') && !sourceTiming
   const cloudHelp = provider
     ? t('云端模型控制步数', 'The provider controls inference steps') +
       (provider.seed ? '' : t('，不发送种子', '. Seed is omitted.'))
     : ''
   const count = refs.filter((ref) => ref.kind !== 'text').length
-  const usage = !provider
-    ? t('参考素材', 'References')
-    : protocol === 'hailuo'
-      ? t('首帧图片', 'First frame')
-      : count < 1
-        ? t('可选图片', 'Optional images')
-        : count === 1
-          ? t('首帧图片', 'First frame')
-          : protocol === 'siliconflow'
-            ? t('首尾帧图片', 'First & last frames')
-            : t('多图参考', 'Image references')
+  const [, hint] = referenceGuide(protocol, count)
+  const roles = cardRoles(protocol, data, refs)
+  const usage = modeName(mode, language === 'en')
+  const input = assemble(graph, id, assets, runs, protocol)
+  const invalid = error || videoProblem({ ...input, prompt: input.prompt || '…' }, assets, protocol, limits)
+  const conflict =
+    invalid && !invalid.startsWith('请填写提示词') && !(count === 0 && !data.prompt?.trim() && !error)
+      ? statusLabel(invalid)
+      : ''
   const { info, review, percent } = useTask(id)
   const waiting = info?.running
   const params = () => open({ type: 'params', id })
-  const invalidRatio = !!data.ratio && !limits.ratios.includes(data.ratio)
-  const invalidDuration = !!data.duration && !limits.durations.includes(data.duration)
+  const invalidRatio = useRatio && !!data.ratio && !limits.ratios.includes(data.ratio)
+  const invalidDuration = useDuration && !!data.duration && !limits.durations.includes(data.duration)
   const incompatible =
     invalidRatio ||
     invalidDuration ||
-    (!provider && data.steps !== undefined && (data.steps < limits.minSteps || data.steps > limits.maxSteps))
+    (!!resolution &&
+      usesVideoField(protocol, 'resolution') &&
+      !(limits.resolutions ?? resolutionsFor(protocol, videoModel)).includes(resolution)) ||
+    (usesVideoField(protocol, 'steps') &&
+      data.steps !== undefined &&
+      (data.steps < limits.minSteps || data.steps > limits.maxSteps))
   const unsupported = t('参数与模型不兼容，点击调整', 'Unsupported settings. Choose a supported value.')
   const [drag, setDrag] = useState<number>()
   return (
     <div className="gen-body nodrag nopan">
       <button
         className="model"
+        data-pinned={pinned || undefined}
         onClick={chooseVideo}
         data-cloud={videoExternal || undefined}
         title={selectionTitle}
         aria-label={selectionTitle}
         aria-haspopup="dialog"
       >
-        {videoExternal ? <Cloud /> : <MiniLogo />}
+        {videoExternal ? <Cloud /> : ltx ? <Server /> : <MiniLogo />}
         <strong>{model}</strong>
+        <span className="shot-scope">{pinned ? t('固定', 'Pinned') : t('默认', 'Default')}</span>
         <span className="small-tag">
-          {videoExternal ? t('外部 · 可能计费', 'External · Billable') : t(badge[0], badge[1])}
+          {protocol === 'xyq' && videoConnection ? (
+            <XyqBadge connection={videoConnection} />
+          ) : videoExternal ? (
+            t('外部 · 可能计费', 'External · Billable')
+          ) : (
+            t(badge[0], badge[1])
+          )}
         </span>
         <ChevronDown size={15} />
       </button>
       <div className="section-line">
-        {usage} <span className="count">{provider ? count : refs.length}</span>
+        <button
+          className="shot-mode"
+          onClick={chooseVideo}
+          title={t('选择生成模式和素材角色', 'Choose mode and roles')}
+        >
+          {usage}
+          <ChevronDown />
+        </button>{' '}
+        <span className="count" title={hint}>
+          {provider || ltx ? count : refs.length}
+        </span>
         {expanded && (
           <button className="quick-add-ref tm-private" onClick={() => open({ type: 'catalog', id })}>
             {t('@ 资产', '@ Assets')}
@@ -561,41 +768,54 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
         </button>
       </div>
       <div className="refs nowheel">
-        {refs.map((r, i) => (
-          <div
-            className={'ref ' + (drag === i ? 'dragging' : '')}
-            key={r.source}
-            draggable
-            onDragStart={(e) => {
-              e.stopPropagation()
-              e.dataTransfer.setData('text/ref', String(i))
-              setDrag(i)
-            }}
-            onDragEnd={() => setDrag(undefined)}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              if (drag !== undefined) {
+        {refs.map((r, i) => {
+          const role = roles[i]
+          const duration = r.kind === 'audio' && (ltx || provider?.maxAudio) && r.asset?.duration
+          return (
+            <div
+              className={'ref ' + (drag === i ? 'dragging' : '')}
+              key={r.source}
+              draggable
+              onDragStart={(e) => {
                 e.stopPropagation()
-                e.preventDefault()
-                order(id, drag, i)
-                setDrag(undefined)
-              }
-            }}
-            title={r.title + t(' · 拖动排序，编号会重新分配', ' · Drag to reorder and renumber')}
-          >
-            <button
-              onClick={() =>
-                r.asset ? open({ type: 'media', id: r.asset.id }) : open({ type: 'context', id })
-              }
+                e.dataTransfer.setData('text/ref', String(i))
+                setDrag(i)
+              }}
+              onDragEnd={() => setDrag(undefined)}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                if (drag !== undefined) {
+                  e.stopPropagation()
+                  e.preventDefault()
+                  order(id, drag, i)
+                  setDrag(undefined)
+                }
+              }}
+              title={[
+                r.label,
+                r.title,
+                role,
+                duration && +duration.toFixed(2) + ' s',
+                ltx && duration && duration > 5 && t('只取前 5 秒', 'First 5 s only'),
+                t('拖动排序，编号会重新分配', 'Drag to reorder and renumber'),
+              ]
+                .filter(Boolean)
+                .join(' · ')}
             >
-              {r.kind === 'text' ? <Type /> : <Thumb asset={r.asset} />}
-              <small>{r.label}</small>
-            </button>
-            <Button title={t('移除', 'Remove ') + r.label} onClick={() => disconnect(r.source, id)}>
-              <X />
-            </Button>
-          </div>
-        ))}
+              <button
+                onClick={() =>
+                  r.asset ? open({ type: 'media', id: r.asset.id }) : open({ type: 'context', id })
+                }
+              >
+                {r.kind === 'text' ? <Type /> : <Thumb asset={r.asset} />}
+                <small>{role || r.label}</small>
+              </button>
+              <Button title={t('移除', 'Remove ') + r.label} onClick={() => disconnect(r.source, id)}>
+                <X />
+              </Button>
+            </div>
+          )
+        })}
         <Button
           className={'plus-ref' + (expanded && !refs.length ? ' empty-ref' : '')}
           title={t('添加参考素材', 'Add reference')}
@@ -604,25 +824,55 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
           <Plus />
           {expanded && !refs.length && (
             <span>
-              {provider ? t('添加图片', 'Add images') : t('添加图片或视频', 'Add images or video')}
-              <small>
-                {provider
-                  ? protocol === 'hailuo'
-                    ? t('需要一张首帧，画幅跟随原图', 'One image is required and sets the aspect ratio')
-                    : t('不添加图片时使用文生视频', 'Leave empty for text to video')
-                  : t('可直接拖入或粘贴，还可搭配音频', 'Drop or paste media, including audio')}
-              </small>
+              {ltx
+                ? t('添加参考图片', 'Add reference images')
+                : provider?.maxAudio
+                  ? t('添加图片和音频', 'Add images and audio')
+                  : provider?.referenceVideos
+                    ? t('添加参考素材', 'Add references')
+                    : provider
+                      ? t('添加图片', 'Add images')
+                      : t('添加图片或视频', 'Add images or video')}
+              <small>{hint}</small>
             </span>
           )}
         </Button>
       </div>
-      <div className="section-line">{t('提示词', 'Prompt')}</div>
+      <div className="section-line">
+        {t('提示词', 'Prompt')}
+        {ltx && imageCount >= 2 && imageCount <= 5 && (
+          <label
+            className="msr-background"
+            title={t(
+              '调整图片顺序时，背景始终使用最后一张图。',
+              'The last image after reordering supplies the background.',
+            )}
+          >
+            <input
+              type="checkbox"
+              checked={ltxBackgroundEnabled(imageCount, data.ltxBackground)}
+              disabled={imageCount === 5}
+              onChange={(e) => edit(id, { ltxBackground: e.target.checked })}
+            />
+            {imageCount === 5
+              ? t('图 5 自动作背景', 'Image 5 is the background')
+              : t('末图作背景', 'Last image as background')}
+          </label>
+        )}
+      </div>
       <Prompt id={id} />
       <div className="parameters">
-        {protocol === 'hailuo' ? (
-          <button onClick={params} title={t('画幅跟随首帧图片', 'Uses the first image’s aspect ratio')}>
+        {!useRatio ? (
+          <button
+            onClick={params}
+            title={
+              sourceRatio
+                ? t('沿用原始视频画幅', 'Uses source aspect ratio')
+                : t('画幅跟随首帧图片', 'Uses the first image’s aspect ratio')
+            }
+          >
             <RectangleHorizontal />
-            {t('随首帧', 'Auto')}
+            {sourceRatio ? t('随原片', 'Source') : t('随首帧', 'Auto')}
           </button>
         ) : (
           <label data-unsupported={invalidRatio || undefined} title={invalidRatio ? unsupported : undefined}>
@@ -641,32 +891,58 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
             </select>
           </label>
         )}
-        <label
-          data-unsupported={invalidDuration || undefined}
-          title={invalidDuration ? unsupported : undefined}
-        >
-          <Clock3 />
-          {data.duration} s<ChevronDown />
-          <select
-            aria-label={t('视频时长', 'Duration')}
-            value={data.duration}
-            onChange={(e) => edit(id, { duration: Number(e.target.value) })}
+        {useDuration ? (
+          <label
+            data-unsupported={invalidDuration || undefined}
+            title={invalidDuration ? unsupported : undefined}
           >
-            {invalidDuration && (
-              <option disabled value={data.duration}>
-                {data.duration} s
-              </option>
-            )}
-            {limits.durations.map((n) => (
-              <option key={n} value={n}>
-                {n} {t('秒', 's')}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button onClick={params} title={cloudHelp || t('短边 768 像素，24 fps', '768 px short edge, 24 fps')}>
+            <Clock3 />
+            {data.duration} s<ChevronDown />
+            <select
+              aria-label={t('视频时长', 'Duration')}
+              value={data.duration}
+              onChange={(e) => edit(id, { duration: Number(e.target.value) })}
+            >
+              {invalidDuration && (
+                <option disabled value={data.duration}>
+                  {data.duration} s
+                </option>
+              )}
+              {limits.durations.map((n) => (
+                <option key={n} value={n}>
+                  {n} {t('秒', 's')}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : sourceTiming ? (
+          <button onClick={params} title={t('沿用原视频时长', 'Uses source duration')}>
+            <Film />
+            {refs.find((r) => r.kind === 'video')?.asset?.duration
+              ? refs.find((r) => r.kind === 'video')!.asset!.duration + ' s'
+              : t('随原片', 'Source')}
+          </button>
+        ) : (
+          <button
+            onClick={params}
+            title={
+              provider?.maxAudio === 2 ? speakerOrder : t('时长由配音决定', 'Duration follows the audio')
+            }
+          >
+            <AudioLines />
+            {draftAudioLength(protocol, refs)}
+          </button>
+        )}
+        <button
+          onClick={params}
+          title={
+            ltx
+              ? msrQuality(resolution) + ' · 24 fps'
+              : cloudHelp || t('短边 768 像素，24 fps', '768 px short edge, 24 fps')
+          }
+        >
           <Scan />
-          {provider?.resolution || '768p'}
+          {renderResolution(protocol, resolution)}
         </button>
         <Button
           title={incompatible ? unsupported : t('生成参数', 'Render settings')}
@@ -676,6 +952,16 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
           {incompatible ? <CircleAlert /> : <SlidersHorizontal />}
         </Button>
       </div>
+      {conflict && !waiting && (
+        <button
+          className="shot-issue"
+          title={conflict}
+          onClick={error ? chooseVideo : incompatible ? params : () => open({ type: 'context', id })}
+        >
+          <CircleAlert size={13} />
+          <span>{conflict}</span>
+        </button>
+      )}
       <button
         className="primary generate"
         aria-label={
@@ -683,11 +969,21 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
             ? statusLabel(info.title)
             : review
               ? t('核对上次任务', 'Check last job')
-              : t('生成视频', 'Generate video')
+              : conflict
+                ? t('检查镜头', 'Check shot')
+                : t('生成视频', 'Generate video')
         }
         aria-busy={waiting}
         data-tone={waiting || review ? info?.tone : undefined}
-        onClick={() => generate(id)}
+        onClick={() =>
+          conflict && !review
+            ? error
+              ? chooseVideo()
+              : incompatible
+                ? params()
+                : open({ type: 'context', id })
+            : generate(id)
+        }
         disabled={!!busy}
         title={
           waiting || review
@@ -697,13 +993,18 @@ export function Generate({ id, data, expanded = false }: { id: string; data: Inf
                   '当前工作区一次生成一个镜头，请等待或查看队列',
                   'Only one shot can render at a time. Wait or check the queue.',
                 )
-              : t('生成视频 ⌘ + Enter', 'Generate video ⌘ + Enter')
+              : conflict || t('生成视频 ⌘ + Enter', 'Generate video ⌘ + Enter')
         }
       >
         {info && (waiting || review) ? (
           <>
             <TaskIcon info={info} />
             {waiting ? statusLabel(info.title) + percent : t('核对上次任务', 'Check last job')}
+          </>
+        ) : conflict ? (
+          <>
+            <CircleAlert size={17} />
+            {t('检查镜头', 'Check shot')}
           </>
         ) : (
           <>
@@ -969,7 +1270,7 @@ function TakeBar({
   )
 }
 function Result({ data, id }: { data: Info; id: string }) {
-  const { takes, open, edit } = useContext(Studio)
+  const { takes, open, edit, assets } = useContext(Studio)
   const [previewId, setPreviewId] = useState<string>()
   const { run, info, percent, local } = useTask(data.owner)
   const take = takes.get(data.owner!)
@@ -1006,14 +1307,13 @@ function Result({ data, id }: { data: Info; id: string }) {
               <TaskProgress info={info} />
               <span className="task-hint">
                 {info.running && info.tone === 'live' && run
-                  ? (run.protocol === 'hailuo' ? t('跟随首帧', 'First frame') : run.input.ratio) +
+                  ? renderRatio(run.protocol, run.input.ratio) +
                     ' · ' +
-                    run.input.duration +
-                    (providerFor(run.protocol)
-                      ? t(' 秒，完成后在这里播放', ' s. The video will play here.')
-                      : t(' 秒 · ', ' s · ') +
-                        run.input.steps +
-                        t(' 步，完成后在这里播放', ' steps. The video will play here.'))
+                    renderDuration(run, assets) +
+                    (usesVideoField(run.protocol, 'steps')
+                      ? ' · ' + run.input.steps + t(' 步', ' steps')
+                      : '') +
+                    t('，完成后在这里播放', '. The video will play here.')
                   : statusLabel(info.hint)}
               </span>
               {!info.running && (
@@ -1091,7 +1391,8 @@ function Result({ data, id }: { data: Info; id: string }) {
   )
 }
 function Shot({ id, data }: { id: string; data: Info }) {
-  const { graph, assets, runs, open } = useContext(Studio)
+  const { graph, assets, runs, open, shotRoute } = useContext(Studio)
+  const { protocol } = shotRoute(id)
   const refs = inputs(graph, id, assets, runs)
   const photos = refs.filter((r) => r.kind === 'image')
   const { info, percent } = useTask(id)
@@ -1131,7 +1432,9 @@ function Shot({ id, data }: { id: string; data: Info }) {
           title={t('查看上下文', 'Inspect inputs')}
           onClick={() => open({ type: 'context', id })}
         >
-          {data.ratio} · {data.duration}s · {refs.length} {t('参考', refs.length === 1 ? 'ref' : 'refs')}
+          {renderRatio(protocol, data.ratio)} ·{' '}
+          {usesVideoField(protocol, 'duration') ? data.duration + 's' : draftAudioLength(protocol, refs)} ·{' '}
+          {refs.length} {t('参考', refs.length === 1 ? 'ref' : 'refs')}
         </button>
         <button className="nodrag" onClick={show} aria-label={t('编辑 ', 'Edit ') + data.title}>
           <PencilLine />

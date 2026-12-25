@@ -15,6 +15,7 @@ import {
   CircleAlert,
 } from 'lucide-react'
 import { videoProblem } from '../shared/protocols.mjs'
+import { audioSeconds } from '../shared/providers.mjs'
 import { assemble } from '../shared/graph.mjs'
 import { reviewMatch, reviewStatus } from '../shared/review.mjs'
 import { batchActive, getAsset, nodeRun } from './model'
@@ -37,7 +38,7 @@ const filters = {
 type Filter = keyof typeof filters
 
 export function Review({ focus, close }: { focus: (id: string) => void; close: () => void }) {
-  const { graph, assets, runs, open, offline, takes, queue, attempt, protocol, limits } = useContext(Studio)
+  const { graph, assets, runs, open, offline, takes, queue, attempt, shotRoute } = useContext(Studio)
   const [filter, select] = useState<Filter>('all')
   const [query, search] = useState('')
   const [cursor, setCursor] = useState(-1)
@@ -57,9 +58,10 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
           (a.data.shot?.start ?? Infinity) - (b.data.shot?.start ?? Infinity),
       )
       .map(({ id, data }) => {
+        const { protocol, limits, error: routeError } = shotRoute(id)
         const take = takes.get(id)
-        const input = assemble(graph, id, assets, runs)
-        const error = videoProblem(input, assets, protocol, limits)
+        const input = assemble(graph, id, assets, runs, protocol)
+        const error = routeError || videoProblem(input, assets, protocol, limits)
         const video = take?.current?.asset
         const latest = nodeRun(runs, id, attempt)
         const status = reviewStatus({
@@ -81,6 +83,7 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
           id,
           data,
           input,
+          plannedSeconds: audioSeconds(protocol, input, assets) ?? input.duration,
           name,
           cover,
           image,
@@ -95,7 +98,7 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
           ...status,
         }
       })
-  }, [graph, assets, runs, offline, takes, queue, attempt, protocol, limits])
+  }, [graph, assets, runs, offline, takes, queue, attempt, shotRoute])
   const matched = useMemo(
     () =>
       shots.flatMap((s) => {
@@ -109,7 +112,7 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
   const active = visible[index]
   const hasScenes = shots.some((s) => s.data.scene)
   const completed = shots.filter((s) => s.done).length
-  const duration = shots.reduce((sum, s) => sum + s.input.duration, 0)
+  const duration = shots.reduce((sum, s) => sum + s.plannedSeconds, 0)
   useEffect(() => {
     if (window.matchMedia('(pointer:fine)').matches) inputRef.current?.focus({ preventScroll: true })
   }, [])
@@ -296,7 +299,7 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
               id,
               data,
               name,
-              input,
+              plannedSeconds,
               video,
               cover,
               image,
@@ -381,7 +384,7 @@ export function Review({ focus, close }: { focus: (id: string) => void; close: (
                       {!version && issue && <b className="issue">{t('需修复', 'Issues')}</b>}
                       {!version && running && <b className="running">{statusLabel(task)}</b>}
                       <span>
-                        {input.duration} {t('秒', 's')}
+                        {plannedSeconds} {t('秒', 's')}
                       </span>
                     </small>
                   </div>

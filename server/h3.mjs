@@ -1,8 +1,14 @@
-import { providerFor } from '../shared/providers.mjs'
+import { isDeepStrictEqual } from 'node:util'
+import { createXyqClient, decodeXyqId, xyqBalance } from './xyq.mjs'
+import { syncReceipt } from './xyqBilling.mjs'
+import { dispatchCost } from '../shared/videoPricing.mjs'
+import { audioSeconds, providerFor } from '../shared/providers.mjs'
 import { createCloudClient } from './cloudVideo.mjs'
+import { createComfyClient } from './comfy.mjs'
 import { videoAdapter } from './adapters.mjs'
 import { applyTrial } from '../shared/trials.mjs'
-import { videoProblem, videoLimits } from '../shared/protocols.mjs'
+import { videoProblem } from '../shared/protocols.mjs'
+import { profileLimits } from '../shared/profileLimits.mjs'
 import { discoverLimits } from '../shared/videoLimits.mjs'
 import { assemble, validId } from '../shared/graph.mjs'
 import { fail } from './store.mjs'
@@ -27,7 +33,10 @@ function h3Metrics(data) {
   return Object.keys(metrics).length ? metrics : undefined
 }
 
-export function createClient({ base = defaultBase, key = '', model = '', protocol = 'h3' } = {}) {
+export function createClient({ base, key = '', model = '', protocol = 'h3', teamId, capabilities } = {}) {
+  if (protocol === 'ltx-msr') return createComfyClient({ base, key, model, protocol, capabilities })
+  if (base === undefined) base = defaultBase
+  if (protocol === 'xyq') return createXyqClient({ base, key, model, protocol, teamId })
   if (providerFor(protocol)) return createCloudClient({ base, key, model, protocol })
   const adapter = videoAdapter(protocol)
   base = normalizeBase(base)
@@ -90,7 +99,7 @@ export function createClient({ base = defaultBase, key = '', model = '', protoco
     if (!data && path !== '/health') throw Error('模型未返回 JSON')
     return data
   }
-  const localLimits = videoLimits(protocol)
+  const localLimits = profileLimits({ protocol, model, base, capabilities })
   let limits = localLimits
   let checked = 0
   let invalid
@@ -139,7 +148,13 @@ export function createClient({ base = defaultBase, key = '', model = '', protoco
       await request('/health', {}, false, 4000)
       const result = await inspectModels()
       if (!result)
-        return { ok: true, endpoint: base, model: model || adapter.fallback, modelListUnsupported: true }
+        return {
+          ok: true,
+          endpoint: base,
+          model: model || adapter.fallback,
+          modelListUnsupported: true,
+          ...(capabilities && { limits: localLimits }),
+        }
       const { models, discovered } = result
       const ids = [
         ...new Set(
@@ -163,7 +178,7 @@ export function createClient({ base = defaultBase, key = '', model = '', protoco
         endpoint: base,
         model: model || detected || adapter.fallback,
         models: ids,
-        ...(discovered ? { limits: discovered } : {}),
+        ...(discovered || capabilities ? { limits: discovered || localLimits } : {}),
         ...(model ? { modelListed: ids.includes(model) } : {}),
       }
     } catch (e) {
@@ -172,26 +187,45 @@ export function createClient({ base = defaultBase, key = '', model = '', protoco
   }
   return { base, request, health, redact, limits: () => limits, beforeSend }
 }
-export function createH3(
-  store,
-  { base: address, key, model = '', interval = 5000, connection, protocol = 'h3' } = {},
-  lane,
-) {
+export function createH3(store, config = {}, lane, recover = store.jobs.rows) {
+  const {
+    base: address,
+    key,
+    model = '',
+    interval = 5000,
+    connection,
+    protocol = 'h3',
+    teamId,
+    teamName,
+    billingId,
+  } = config
+  const xyq = protocol === 'xyq'
   const adapter = videoAdapter(protocol)
   const { base, request, health, redact, limits, beforeSend } = createClient({
     base: address,
+    capabilities: config.capabilities,
+    teamId,
     key,
     model,
     protocol,
   })
   function checkConnection(stamp) {
-    if (connection && (stamp?.revision !== connection.revision || stamp?.id !== connection.id))
+    if (
+      connection &&
+      (stamp?.revision !== connection.revision ||
+        stamp?.id !== connection.id ||
+        (stamp.base !== undefined && stamp.base !== base) ||
+        (stamp.protocol !== undefined && stamp.protocol !== protocol) ||
+        (stamp.model !== undefined && stamp.model !== model) ||
+        (xyq && stamp?.teamId !== teamId))
+    )
       fail('模型连接已变化，未发送素材。请到模型连接核对接收方后再试。', 409)
   }
   function sameReceiver(job) {
     return (
       (job.protocol || 'h3') === protocol &&
       job.endpoint === base &&
+      (!xyq || (job.teamId === teamId && job.billingId === billingId)) &&
       (!job.profileId || job.profileId === connection?.id)
     )
   }
@@ -201,6 +235,24 @@ export function createH3(
   let onSettled
   let closed = false
 
+  // Accounting is read-only and independent of render success. Delayed
+  // settlement can be refreshed manually from the existing local run.
+  async function reconcile(job, retry = true) {
+    let receipt
+    try {
+      receipt = await syncReceipt(config, job, jobs)
+    } catch {}
+    if (!closed && retry && !receipt?.settled) {
+      const id = 'receipt:' + job.id
+      clearTimeout(timers.get(id))
+      const timer = setTimeout(() => {
+        timers.delete(id)
+        if (!closed && !job.credits?.settled) void reconcile(job, false)
+      }, 30000)
+      timer.unref()
+      timers.set(id, timer)
+    }
+  }
   function update(job, patch) {
     if (closed) return
     Object.assign(job, patch, { updated: Date.now() })
@@ -211,6 +263,14 @@ export function createH3(
       lane?.finish(job)
     }
     jobs.save(job)
+    if (
+      xyq &&
+      job.videoId &&
+      sameReceiver(job) &&
+      !job.credits?.settled &&
+      ['completed', 'download_failed', 'failed'].includes(patch.status)
+    )
+      void reconcile(job)
   }
   function schedule(job, delay = interval, errors = 0) {
     if (closed) return
@@ -250,7 +310,7 @@ export function createH3(
         })
         const buffer = await request(path + '/content', {}, true, 120000)
         if (closed) return
-        const asset = await store.addAsset(buffer, job.videoId + '.mp4', true)
+        const asset = await store.addAsset(buffer, (xyq ? 'xyq-' + job.id : job.videoId) + '.mp4', true)
         update(job, { status: 'completed', assetId: asset.id, error: '' })
       } else {
         if (!['queued', 'in_progress'].includes(data.status)) throw Error('未知任务状态 ' + data.status)
@@ -291,10 +351,29 @@ export function createH3(
       if (closed) return
       const problem = videoProblem(job.input, files, protocol, limits())
       if (problem) throw Error(problem)
+      if (xyq) {
+        let balance
+        try {
+          balance = await xyqBalance(config)
+        } catch {
+          throw Error('无法确认小云雀积分余额，请检查网络、密钥和空间权限。未提交生成。')
+        }
+        if (!(balance > 0)) throw Error('小云雀积分不足，请充值或切换模型。未提交生成。')
+        if (closed) return
+      }
       const init = await adapter.prepare({ input: job.input, files, model, pathFor: store.pathFor })
       if (closed) return
       lane?.assertEnabled()
       if (lane) store.checkQuota(1)
+      if (xyq || protocol === 'ltx-msr') {
+        // Uploading multiple files takes time. Check access again immediately
+        // before the paid call, including when the user was disabled mid-upload.
+        init.assertEnabled = () => {
+          if (closed) throw Error('模型连接已关闭')
+          lane?.assertEnabled()
+          if (lane) store.checkQuota(1)
+        }
+      }
       sent = true
       const data = await request(adapter.path, init, false, 120000)
       if (!validId(data.id) || data.id !== redact(data.id)) throw Error('服务没有返回有效的任务 ID')
@@ -381,11 +460,10 @@ export function createH3(
       if ((unresolved || reviewed) && (!unresolved || reviewed !== unresolved.id))
         fail('请先核对上次任务，避免重复生成', 409)
     }
-    let input = assemble(source, nodeId, assets, runs)
+    let input = assemble(source, nodeId, assets, runs, protocol)
     const error = videoProblem(input, assets, protocol, limits())
     if (error) fail(error)
-    if (expected && JSON.stringify(input) !== JSON.stringify(expected))
-      fail('参考素材发生变化，请再次确认', 409)
+    if (expected && !isDeepStrictEqual(input, expected)) fail('参考素材发生变化，请再次确认', 409)
     // Overrides come only from a validated queue, after checking the base shot for drift.
     if (batch?.seed !== undefined) {
       input = applyTrial(input, assets, batch.seed, batch.cell)
@@ -399,6 +477,8 @@ export function createH3(
       endpoint: base,
       protocol,
       profileId: connection?.id,
+      ...(xyq && { teamId, teamName, billingId }),
+      estimatedCost: dispatchCost({ protocol, base, model }, input, assets),
       queueId: batch?.id,
       variant: batch?.seed !== undefined || undefined,
       cell: batch?.cell,
@@ -412,6 +492,7 @@ export function createH3(
       ...(lane ? { status: 'queued', teamWaiting: true } : { status: 'submitting' }),
       pollCount: 0,
       progress: 0,
+      ...(providerFor(protocol)?.maxAudio ? { audioSeconds: audioSeconds(protocol, input, assets) } : {}),
       input,
     })
     if (lane) enqueue(job)
@@ -442,6 +523,7 @@ export function createH3(
     if (lane && !job.videoId) fail('团队模式仅能恢复本账号已关联的远端任务。', 403)
     videoId = job.videoId || videoId
     if (!validId(videoId)) fail('请填写有效的任务 ID')
+    if (xyq && !decodeXyqId(videoId)) fail('请填写正确的小云雀任务编号，格式为会话 ID 长度_会话 ID_运行 ID')
     if (lane) {
       update(job, { videoId, status: 'queued', teamWaiting: true, error: '' })
       enqueue(job)
@@ -451,7 +533,7 @@ export function createH3(
     }
     return job
   }
-  for (const job of jobs.rows) {
+  for (const job of recover) {
     if (!pending(job) && !['paused', 'uncertain', 'download_failed'].includes(job.status)) continue
     // Keep legacy resumable jobs bound to the service in use before any switch.
     if (!job.endpoint) update(job, { endpoint: base })
@@ -492,7 +574,9 @@ export function createH3(
     model,
     protocol,
     profileId: connection?.id,
+    ...(xyq && { teamId, teamName, billingId }),
     external: !!connection?.external,
+    connection,
     checkConnection,
     limits,
     health,
@@ -509,7 +593,7 @@ export function createH3(
       closed = true
       onSettled = undefined
       timers.forEach(clearTimeout)
-      if (lane) for (const job of jobs.rows.filter(pending)) lane.remove(job)
+      if (lane) for (const job of jobs.rows.filter(pending)) if (sameReceiver(job)) lane.remove(job)
     },
   }
 }

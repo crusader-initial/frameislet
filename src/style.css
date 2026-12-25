@@ -679,6 +679,22 @@ progress {
   width: 14px;
   height: 14px;
 }
+.section-line .msr-background {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: #ccc1ea;
+  font-size: 12px;
+  cursor: pointer;
+}
+.msr-background input {
+  margin: 0;
+  accent-color: var(--purple);
+}
+.msr-background:has(:disabled) {
+  cursor: default;
+}
 .refs {
   display: flex;
   gap: 8px;
@@ -1559,4 +1575,55 @@ progress {
 }
 .scene-card .take-modified {
   font-size: 16px;
+}
+.gen-body .model {
+  gap: 7px;
+  min-width: 0;
+}
+.gen-body .model strong {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gen-body .model .small-tag,
+.gen-body .shot-scope {
+  flex: none;
+  white-space: nowrap;
+}
+.gen-body .shot-scope {
+  font-size: 11px;
+  color: #aaaab5;
+}
+.gen-body .model[data-pinned] .shot-scope {
+  color: #cbb8ff;
+}
+.gen-body .model[data-pinned] {
+  border-color: #766595;
+  background: #302d3b;
+}
+.section-line .shot-mode {
+  margin-left: 0;
+  color: inherit;
+  gap: 2px;
+  white-space: nowrap;
+}
+.section-line .shot-mode:hover {
+  color: #c6aff6;
+}
+.gen-body .shot-issue {
+  width: 100%;
+  color: #f3c37d;
+  text-align: left;
+  font-size: 12px;
+  gap: 6px;
+  padding: 4px 0 7px;
+}
+.gen-body .shot-issue span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.gen-body .shot-issue svg {
+  flex: none;
 }

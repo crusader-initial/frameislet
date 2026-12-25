@@ -1,9 +1,14 @@
-import { providerFor, providerIds } from '../shared/providers.mjs'
+import { ProfileLimits } from './ProfileLimits'
+import { profileLimits } from '../shared/profileLimits.mjs'
+import type { Capabilities } from './model'
+import { happyRegions, happyBase, parseHappyBase, providerFor, providerIds } from '../shared/providers.mjs'
 import { team } from './team'
 import { t, statusLabel } from './language'
+import { msr, msrGuide } from './ltx'
 import { useEffect, useState } from 'react'
-import { Cable, Check, LoaderCircle, Plus, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react'
+import { Cable, Check, ExternalLink, LoaderCircle, Plus, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react'
 import { api, type Health, type Connection } from './model'
+import { XyqSpacePicker, xyqModelName, type XyqSpace } from './XyqCredits'
 import './provider-profiles.css'
 import { ImageConnection } from './ImageConnection'
 import type { ImageSettings } from './imageSettings'
@@ -12,6 +17,9 @@ import { VideoAdapters, CapabilitySummary, type AdapterAction } from './VideoAda
 import type { parseAdapter } from '../shared/videoLimits.mjs'
 
 type Profile = {
+  capabilities?: Capabilities
+  teamId?: string
+  teamName?: string
   teamVisible?: boolean
   external?: boolean
   recoveries?: Array<{ id: string; status: string; projectId: string }>
@@ -33,6 +41,34 @@ type Action = 'test' | 'save' | 'activate' | 'remove' | 'reset' | 'load' | 'adap
 type Confirmation = { action: 'reset' | 'remove' } | { action: 'discard'; id: string }
 const blank: Profile = { id: 'new', name: '', base: '', model: '', hasKey: false, pollSeconds: 5 }
 
+function connectionPreset(id: string) {
+  if (id !== msr) return providerFor(id)
+  const { fallback, placeholder } = videoDescriptor(msr)
+  return { name: fallback, base: placeholder, model: fallback }
+}
+
+function presetProfile(id: string, list: Profiles): Profile {
+  const preset = connectionPreset(id)
+  if (!preset) return blank
+  const used = new Set(list.items.map((p) => p.name.toLowerCase()))
+  let name = preset.name
+  for (let i = 2; used.has(name.toLowerCase()); i++) name = preset.name + ' ' + i
+  return { ...blank, name, protocol: id, base: preset.base, model: preset.model }
+}
+
+function presetHint(id: string) {
+  const preset = providerFor(id)
+  if (preset.family === 'wavespeed')
+    return preset.maxAudio === 2
+      ? t('WaveSpeed · 双人合照 + 2 段音频', 'WaveSpeed · Duo photo + 2 clips')
+      : t('WaveSpeed · 单人图 + 1 段音频', 'WaveSpeed · Portrait + 1 clip')
+  if (preset.family === 'ltx')
+    return preset.maxAudio
+      ? t('LTX · 首帧 + 1 段音频', 'LTX · First frame + 1 audio clip')
+      : t('LTX · 首帧 + 自动生成声音', 'LTX · First frame + generated audio')
+  return preset.service
+}
+
 // Only the implicit startup profile has a system-generated name.
 function profileName(profile: Profile) {
   return profile.id === 'default'
@@ -47,7 +83,12 @@ function normalize(value: string) {
     return ''
   }
 }
-type VideoProps = { health?: Health; connect: (connection: Connection) => void; busy?: string }
+type VideoProps = {
+  health?: Health
+  connect: (connection: Connection) => void
+  busy?: string
+  initialProtocol?: string
+}
 type SettingsProps = VideoProps & {
   imageChanged?: (settings: ImageSettings) => void
   initialTab?: 'image' | 'video'
@@ -83,19 +124,36 @@ export function Settings({ imageChanged, initialTab = 'video', ...video }: Setti
     </>
   )
 }
-function VideoConnection({ health, connect, busy }: VideoProps) {
+function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps) {
   const [profiles, setProfiles] = useState<Profiles>()
   const [saved, setSaved] = useState<Profile>()
   const [name, setName] = useState('')
   const [protocol, setProtocol] = useState('h3')
-  const [base, setBase] = useState('')
+  const [caps, setCaps] = useState<Capabilities>({})
+  const [address, setBase] = useState('')
+  const [workspace, setWorkspace] = useState('')
+  const [region, setRegion] = useState(happyRegions[0])
+  const base = protocol === 'happywan' ? happyBase(workspace, region) : address
+  function changeWorkspace(id: string, location: string) {
+    setWorkspace(id.trim().toLowerCase())
+    setRegion(location)
+    received(undefined)
+    setKey('')
+    clear(false)
+    if (location !== 'us-east-1' && model === 'happywan-prime-us') setModel('happywan-prime')
+  }
   const [model, setModel] = useState('')
   const [seconds, setSeconds] = useState('')
   const [key, setKey] = useState('')
+  const [space, setSpace] = useState<XyqSpace>()
   const [external, setExternal] = useState(false)
   const [visible, publish] = useState(false)
   const [makeDefault, setDefault] = useState(false)
+  const [addFamily, setAddFamily] = useState(false)
   const isTeam = team.mode === 'team'
+  const xyq = protocol === 'xyq'
+  const ltx = protocol === msr
+  const personalOnly = xyq && isTeam && (!space || space.id === '0')
   const vendor = providerFor(protocol)
   const [clearKey, clear] = useState(false)
   const [working, work] = useState<Action>()
@@ -103,11 +161,29 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
   const [probe, received] = useState<Health & { testedModel?: string }>()
   const [confirm, ask] = useState<Confirmation>()
   const descriptor = videoDescriptor(protocol)
+  function configuredLimits() {
+    try {
+      return profileLimits({ protocol, model, base, capabilities: caps })
+    } catch {
+      return videoLimits(protocol, model, base)
+    }
+  }
   const active = profiles?.items.find((item) => item.id === profiles.activeId)
   const fallback = saved?.id === 'default'
   const creating = saved?.id === 'new'
+  const family = vendor?.family
+    ? providerIds.filter((id) => {
+        const preset = providerFor(id)
+        return preset.family === vendor.family && preset.base === vendor.base
+      })
+    : []
+  const missing = family.filter((id) => !profiles?.items.some((p) => p.protocol === id))
+  const offerFamily = creating && missing.length > 1 && missing.includes(protocol)
+  const bulk = offerFamily && addFamily
+  const platform = vendor?.family === 'ltx' ? 'LTX' : vendor?.service
   const naming = creating || !fallback || !!name.trim()
   const canKeepDefault = creating || saved?.id !== active?.id || (fallback && !!name.trim())
+  const privateConflict = personalOnly && !!space && (!naming || !canKeepDefault)
   const switching =
     !!saved && (normalize(base) !== normalize(saved.base) || protocol !== (saved.protocol || 'h3'))
   const keep = saved?.hasKey && !switching && !clearKey
@@ -117,14 +193,19 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
       base !== saved.base ||
       protocol !== (saved.protocol || 'h3') ||
       model !== saved.model ||
+      JSON.stringify(caps) !== JSON.stringify(saved.capabilities ?? {}) ||
+      (xyq && space?.id !== saved.teamId) ||
       seconds !== String(saved.pollSeconds) ||
       visible !== !!saved.teamVisible ||
       external !== !!saved.external ||
       !!key ||
-      clearKey)
+      clearKey ||
+      bulk ||
+      makeDefault)
   const tested =
     probe ||
     (!switching &&
+    (!xyq || space?.id === saved?.teamId) &&
     !key &&
     !clearKey &&
     saved?.id === active?.id &&
@@ -134,16 +215,22 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
       : undefined)
   const models = tested?.models
   const discovered = (probe ? probe.testedModel : saved?.model) === model.trim() ? tested?.limits : undefined
-  const activating = !creating && !dirty && profiles?.activeId !== saved?.id
+  const activating = !personalOnly && !creating && !dirty && profiles?.activeId !== saved?.id
 
   function fill(value: Profile) {
     received(undefined)
     setSaved(value)
+    setSpace(value.teamId ? { id: value.teamId, name: value.teamName || '' } : undefined)
     publish(!!value.teamVisible)
     setExternal(!!value.external)
     setDefault(false)
+    setAddFamily(false)
     setName(value.id === 'default' ? '' : value.name)
     setProtocol(value.protocol || 'h3')
+    setCaps(value.capabilities ?? {})
+    const scope = parseHappyBase(value.base)
+    setWorkspace(scope?.workspace || '')
+    setRegion(scope?.region || happyRegions[0])
     setBase(value.base)
     setModel(value.model || '')
     setSeconds(String(value.pollSeconds))
@@ -157,19 +244,8 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
       ask({ action: 'discard', id })
       return
     }
-    if (id.startsWith('preset:')) {
-      const next = id.slice(7)
-      const preset = providerFor(next)
-      fill(blank)
-      setProtocol(next)
-      if (preset) {
-        setBase(preset.base)
-        setModel(preset.model)
-        const used = new Set(profiles?.items.map((p) => p.name))
-        let n = 1
-        while (used.has(preset.name + (n === 1 ? '' : ' ' + n))) n++
-        setName(preset.name + (n === 1 ? '' : ' ' + n))
-      }
+    if (id.startsWith('preset:') && profiles) {
+      fill(presetProfile(id.slice(7), profiles))
       return
     }
     const entry = profiles?.items.find((item) => item.id === id)
@@ -179,17 +255,26 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
     if (protocol === id) return
     received(undefined)
     show(undefined)
-    const next = providerFor(id)
+    const next = connectionPreset(id)
+    const previous = connectionPreset(protocol)
     if (next) {
+      setWorkspace('')
+      setRegion(happyRegions[0])
       setBase(next.base)
       setModel(next.model)
-      if (!name.trim() || name === vendor?.name) setName(next.name)
-    } else if (vendor) {
+      if (!name.trim() || name === previous?.name) setName(next.name)
+      if (id === msr) setExternal(false)
+    } else if (previous) {
       setBase('')
       setModel('')
-      if (name === vendor.name) setName('')
+      if (name === previous.name) setName('')
     }
     setProtocol(id)
+    setCaps({})
+    setSpace(undefined)
+    if (bulk || id === 'xyq') publish(false)
+    setAddFamily(false)
+    setDefault(false)
     setKey('')
     clear(false)
     ask(undefined)
@@ -211,6 +296,8 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
           revision: list.revision,
           name: selected.name,
           protocol: selected.protocol,
+          teamId: selected.teamId,
+          teamName: selected.teamName,
           model: selected.model,
         })
     } finally {
@@ -219,16 +306,32 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
   }
   async function perform(action: Action) {
     if (working || (busy && action !== 'test' && action !== 'load')) return
+    if (xyq && !space && (action === 'test' || action === 'save'))
+      return show({
+        ok: false,
+        text: t('请读取并选择小云雀扣费空间。', 'Load and select a Xiaoyunque billing space.'),
+      })
+    if (privateConflict && action === 'save') return
+    if (protocol === 'happywan' && !base && (action === 'save' || action === 'test'))
+      return show({
+        ok: false,
+        text: t(
+          '请从阿里云百炼复制业务空间 ID，并选择对应地域。',
+          'Enter your Alibaba Cloud Model Studio workspace ID and select its region.',
+        ),
+      })
     work(action)
     ask(undefined)
     show(undefined)
-    const preserve = action === 'save' && canKeepDefault && !makeDefault
+    const preserve = action === 'save' && (bulk || (canKeepDefault && !makeDefault))
     const ref = { id: saved?.id, revision: profiles?.revision }
     const body = {
       protocol,
       external: !!vendor || external,
+      capabilities: !vendor && Object.keys(caps).length ? caps : null,
       base: base.trim(),
       model: model.trim(),
+      ...(xyq && space && { teamId: space.id, teamName: space.name }),
       pollSeconds: Number(seconds),
       ...(key ? { key } : {}),
       clearKey,
@@ -244,29 +347,39 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
         show({
           ok: h.ok && h.modelListed !== false,
           text:
-            h.ok && h.configuredOnly
+            ltx && h.ok && h.modelListed !== false
               ? t(
-                  '已检查地址、模型和密钥格式。未向平台验证密钥或提交付费任务。',
-                  'Settings checked locally. Credentials and billing access have not been verified.',
+                  'ComfyUI 已连接，MSR 节点和权重已就绪。未提交生成任务。',
+                  'Connected to ComfyUI. MSR nodes and weights are available. No render submitted.',
                 )
-              : h.ok
-                ? (h.modelListUnsupported
-                    ? t(
-                        '服务已连接。此网关没有模型列表，使用协议限制。',
-                        'Connected. No model list. Using protocol limits.',
-                      )
-                    : h.modelListed === false
+              : h.ok && h.configuredOnly
+                ? t(
+                    '已检查地址、模型和密钥格式。未向平台验证密钥或提交付费任务。',
+                    'Settings checked locally. Credentials and billing access have not been verified.',
+                  )
+                : h.ok
+                  ? (h.modelListUnsupported
                       ? t(
-                          '服务已连接，模型 ID 未在列表中。请检查拼写或确认服务支持该别名。',
-                          'Connected. Model ID not listed. Check the spelling or confirm the alias.',
+                          '服务已连接。此网关没有模型列表，使用协议限制。',
+                          'Connected. No model list. Using protocol limits.',
                         )
-                      : h.modelListed === true
-                        ? t('服务已连接，模型 ID 已匹配。', 'Connected. Model ID matched.')
-                        : t(
-                            '服务已连接，生成时使用服务默认模型。',
-                            'Connected. Rendering uses the service default.',
-                          )) + t('未提交生成任务。', ' No render submitted.')
-                : h.error || t('连接失败，请检查服务地址', 'Connection failed. Check the service URL.'),
+                      : h.modelListed === false
+                        ? t(
+                            '服务已连接，模型 ID 未在列表中。请检查拼写或确认服务支持该别名。',
+                            'Connected. Model ID not listed. Check the spelling or confirm the alias.',
+                          )
+                        : h.modelListed === true
+                          ? xyq
+                            ? t(
+                                '账号已列出该模型，空间权限以实际生成为准。',
+                                'Listed for this account. Space access is verified at render time. ',
+                              )
+                            : t('服务已连接，模型 ID 已匹配。', 'Connected. Model ID matched.')
+                          : t(
+                              '服务已连接，生成时使用服务默认模型。',
+                              'Connected. Rendering uses the service default.',
+                            )) + t('未提交生成任务。', ' No render submitted.')
+                  : h.error || t('连接失败，请检查服务地址', 'Connection failed. Check the service URL.'),
         })
       } else {
         const path = 'settings/profiles'
@@ -277,7 +390,14 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
             : await api<Profiles>(
                 path + '/' + action,
                 action === 'save'
-                  ? { ...ref, ...body, name: name.trim(), teamVisible: visible, activate: !preserve }
+                  ? {
+                      ...ref,
+                      ...body,
+                      name: name.trim(),
+                      teamVisible: visible,
+                      activate: !preserve,
+                      ...(bulk && { addFamily: true }),
+                    }
                   : ref,
               )
         const selected = list.items.find((item) => item.id === list.activeId)
@@ -290,7 +410,9 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
               creating || (fallback && name.trim()) ? p.name === name.trim() : p.id === saved?.id,
             )
           : undefined
-        fill(edited || selected)
+        if (action === 'load' && !saved && initialProtocol && connectionPreset(initialProtocol)) {
+          fill(presetProfile(initialProtocol, list))
+        } else fill(edited || selected)
         if (action !== 'load') {
           connect({
             id: selected.id,
@@ -298,33 +420,44 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
             revision: list.revision,
             name: selected.name,
             protocol: selected.protocol,
+            teamId: selected.teamId,
+            teamName: selected.teamName,
             external: selected.external,
             model: selected.model,
           })
           show({
             ok: true,
-            text: preserve
-              ? isTeam && visible
+            text:
+              action === 'save' && bulk
                 ? t(
-                    '已保存，成员可自行选择。默认模型未改变。',
-                    'Saved and available to the team. The default is unchanged.',
-                  )
-                : t(
-                    '已保存。可在画布切换，默认模型未改变。',
-                    'Saved. Select it on the canvas. The default is unchanged.',
-                  )
-              : action === 'reset'
-                ? t('已恢复启动配置，命名连接仍保留', 'Startup settings restored. Named connections kept.')
-                : action === 'remove'
-                  ? t('已移除连接，当前使用「', 'Connection removed. Now using “') +
-                    profileName(selected) +
-                    t('」', '”.')
-                  : t('已启用「', 'Now using “') +
-                    profileName(selected) +
-                    t(
-                      '」作为默认模型。已单独选择的成员不会切换。',
-                      '” as default. Individual selections are unchanged.',
-                    ),
+                    `已添加 ${missing.length} 个模型，默认模型未改变。返回画布，点击顶部模型名称选择要用的模型。`,
+                    `Added ${missing.length} models. The default is unchanged. Click the model name at the top of the canvas to choose one.`,
+                  ) + (isTeam && visible ? t('成员也可以选择。', ' Team members can also choose them.') : '')
+                : preserve
+                  ? isTeam && visible
+                    ? t(
+                        '已保存，成员可自行选择。默认模型未改变。',
+                        'Saved and available to the team. The default is unchanged.',
+                      )
+                    : t(
+                        '已保存。可在画布切换，默认模型未改变。',
+                        'Saved. Select it on the canvas. The default is unchanged.',
+                      )
+                  : action === 'reset'
+                    ? t(
+                        '已恢复启动配置，命名连接仍保留',
+                        'Startup settings restored. Named connections kept.',
+                      )
+                    : action === 'remove'
+                      ? t('已移除连接，当前使用「', 'Connection removed. Now using “') +
+                        profileName(selected) +
+                        t('」', '”.')
+                      : t('已启用「', 'Now using “') +
+                        profileName(selected) +
+                        t(
+                          '」作为默认模型。已单独选择的成员不会切换。',
+                          '” as default. Individual selections are unchanged.',
+                        ),
           })
         }
       }
@@ -406,6 +539,7 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
             (p) =>
               p.id === health.connection?.id &&
               p.base === health.connection?.base &&
+              p.teamId === health.connection?.teamId &&
               p.model === health.connection?.model,
           ) ? (
             <button
@@ -433,9 +567,13 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
         </div>
       )}
       <fieldset disabled={!!working}>
-        <div className="model-presets">
-          <strong>{t('添加视频模型', 'Add a video model')}</strong>
+        <details className="model-presets" open={!initialProtocol || !connectionPreset(initialProtocol)}>
+          <summary>{t('添加视频模型', 'Add a video model')}</summary>
           <div>
+            <button type="button" aria-pressed={creating && ltx} onClick={() => choose('preset:' + msr)}>
+              <b>{videoDescriptor(msr).fallback}</b>
+              <small>{t('自部署 · ComfyUI · 多图与音色', 'Self-hosted · ComfyUI · Images & voices')}</small>
+            </button>
             {providerIds.map((id) => {
               const p = providerFor(id)!
               return (
@@ -446,16 +584,20 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
                   onClick={() => choose('preset:' + id)}
                 >
                   <b>{p.name}</b>
-                  <small>{p.service}</small>
+                  <small>{presetHint(id)}</small>
                 </button>
               )
             })}
-            <button type="button" aria-pressed={creating && !vendor} onClick={() => choose('preset:h3')}>
+            <button
+              type="button"
+              aria-pressed={creating && !vendor && !ltx}
+              onClick={() => choose('preset:h3')}
+            >
               <b>{t('自定义', 'Custom')}</b>
               <small>{t('自部署 / 托管', 'Self-hosted / hosted')}</small>
             </button>
           </div>
-        </div>
+        </details>
         <div className="profile-choices">
           <select
             aria-label={t('选择服务配置', 'Select connection')}
@@ -558,7 +700,7 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
             {t('连接名称', 'Connection name')}
             <input
               maxLength={40}
-              required={!fallback}
+              required={!fallback || personalOnly}
               placeholder={
                 fallback
                   ? t('选填，填写后另存为命名连接', 'Optional · Name to save as new')
@@ -579,6 +721,43 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
               ))}
             </select>
           </label>
+          {protocol === 'happywan' && (
+            <>
+              <div className="provider-fields">
+                <label>
+                  {t('百炼业务空间 ID', 'Model Studio workspace ID')}
+                  <input
+                    value={workspace}
+                    autoComplete="off"
+                    maxLength={63}
+                    spellCheck={false}
+                    placeholder="ws-…"
+                    onChange={(e) => changeWorkspace(e.target.value, region)}
+                  />
+                </label>
+                <label>
+                  {t('地域', 'Region')}
+                  <select
+                    aria-label={t('地域', 'Region')}
+                    value={region}
+                    onChange={(e) => changeWorkspace(workspace, e.target.value)}
+                  >
+                    {happyRegions.map((code, i) => (
+                      <option key={code} value={code}>
+                        {t(['北京', '中国香港', '新加坡', '东京', '法兰克福', '弗吉尼亚'][i], code)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <small>
+                {t(
+                  '从百炼控制台复制业务空间 ID。更换空间或地域后需重新填写密钥。',
+                  'Copy the workspace ID from Model Studio. Re-enter the key if the workspace or region changes.',
+                )}
+              </small>
+            </>
+          )}
           <label>
             {t('服务地址', 'Service URL')}
             <input
@@ -604,7 +783,7 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
               </a>
             )}
           </small>
-          {!vendor && creating && (
+          {!vendor && !ltx && creating && (
             <p className="profile-status">
               {t(
                 '请按托管方提供的实际接口选择协议。不同平台的 API Key 不能通用。',
@@ -623,14 +802,19 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
                     setModel(e.target.value)
                   }}
                 >
-                  {vendor.models.map((m: string) => (
-                    <option key={m}>{m}</option>
-                  ))}
+                  {vendor.models
+                    .filter((m: string) => m !== 'happywan-prime-us' || region === 'us-east-1')
+                    .map((m: string) => (
+                      <option key={m} value={m}>
+                        {xyq ? xyqModelName(m) : m}
+                      </option>
+                    ))}
                 </select>
               ) : (
                 <input
                   maxLength={256}
-                  value={model}
+                  value={ltx ? descriptor.fallback : model}
+                  readOnly={ltx}
                   autoComplete="off"
                   placeholder={t('使用服务默认值', 'Service default')}
                   onChange={(e) => setModel(e.target.value)}
@@ -650,12 +834,31 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
               />
             </label>
           </div>
+          {vendor?.keyUrl && (
+            <small className="profile-key-guide">
+              <a href={vendor.keyUrl} target="_blank" rel="noopener noreferrer">
+                {xyq
+                  ? t('获取小云雀 Access Key', 'Get Xiaoyunque Access Key')
+                  : t(`获取 ${platform} API Key`, `Get ${platform} API key`)}
+                <ExternalLink size={13} aria-hidden="true" />
+              </a>
+              {family.length > 0 &&
+                t(
+                  `同一把密钥可用于 ${family.length} 个 ${platform} 模型。`,
+                  `One key works with all ${family.length} ${platform} models.`,
+                )}
+            </small>
+          )}
           <label>
-            API Key{' '}
+            {xyq ? 'Access Key' : 'API Key'}{' '}
             <small>
-              {vendor
-                ? t('必填 · 平台按量计费', 'Required · Metered')
-                : t('选填 · Bearer', 'Optional · Bearer')}
+              {xyq
+                ? t('必填 · 小云雀积分', 'Required · Xiaoyunque credits')
+                : vendor
+                  ? t('必填 · 平台按量计费', 'Required · Metered')
+                  : ltx
+                    ? t('本机或 SSH 隧道通常留空', 'Usually blank for local / SSH')
+                    : t('选填 · Bearer', 'Optional · Bearer')}
             </small>
             <input
               type="password"
@@ -675,10 +878,61 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
               onChange={(e) => {
                 received(undefined)
                 setKey(e.target.value)
+                if (xyq) {
+                  setSpace(undefined)
+                  setDefault(false)
+                  publish(false)
+                }
               }}
             />
           </label>
-          {models && (
+          {xyq && (
+            <XyqSpacePicker
+              key={saved.id + ':' + profiles.revision}
+              profileId={saved.id}
+              revision={profiles.revision}
+              accessKey={key}
+              keep={!!keep}
+              space={space}
+              select={(next) => {
+                setSpace(next)
+                publish(false)
+                setDefault(false)
+                received(undefined)
+                show(undefined)
+              }}
+            />
+          )}
+          {offerFamily && (
+            <div className="profile-publish profile-family">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={bulk}
+                  onChange={(e) => {
+                    setAddFamily(e.target.checked)
+                    setDefault(false)
+                    publish(false)
+                  }}
+                />
+                {t(
+                  `用本次填写的密钥一次添加 ${missing.length} 个 ${platform} 模型`,
+                  `Use this key to add ${missing.length} ${platform} models at once`,
+                )}
+              </label>
+              {bulk && (
+                <small>
+                  {missing.map((id) => providerFor(id).name).join(' · ')}
+                  <br />
+                  {t(
+                    '仅添加缺少的模型，已有连接和默认模型保持不变。',
+                    'Existing connections and the default model stay unchanged.',
+                  )}
+                </small>
+              )}
+            </div>
+          )}
+          {models && !xyq && !ltx && (
             <>
               {models.length > 0 && (
                 <label className="profile-models">
@@ -723,7 +977,7 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
             </label>
           )}
         </div>
-        {tested?.modelListUnsupported && (
+        {tested?.modelListUnsupported && !ltx && (
           <p className="profile-status" role="status">
             {t(
               '推理服务已连接。此网关不提供模型列表，无法核对模型 ID。单镜、批量和试片均按协议限制预检。',
@@ -731,15 +985,40 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
             )}
           </p>
         )}
-        {vendor ? (
+        {ltx ? (
           <div className="profile-cloud-note">
             {t(
-              '生成时会将提示词和选中的素材发送到该平台，费用由此密钥所属账号承担。',
-              'Prompts and media are sent to the provider when rendering and billed to this key.',
+              '自部署 · 4–15 秒 · 24 fps · 480p 预览或 960p 精修',
+              'Self-hosted · 4–15 s · 24 fps · 480p preview or 960p refine',
             )}
+            <br />
+            {msrGuide}
+          </div>
+        ) : vendor ? (
+          <div className="profile-cloud-note">
+            {xyq
+              ? t(
+                  '提示词和所选文件将上传到小云雀，每条任务从所选空间扣除积分。读取空间和余额不会提交生成。',
+                  'Prompts and selected files upload to Xiaoyunque. Each job uses credits from this space. Space and balance checks do not render.',
+                )
+              : t(
+                  '生成时会将提示词和选中的素材发送到该平台，费用由此密钥所属账号承担。',
+                  'Prompts and media are sent to the provider when rendering and billed to this key.',
+                )}
           </div>
         ) : (
-          <CapabilitySummary limits={discovered || videoLimits(protocol)} discovered={!!discovered} />
+          <CapabilitySummary limits={discovered || configuredLimits()} discovered={!!discovered} />
+        )}
+        {!vendor && (
+          <ProfileLimits
+            protocol={protocol}
+            value={caps}
+            change={(draft) => {
+              setCaps(draft)
+              received(undefined)
+              show(undefined)
+            }}
+          />
         )}
         <div className="profile-publish">
           {!vendor && (
@@ -758,7 +1037,7 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
               )}
             </label>
           )}
-          {isTeam && naming && (
+          {isTeam && naming && !personalOnly && (
             <label>
               <input
                 type="checkbox"
@@ -768,37 +1047,53 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
                   show(undefined)
                 }}
               />
-              {t('允许团队成员选择此模型', 'Offer this model to team members')}
+              {bulk
+                ? t('允许团队成员选择以上所有新模型', 'Offer all new models to team members')
+                : t('允许团队成员选择此模型', 'Offer this model to team members')}
             </label>
           )}
-          {canKeepDefault && !activating && (
+          {canKeepDefault && !activating && !bulk && !personalOnly && (
             <label>
               <input type="checkbox" checked={makeDefault} onChange={(e) => setDefault(e.target.checked)} />
               {t('同时设为默认模型', 'Also set as default')}
             </label>
           )}
-          {isTeam && (
-            <small>
-              {activating
+          {personalOnly ? (
+            <small role="status" className={privateConflict ? 'warning' : undefined}>
+              {privateConflict
                 ? t(
-                    '设为默认后，全员均可使用此模型。仅自己切换请返回画布选择。',
-                    'Making this the default grants access to everyone. Use the canvas picker to switch only your own model.',
+                    '不能将默认连接改为个人扣费。请新建命名连接，或先切换默认模型。',
+                    'Personal credits cannot be the default. Create a named connection or switch the default first.',
                   )
-                : !canKeepDefault || makeDefault
-                  ? t(
-                      '默认模型对全员开放。要撤回，请先更换默认模型。',
-                      'Everyone has access to the default. Change it first to revoke access.',
-                    )
-                  : visible
-                    ? t(
-                        '成员可使用此连接，无法查看密钥。',
-                        'Members can use this connection without seeing the key.',
-                      )
-                    : t(
-                        '仅管理员可选，成员的模型列表中不会显示。',
-                        'Only admins can select this connection.',
-                      )}
+                : t(
+                    '个人积分仅自己可用。要开放给成员，请选择小云雀团队空间。',
+                    'Only you can use your personal credits. Select a Xiaoyunque team space to share credits with members.',
+                  )}
             </small>
+          ) : (
+            isTeam && (
+              <small>
+                {activating
+                  ? t(
+                      '设为默认后，全员均可使用此模型。仅自己切换请返回画布选择。',
+                      'Making this the default grants access to everyone. Use the canvas picker to switch only your own model.',
+                    )
+                  : !canKeepDefault || makeDefault
+                    ? t(
+                        '默认模型对全员开放。要撤回，请先更换默认模型。',
+                        'Everyone has access to the default. Change it first to revoke access.',
+                      )
+                    : visible
+                      ? t(
+                          '成员可使用此连接，无法查看密钥。',
+                          'Members can use this connection without seeing the key.',
+                        )
+                      : t(
+                          '仅管理员可选，成员的模型列表中不会显示。',
+                          'Only admins can select this connection.',
+                        )}
+              </small>
+            )
           )}
         </div>
         <VideoAdapters
@@ -885,19 +1180,30 @@ function VideoConnection({ health, connect, busy }: VideoProps) {
               }}
             >
               {working === 'test' ? <LoaderCircle className="spin" /> : <Cable />}
-              {vendor ? t('检查配置', 'Check settings') : t('测试连接', 'Test')}
+              {xyq
+                ? t('检查可见模型', 'Check visible models')
+                : vendor
+                  ? t('检查配置', 'Check settings')
+                  : t('测试连接', 'Test')}
             </button>
-            <button className="primary" disabled={!!busy || !!confirm}>
+            <button
+              className="primary"
+              disabled={!!busy || !!confirm || privateConflict || (personalOnly && !dirty && !creating)}
+            >
               {working === 'save' || working === 'activate' ? <LoaderCircle className="spin" /> : <Check />}
-              {activating
-                ? t('设为默认模型', 'Set as default')
-                : creating || saved.id !== active.id || (fallback && !!name.trim())
-                  ? makeDefault
-                    ? t('保存并设为默认', 'Save as default')
-                    : isTeam && visible
-                      ? t('保存并开放', 'Save & share')
-                      : t('保存连接', 'Save connection')
-                  : t('保存设置', 'Save')}
+              {bulk
+                ? isTeam && visible
+                  ? t(`保存并开放 ${missing.length} 个模型`, `Save & share ${missing.length} models`)
+                  : t(`保存 ${missing.length} 个模型`, `Save ${missing.length} models`)
+                : activating
+                  ? t('设为默认模型', 'Set as default')
+                  : creating || saved.id !== active.id || (fallback && !!name.trim())
+                    ? makeDefault
+                      ? t('保存并设为默认', 'Save as default')
+                      : isTeam && visible
+                        ? t('保存并开放', 'Save & share')
+                        : t('保存连接', 'Save connection')
+                    : t('保存设置', 'Save')}
             </button>
           </div>
         )}

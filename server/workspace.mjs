@@ -1,3 +1,4 @@
+import { registerXyq } from './xyqBilling.mjs'
 import express from 'express'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -10,7 +11,7 @@ import { storageReport, extractFrame } from './media.mjs'
 import { registerTimeline } from './timeline.mjs'
 import { library } from './library.mjs'
 import { createStore, fail } from './store.mjs'
-import { createClient, createH3 } from './h3.mjs'
+import { createClient, createH3, pending } from './h3.mjs'
 import { withRenderTiming } from '../shared/renderTiming.mjs'
 import { createImages } from './images.mjs'
 
@@ -50,28 +51,76 @@ export function createWorkspace(root, userId, hub) {
       rmSync(temp, { force: true })
     }
   }
-  const describe = (stamp) => settings.forWorkspace(selectedId, !lane || hub.isAdmin(userId), stamp)
+  const describe = (stamp) => settings.forWorkspace(selectedId, !lane || hub.isAdmin(userId), stamp, userId)
   const revoked = '原模型连接已不可用，请重新选择模型后再生成。未向其他服务发送素材。'
   let h3, queue, pollInterval, selection
-  function available() {
-    if (selection.view.videoChoices.unavailable) fail(revoked, 409)
+  const clientById = new Map()
+  let settled
+  const visible = (id) => selection.view.videoChoices.items.some((item) => item.id === id)
+  function available(id) {
+    if (selection.view.videoChoices.unavailable || (id !== undefined && !visible(id))) fail(revoked, 409)
   }
-  const videoLane = lane && {
-    ...lane,
-    assertEnabled() {
-      lane.assertEnabled()
-      available()
+  // Credentials are resolved from the server-side allowlist only. A graph
+  // persists a profile ID, never an endpoint, secret or billing-space override.
+  function profile(id) {
+    const { connection } = selection.view
+    if (!visible(id)) fail(revoked, 409)
+    if (connection.id === id) return selection.config
+    const choice = settings.forWorkspace(id, !lane || hub.isAdmin(userId), connection.revision, userId)
+    if (choice.view.videoChoices.unavailable || choice.view.connection.id !== id) fail(revoked, 409)
+    return choice.config
+  }
+  function createRenderer(config, recover) {
+    const id = config.connection.id
+    const videoLane = lane && {
+      ...lane,
+      assertEnabled() {
+        lane.assertEnabled()
+        available(id)
+      },
+    }
+    const renderer = createH3(store, config, videoLane, recover)
+    renderer.onSettled((job) => settled?.(job))
+    clientById.set(id, renderer)
+    return renderer
+  }
+  function rendererFor(id = selection.view.connection.id) {
+    available(id)
+    if (!clientById.has(id)) return createRenderer(profile(id), [])
+    return clientById.get(id)
+  }
+  const pool = {
+    rendererFor,
+    onSettled(fn) {
+      settled = fn
+    },
+    // Existing jobs keep their original engine even after access is revoked.
+    // Its lane checks current permissions at admission, before any upload.
+    waiting(job, action) {
+      const renderer = clientById.get(job.profileId || h3.profileId)
+      if (renderer) renderer.waiting(job, action)
     },
   }
   function connect(stamp) {
     selection = describe(stamp)
-    h3?.close()
+    for (const client of clientById.values()) client.close()
+    clientById.clear()
+    settled = undefined
     const { config } = selection
     pollInterval = config.interval
-    h3 = createH3(store, config, videoLane)
-    // On restart a persistent queue can issue its next shot before any HTTP
-    // request. Even in personal mode, a damaged choice must block that send.
-    queue = createQueue(store, selection.view.videoChoices.unavailable ? { ...h3, submit: available } : h3)
+    // Partition startup recovery once. The default client also marks orphaned
+    // jobs paused/failed via sameReceiver, without contacting another service.
+    const fallback = config.connection.id
+    const groups = new Map([[fallback, []]])
+    for (const job of store.jobs.rows) {
+      if (!pending(job) && !['paused', 'uncertain', 'download_failed'].includes(job.status)) continue
+      const id = job.profileId && visible(job.profileId) ? job.profileId : fallback
+      if (!groups.has(id)) groups.set(id, [])
+      groups.get(id).push(job)
+    }
+    for (const [id, jobs] of groups) createRenderer(profile(id), jobs)
+    h3 = clientById.get(fallback)
+    queue = createQueue(store, h3, pool)
   }
   connect()
   const runsFor = (id) => (lane ? lane.runs(store.projectRuns(id)) : store.projectRuns(id))
@@ -82,11 +131,28 @@ export function createWorkspace(root, userId, hub) {
     if (hub.dispatch && req.user?.role !== 'admin') fail('仅团队管理员可管理模型连接', 403)
     next()
   }
+  registerXyq(app, {
+    admin,
+    settings,
+    userId,
+    hub,
+    store,
+    current(id) {
+      available(id)
+      return id === undefined ? selection.config : profile(id)
+    },
+    resolve: profile,
+  })
   app.get('/api/health', async (req, res) => {
-    // Capture the connection before awaiting an in-flight probe on this client.
+    // Capture the receiver before awaiting a probe. Never reuse the workspace
+    // probe for a pinned shot, even when both use the same protocol.
     const { connection, videoChoices } = selection.view
     if (videoChoices.unavailable) return res.json({ ok: false, connection, error: revoked })
-    res.json({ ...(await h3.health()), connection })
+    const engine = rendererFor(req.query.profileId)
+    const result = await engine.health()
+    hub.checkUser(req)
+    if (engine !== rendererFor(req.query.profileId)) fail('模型选择已变更，请刷新后再试', 409)
+    res.json({ ...result, connection: engine.connection })
   })
   app.get('/api/settings', (req, res) => res.json(selection.summary))
   app.get('/api/video-choice', (req, res) => res.json(selection.view))
@@ -106,7 +172,7 @@ export function createWorkspace(root, userId, hub) {
     res.json(selection.view)
   })
   app.post('/api/settings/test', admin, async (req, res) => {
-    const client = createClient(settings.config(req.body))
+    const client = createClient(settings.config(req.body, userId))
     res.json(await client.health())
   })
   function changeSettings(update, follow = () => false) {
@@ -114,7 +180,7 @@ export function createWorkspace(root, userId, hub) {
       admin,
       (req, res) => {
         if (hub.anyBusy()) fail('任务执行中，请等任务结束后再更改模型配置', 409)
-        const result = update(req.body)
+        const result = update(req.body, userId)
         try {
           if (follow(req.body)) remember('')
         } finally {
@@ -132,7 +198,7 @@ export function createWorkspace(root, userId, hub) {
     '/api/settings/reset',
     changeSettings(settings.reset, () => true),
   )
-  app.get('/api/settings/profiles', admin, (req, res) => res.json(settings.profiles()))
+  app.get('/api/settings/profiles', admin, (req, res) => res.json(settings.profiles(userId)))
   app.post('/api/settings/adapters', changeSettings(settings.changeAdapter))
   app.post(
     '/api/settings/profiles/save',
@@ -244,6 +310,11 @@ export function createWorkspace(root, userId, hub) {
   )
   app.post('/api/projects', (req, res) => res.json(store.saveEdit(req.body.graph, req.body.revision)))
   app.post('/api/import-project', (req, res) => res.json(store.importProject(req.body)))
+  app.post('/api/assets/video-reference', (req, res) => {
+    if (queue.busy()) fail('请在生成任务和队列结束后修改视频绑定', 409)
+    store.linkVideo(req.body)
+    res.json({ ok: true })
+  })
   app.post('/api/assets/verify', async (req, res) => res.json(await store.verifyAssets(req.body?.ids)))
   app.get('/api/queue', (req, res) => res.json(queue.current()))
   app.post(['/api/queue', '/api/queue/control', '/api/jobs', '/api/resume'], (req, res, next) => {
@@ -294,7 +365,7 @@ export function createWorkspace(root, userId, hub) {
     const current = queue.current()
     if (current && ['paused', 'running'].includes(current.status))
       queue.control({ id: current.id, action: 'stop' })
-    for (const job of store.jobs.rows) if (job.teamWaiting && !job.videoId) h3.waiting(job, 'stop')
+    for (const job of store.jobs.rows) if (job.teamWaiting && !job.videoId) pool.waiting(job, 'stop')
   }
   function suspend() {
     suspendVideo()
@@ -305,7 +376,17 @@ export function createWorkspace(root, userId, hub) {
     // Keep already submitted work on its original receiver. A demotion
     // stops any unissued items and immediately removes private choices.
     selection = describe(selection.view.connection.revision)
-    if (selection.view.videoChoices.unavailable) suspendVideo()
+    const lostAccess = (id) => id && !visible(id)
+    if (
+      selection.view.videoChoices.unavailable ||
+      store.jobs.rows.some((job) => job.teamWaiting && lostAccess(job.profileId)) ||
+      queue
+        .current()
+        ?.items.some(
+          (item) => !['completed', 'skipped'].includes(item.status) && lostAccess(item.connection?.id),
+        )
+    )
+      suspendVideo()
   }
   return { router: app, store, images, connect, suspend, roleChanged, busy: () => queue.busy(), runsFor }
 }

@@ -183,6 +183,39 @@ test('批量参数按已选列表递增，未选镜头与历史记录保持不�
   assert.throws(() => changeBatch(g, [a.id, 'b'], { ...fields, seed: String(Number.MAX_SAFE_INTEGER) }))
   assert.throws(() => changeBatch(g, ['no'], fields))
 })
+test('批量改分辨率仅更新有变化的镜头，旧画布沿用隐式 720p', () => {
+  const g = sample()
+  const first = g.nodes[1]
+  const [second, result] = generator('second', 'out', 0, 0)
+  second.data.resolution = '480p'
+  g.nodes.push(second, result)
+  const ids = [first.id, second.id]
+  const fields = { mode: 'keep', seed: '', steps: '', ratio: '', resolution: '720p', protocol: 'happywan' }
+  const { graph, changes } = changeBatch(g, ids, fields)
+  assert.equal(changes, 1)
+  assert.equal(graph.nodes[1], first)
+  assert.equal(graph.nodes[3].data.resolution, '720p')
+  assert.equal(graph.nodes[4], result)
+  assert.equal(second.data.resolution, '480p')
+  assert.equal(changeBatch(graph, ids, fields).graph, graph)
+  const mixed = changeBatch(g, ids, { ...fields, ratio: '9:16', resolution: '' })
+  assert.equal(mixed.graph.nodes[1].data.resolution, undefined)
+  assert.equal(mixed.graph.nodes[3].data.resolution, '480p')
+  assert.equal(mixed.graph.nodes[3].data.ratio, '9:16')
+})
+test('批量分辨率校验跟随当前模型，拒绝不支持的档位', () => {
+  const g = sample()
+  const ids = [g.nodes[1].id]
+  const fields = { mode: 'keep', seed: '', steps: '', ratio: '', resolution: '1080p', protocol: 'seedance' }
+  const { graph } = changeBatch(g, ids, { ...fields, model: 'doubao-seedance-2-0-260128' })
+  assert.equal(assemble(graph, ids[0], samples, []).resolution, '1080p')
+  for (const model of ['doubao-seedance-2-0-fast-260128', 'doubao-seedance-2-0-mini-260615']) {
+    assert.throws(() => changeBatch(g, ids, { ...fields, model }), /分辨率/)
+    assert.equal(changeBatch(graph, ids, { ...fields, model, resolution: '480p' }).changes, 1)
+  }
+  assert.throws(() => changeBatch(g, ids, { ...fields, protocol: 'h3' }), /分辨率/)
+  assert.throws(() => changeBatch(g, ids, { ...fields, resolution: 'invalid' }), /分辨率/)
+})
 test('估时只取同模型、同端点成功样本，过滤导入、失败、试片与其他服务，抵抗异常值', () => {
   const job = {
     model: 'A',

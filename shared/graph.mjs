@@ -1,3 +1,4 @@
+import { resolveRoles, rolePrompt, validMode, validRole } from './videoRoles.mjs'
 import { validCues, validCueVariants } from './cues.mjs'
 import { validFrameNotes } from './rework.mjs'
 
@@ -177,9 +178,35 @@ export function inputs(graph, id, assets, runs) {
       return { label, kind, source: e.source, title: data.title, text: data.text, asset }
     })
 }
-export function assemble(graph, id, assets, runs) {
-  const { prompt, ratio, duration, steps, seed } = graph.nodes.find((n) => n.id === id).data
+export const resolutions = ['480p', '720p', '1080p']
+export function ltxBackgroundEnabled(imageCount, checked = false) {
+  return imageCount === 5 || (imageCount >= 2 && imageCount < 5 && checked === true)
+}
+export function assemble(graph, id, assets, runs, protocol = '') {
+  const data = graph.nodes.find((n) => n.id === id).data
+  const { prompt, ratio, duration, steps, seed } = data
+  const msr = protocol === 'ltx-msr'
+  const resolution = msr ? (data.ltxResolution ?? '480p') : data.resolution
   const refs = inputs(graph, id, assets, runs)
+  // Preserve the effective roles in explicit-mode takes for history and replay.
+  // Legacy automatic shots keep the same input shape across upgrades.
+  const explicit = data.videoMode && data.videoMode !== 'auto'
+  const selected =
+    explicit ||
+    refs.some(
+      (r) =>
+        r.kind !== 'text' &&
+        data.videoRoles &&
+        Object.hasOwn(data.videoRoles, r.source) &&
+        data.videoRoles[r.source] !== 'auto',
+    )
+  const roles = selected
+    ? resolveRoles(protocol, data.videoMode, refs, data.videoRoles, data.ltxBackground)
+    : undefined
+  const background = ltxBackgroundEnabled(
+    refs.filter((r) => r.kind === 'image').length,
+    data.ltxBackground || (!!roles && Object.values(roles).includes('background')),
+  )
   const texts = refs
     .filter((r) => r.kind === 'text')
     .map((r) => r.text?.trim())
@@ -188,17 +215,29 @@ export function assemble(graph, id, assets, runs) {
     prompt: [...texts, prompt.trim()].filter(Boolean).join('\n\n'),
     ratio,
     duration,
-    steps,
+    steps: msr ? (resolution === '960p' ? 11 : 8) : steps,
     seed,
+    ...(resolution !== undefined && { resolution }),
+    ...(msr && background && { ltxBackground: true }),
+    ...(explicit && { videoMode: data.videoMode }),
     files: refs
       .filter((r) => r.kind !== 'text')
-      .map((r) => ({ id: r.asset?.id, label: r.label, title: r.title })),
+      .map((r) => ({
+        id: r.asset?.id,
+        label: r.label,
+        title: r.title,
+        ...(roles?.[r.source] && { role: roles[r.source] }),
+        ...(['seedance', 'happywan'].includes(protocol) &&
+          r.asset?.mappingId && { mappingId: r.asset.mappingId }),
+      })),
   }
 }
-export function check(input, assets, textOnly = false) {
+export function check(input, assets, textOnly = false, protocol = '') {
   const { prompt, ratio, duration, steps, seed, files } = input
   if (!prompt) return '请填写提示词或连接文本节点'
   if (/【缺少(?:图|视频|音频)\d+】/.test(prompt)) return '提示词有已断开的引用，请替换「【缺少…】」标记'
+  const allowed = protocol === 'ltx-msr' ? ['480p', '960p'] : resolutions
+  if (input.resolution !== undefined && !allowed.includes(input.resolution)) return '请检查视频分辨率'
   if (!ratios.includes(ratio)) return '请检查画幅比例'
   if (!Number.isInteger(duration) || duration < 4 || duration > 15) return '时长应为 4 到 15 秒的整数'
   if (!Number.isSafeInteger(steps) || steps < 2) return '推理步数至少为 2，且须为整数'
@@ -224,7 +263,7 @@ export function check(input, assets, textOnly = false) {
 }
 export function fields(input) {
   return {
-    prompt: input.prompt,
+    prompt: rolePrompt(input),
     aspect_ratio: input.ratio,
     short_edge: '768',
     fps: '24',
@@ -347,6 +386,20 @@ export function validateGraph(g) {
       (d.branchOf !== undefined && (d.kind !== 'generate' || !validId(d.branchOf) || d.branchOf === n.id))
     )
       throw Error('镜头用途或试验来源无效')
+    if (d.videoProfileId !== undefined && (d.kind !== 'generate' || !validId(d.videoProfileId)))
+      throw Error('视频模型连接编号无效')
+    if (d.videoMode !== undefined && (d.kind !== 'generate' || !validMode(d.videoMode)))
+      throw Error('视频生成模式无效')
+    if (
+      d.videoRoles !== undefined &&
+      (d.kind !== 'generate' ||
+        !d.videoRoles ||
+        typeof d.videoRoles !== 'object' ||
+        Array.isArray(d.videoRoles) ||
+        Object.keys(d.videoRoles).length > 256 ||
+        Object.entries(d.videoRoles).some(([source, role]) => !validId(source) || !validRole(role)))
+    )
+      throw Error('视频素材角色无效')
     if (!validPaint(d)) throw Error('图像生成卡的提示词、尺寸、版本或任务无效')
     if (d.paint?.job) {
       if (imageJobs.has(d.paint.job.id)) throw Error('同一个图像任务不能绑定多张卡片')
@@ -449,6 +502,9 @@ export function validateGraph(g) {
       (d.kind === 'generate' &&
         (typeof d.prompt !== 'string' ||
           typeof d.ratio !== 'string' ||
+          (d.resolution !== undefined && !resolutions.includes(d.resolution)) ||
+          (d.ltxResolution !== undefined && !['480p', '960p'].includes(d.ltxResolution)) ||
+          (d.ltxBackground !== undefined && typeof d.ltxBackground !== 'boolean') ||
           ![d.seed, d.duration, d.steps].every(Number.isFinite))) ||
       (d.kind === 'text' && typeof d.text !== 'string') ||
       (['image', 'video', 'audio'].includes(d.kind) && !d.paint && !validId(d.assetId))

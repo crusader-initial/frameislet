@@ -1,3 +1,4 @@
+import { modeName, roleName } from './videoRoles.mjs'
 import { EMPTY, ORIGINAL, inputs, shotVersions } from './graph.mjs'
 import { timeline } from './timeline.mjs'
 import { inputChanges } from './takes.mjs'
@@ -64,6 +65,18 @@ function collect({ graph, order }, assets, runs) {
           cuts: new Map((data?.cuts || []).map((cut) => [cut.assetId, cut])),
           refs,
           paintings,
+          pin: data?.videoProfileId,
+          mode: modeName(data?.videoMode || 'auto'),
+          roles: items
+            .flatMap((r) =>
+              data?.videoRoles && Object.hasOwn(data.videoRoles, r.source)
+                ? [r.label + ' · ' + roleName(data.videoRoles[r.source])]
+                : [],
+            )
+            .join('、'),
+          resolution: data?.resolution || '720p',
+          ltxResolution: data?.ltxResolution || '480p',
+          ltxBackground: data?.ltxBackground ? '末图作背景' : '默认',
           ratio: data?.ratio,
           duration: data?.duration,
           steps: data?.steps,
@@ -303,7 +316,18 @@ export function snapshotDiff(before, after, assets, runs) {
         add('参考', full(x.refs), full(y.refs))
       } else add('参考', left, right)
     }
+    if (x.pin !== y.pin)
+      add(
+        '视频模型',
+        x.pin ? '已固定 · ' + x.pin.slice(-6) : '跟随默认',
+        y.pin ? '已固定 · ' + y.pin.slice(-6) : '跟随默认',
+      )
+    add('生成模式', x.mode, y.mode)
+    add('素材用途', x.roles || '自动', y.roles || '自动')
     add('画幅', x.ratio, y.ratio)
+    add('分辨率', x.resolution, y.resolution)
+    add('MSR 分辨率', x.ltxResolution, y.ltxResolution)
+    add('MSR 背景', x.ltxBackground, y.ltxBackground)
     add('时长', x.duration + ' 秒', y.duration + ' 秒')
     add('步数', x.steps, y.steps)
     add('种子', x.seed, y.seed)

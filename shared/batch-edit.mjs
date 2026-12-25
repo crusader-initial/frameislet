@@ -1,18 +1,24 @@
-import { providerFor } from './providers.mjs'
-import { ratios } from './graph.mjs'
+import { providerFor, resolutionsFor } from './providers.mjs'
+import { ratios, resolutions } from './graph.mjs'
 
 /** @typedef {import('../src/model').Graph} Graph */
-/** @param {Graph} graph @param {string[]} ids @param {{steps:string,ratio:string,mode:string,seed:string}} fields */
+/**
+ * @param {Graph} graph
+ * @param {string[]} ids
+ * @param {{steps:string,ratio:string,mode:string,seed:string,resolution?:string,protocol?:string,model?:string}} fields
+ */
 export function changeBatch(
   graph,
   ids,
-  { steps, ratio, mode, seed },
+  { steps, ratio, resolution, mode, seed, protocol, model },
   random = () => crypto.getRandomValues(new Uint32Array(1))[0] >>> 1,
 ) {
   const targets = new Set(ids)
   if (!targets.size) throw Error('请先选择镜头')
   if (steps && (!Number.isSafeInteger(+steps) || +steps < 2)) throw Error('步数须为至少 2 的整数')
   if (ratio && !ratios.includes(ratio)) throw Error('画幅无效')
+  if (resolution && !(protocol ? resolutionsFor(protocol, model) : resolutions).includes(resolution))
+    throw Error('请检查视频分辨率')
   if (!['keep', 'same', 'increment', 'random'].includes(mode)) throw Error('种子策略无效')
   if (
     ['same', 'increment'].includes(mode) &&
@@ -27,11 +33,22 @@ export function changeBatch(
   const nodes = graph.nodes.map((n) => {
     if (n.data.kind !== 'generate' || !targets.delete(n.id)) return n
     const data = { ...n.data }
-    if (steps) data.steps = +steps
+    if (steps && protocol !== 'ltx-msr') data.steps = +steps
     if (ratio) data.ratio = ratio
+    // Preserve the implicit 720p default on older cards, including mixed edits.
+    if (protocol === 'ltx-msr') {
+      if (resolution && resolution !== (data.ltxResolution ?? '480p')) data.ltxResolution = resolution
+    } else if (resolution && resolution !== (data.resolution ?? '720p')) data.resolution = resolution
     if (mode !== 'keep')
       data.seed = mode === 'random' ? random() : +seed + (mode === 'increment' ? order.get(n.id) : 0)
-    if (data.ratio === n.data.ratio && data.steps === n.data.steps && data.seed === n.data.seed) return n
+    if (
+      data.ratio === n.data.ratio &&
+      data.resolution === n.data.resolution &&
+      data.ltxResolution === n.data.ltxResolution &&
+      data.steps === n.data.steps &&
+      data.seed === n.data.seed
+    )
+      return n
     changes++
     return { ...n, data }
   })
@@ -62,7 +79,9 @@ export function batchEstimate(runs, config, items) {
     )
     .sort((a, b) => b.created - a.created)
     .slice(0, 15)
-    .map((r) => (r.updated - r.created) / 1000 / weight(r.input))
+    .map(
+      (r) => (r.updated - r.created) / 1000 / weight(r.audioSeconds ? { duration: r.audioSeconds } : r.input),
+    )
     .sort((a, b) => a - b)
   if (times.length < 3) return
   const mid = (times.length - 1) / 2

@@ -443,3 +443,20 @@ test('已生成视频下载 404 仅重新下载，重启后保留任务 ID 和�
   await until(() => restored.current().status === 'completed')
   assert.equal(state.posts, 2)
 })
+
+test('混合队列按每卡协议预检，音频驱动镜头向下游提供真实预计时长', () => {
+  const graph = project()
+  graph.nodes.push(node('voice', 0, 500, { kind: 'audio', title: '声音', assetId: 'lake' }))
+  graph.edges.push(edge('voice', 'a'), edge('d-out', 'b'))
+  graph.nodes.find((n) => n.id === 'd').data.duration = 10
+  const assets = samples.map((asset) => (asset.id === 'lake' ? { ...asset, duration: 6 } : asset))
+  const plan = planQueue(graph, ['b', 'a', 'd'], assets, [], 'h3', undefined, (id) => ({
+    protocol: id === 'a' ? 'wavespeed-infinitetalk' : 'h3',
+    ...(id === 'd' ? { error: '原模型已不可用' } : {}),
+  }))
+  assert.equal(plan[0].nodeId, 'a')
+  assert.equal(plan[0].duration, 6)
+  assert.equal(plan[0].error, '')
+  assert.equal(plan[1].error, '原模型已不可用')
+  assert.match(plan[2].error, /总时长/)
+})

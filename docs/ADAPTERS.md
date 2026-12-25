@@ -4,17 +4,70 @@
 
 视频保留 H3 · Ref2VA 默认连接。FrameIslet JSON 是本项目定义的示例协议，需要配套网关。图像由独立的 Images JSON 连接提供，默认停用。启用或停用图像不会切换视频连接，也不会中断已有视频任务。
 
+## 单卡模式和能力配置
+
+在视频卡上选择接收方、模式和素材用途。默认自动匹配当前参考组合。空提示词可先选模型，生成前仍需补齐。可用模式取决于当前适配器和已配置的能力。
+
+| 连接 | 支持的模式和用途 |
+| --- | --- |
+| 自部署 H3、FrameIslet JSON | 全参考。JSON 仅支持图片 |
+| 自部署 LTX MSR | 多主体参考、多人对白。可绑定主体、声音、背景 |
+| 火山方舟 Seedance、百炼 HappyWan | 文生、首帧、首尾帧、全参考。百炼另支持编辑和延长。单图自动作首帧，可手选全参考 |
+| 小云雀积分 | 文生、全参考。单图默认作参考图 |
+| 硅基 H3、LTX Fast I2V | 单图首帧、双图首尾帧。硅基 H3 还可纯文本 |
+| LTX Fast A2V、WaveSpeed | 音频驱动。双人预设可分配左右对白 |
+| 海螺 2.3 | 一张首帧 |
+
+方舟与百炼的首尾帧、MSR 的主体和声音、WaveSpeed 的左右对白使用协议原生输入位置。通用参考模型没有独立的角色绑定参数时，帧屿将角色、场景、风格和声音关系按素材编号写入发送的提示词，原文保留。模型实际遵循程度取决于服务。编辑和延长需要绑定或上传原始视频，编辑沿用原片时长。服务可另有权限、审核、计费和上传限制。
+
+在「管理连接」打开自部署或兼容协议的连接，展开「模型能力」。可分别收紧图片、视频、音频与合计数量，选择时长和画幅，按协议限制模式、步数、分辨率和提示词字数。留空使用协议默认值。H3 和自定义网关还可通过 `/v1/models` 声明更严格的上限。帧屿取交集，配置冲突会阻止提交。恢复协议默认值后需保存连接。自定义能力不会改变线上的请求格式，其他接口仍需匹配的适配器。
+
+## 自部署 LTX-2.5 · MSR V2
+
+在「选择视频模型」里添加自部署连接，选择 LTX-2.5 · MSR V2。使用 [ComfyUI](https://github.com/Comfy-Org/ComfyUI/tree/v0.50.0) 和 [Licon MSR 插件](https://github.com/liconstudio/ComfyUI-LTX2.5-MSR/tree/03061c18f8a79d26f3c63931dd8e28f5e5d872a6)。服务器需要 LTX-2.5 22B Distilled BF16、Gemma 4 12B 投影文本编码器、音视频 VAE、两倍空间放大器及 Licon MSR V2 LoRA。精确文件名见 [工作流](../shared/ltxWorkflow.mjs)。
+
+- 在个人版服务器上运行 SSH 端口转发时可填写 `http://127.0.0.1:18188`，直连 ComfyUI 时按实际监听端口填写。根地址不要附加 `/prompt`。团队版和 Docker 需要填后端进程可达的地址。管理员可配置网关的 Bearer 密钥，按需开放给成员。
+- 连接检查会请求 `GET /system_stats` 和 `GET /object_info`，核对 CUDA、节点和权重文件名。它不会上传素材或运行推理。提交时使用 `POST /upload/image` 上传图像和声音，`POST /prompt` 提交工作流，再从 `GET /history/{id}`、`GET /queue` 和 `GET /view` 跟踪并取回 MP4。限制访问来源，跨不可信网络请使用 HTTPS 或加密隧道。仅向信任的用户开放模型。
+- 至少连接一张主体图，前四张可作主体。连接 2–4 张图时可设末图作背景，第 5 张图固定作为背景。可选 WAV 或 MP3，按连线顺序配给前两张主体图，每路使用前 5 秒。提示词里写动作和对白。模型不接收参考视频，切换已有镜头时先检查上下文。
+- 480p 使用 8 步，960p 在同一阶段后增加 3 步放大精修，支持 4–15 秒、24 fps。竖屏尺寸分别为 480×832 和 960×1664。画布提交缩放到模型适用尺寸的工作流，参考文件原样上传。已生成的版本会保留。服务端可能保留输入、输出和提示词元数据，导出前请核对隐私要求。
+- 若收到提交超时，请先按已有任务编号恢复跟踪。不要重复提交。服务重启、队列或历史被清理之后可能无法找回原结果。
+
 ## 云端视频模型
 
-从画布顶栏的模型名称进入「管理连接」。团队模式下由管理员配置。每个预设已填写官方服务地址、模型 ID 和轮询间隔，选择所需档位后粘贴对应平台的 API Key，不带 Bearer 前缀。先点「检查配置」，再保存。检查只验证固定地址、支持的模型和密钥格式，不验证权限、余额或网络。可为多个档位分别命名，例如「方舟标准」和「方舟快速」。
+从画布顶栏的模型名称进入「管理连接」。团队模式下由管理员配置。预设提供官方服务地址、模型 ID 和轮询间隔，HappyWan 还需填写业务空间和地域，选择所需档位后粘贴对应平台的 API Key，不带 Bearer 前缀。先点「检查配置」，再保存。检查只验证固定地址、支持的模型和密钥格式，不验证权限、余额或网络。可为多个档位分别命名，例如「方舟标准」和「方舟快速」。
 
 | 内置预设和接口文档 | 本版接入的模式 | 参数 |
 | --- | --- | --- |
-| [火山方舟 Seedance 2.0](https://docs.volcengine.com/docs/ark/seedance-2-0?lang=zh) · [创建任务](https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh) | 标准、Fast、Mini。无图走文生视频，一张作首帧，2–9 张作为参考图 | 4–15 秒，720p，关闭生成音频。宽高各 300–6000 像素，宽高比 2:5 至 5:2。请勿提交含真人人脸的图片 |
+| [阿里云百炼 HappyWan](https://help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference) | 标准、Prime、Prime US。纯文本、单图首帧或多素材参考 | 4–15 秒，480p、720p、1080p，SDR，不发送种子 |
+| [火山方舟 Seedance 2.0](https://docs.volcengine.com/docs/ark/seedance-2-0?lang=zh) · [创建任务](https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh) | 标准、Fast、Mini。纯文本、单图首帧或多素材参考 | 4–15 秒，480p、720p，标准版另支持 1080p。图片或视频宽高各 300–6000 像素，宽高比 2:5 至 5:2。请勿提交含真人人脸的素材 |
 | [MiniMax 海螺 2.3](https://platform.minimax.cn/docs/api-reference/video-generation-i2v) · [任务状态](https://platform.minimax.cn/docs/api-reference/video-generation-query) · [文件下载](https://platform.minimax.cn/docs/api-reference/file-management-retrieve) | 标准、Fast。一张首帧，短边大于 300 像素，宽高比 2:5 至 5:2 | 6 或 10 秒，768P。画幅跟随首帧，试片可变更图片或提示词，不发送种子 |
 | [硅基流动视频](https://docs.siliconflow.cn/docs/userguide/capabilities/video) · [提交](https://api-docs.siliconflow.cn/docs/api/video-submit-post) · [查询](https://api-docs.siliconflow.cn/docs/api/video-status-post) | 托管的 `MiniMaxAI/MiniMax-H3`。纯文本，或按连线顺序传入首帧及可选尾帧 | 5–15 秒，768p。本地图片用 Data URL 提交，平台对这一输入形式的支持待真机核验。若拒绝图片，可先用纯文本或自部署 H3 |
+| [InfiniteTalk Fast](https://wavespeed.ai/docs/docs-api/wavespeed-ai/infinitetalk-fast) · [Multi](https://wavespeed.ai/docs/docs-api/wavespeed-ai/infinitetalk-fast/multi) | 单人图和一段对白，或双人合照和两段对白 | 画幅跟随首图，时长跟随对白。预估每秒 US$0.015 |
+| [LongCat Avatar 1.6](https://wavespeed.ai/docs/docs-api/wavespeed-ai/longcat-avatar-1.6) · [Multi](https://wavespeed.ai/docs/docs-api/wavespeed-ai/longcat-avatar-1.6/multi) | 单人图和一段对白，或双人合照和两段对白 | 480p，画幅跟随首图，时长跟随对白。预估每秒 US$0.04 |
+| [LTX-2.5 Fast A2V](https://docs.ltx.io/api-documentation/api-reference/async-video-generation/submit-audio-to-video/) · [I2V](https://docs.ltx.io/api-documentation/api-reference/async-video-generation/submit-image-to-video/) | 首帧，可再加尾帧。A2V 使用一段原声驱动，I2V 按提示生成声音 | 720p，24 fps，16:9、9:16 或 1:1。I2V 可选 6、8、10、12、14 秒。[参考价](https://docs.ltx.io/pricing)每秒 US$0.09 |
 
-这些是帧屿当前接入的子集。只上传 PNG、JPEG、WebP 原图，每张小于 20 MiB，每次合计不超过 32 MiB。提示词上限 2000 字符。云端预设不发送本地推理步数，支持种子时限定在 0 至 2147483647。切换模型保留草稿，原来不受支持的引用或时长请在预检中调整。帧屿不会将内网素材放到公开图床。
+### HappyWan 与 Seedance 混合参考
+
+1. 在模型选择器点「配置 Key」。使用 [百炼控制台](https://bailian.console.aliyun.com/) 的业务空间 ID 和同地域密钥，或填写 [火山方舟](https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey) 的密钥。百炼自动生成 `https://{WorkspaceId}.{region}.maas.aliyuncs.com`，不要粘贴整个域名。更换地域或业务空间需要重新填写密钥。仅弗吉尼亚可选择 `happywan-prime-us`。请按控制台实际授权选择模型。
+2. 保存后回到顶栏选模型。可不接素材，或把图像、视频、音频连到生成卡。两种协议在画布中最多使用 12 份参考，其中最多 9 张图、3 段视频和 3 段音频。视频用 MP4 或 MOV，单段最多 15 MiB，音频用 WAV 或 MP3，单段最多 15 MB。音视频单段 2–15 秒，每类合计最多 15 秒。音频须搭配图像或视频。连接音频参考时启用有声输出，其余默认无声。单独一张图用作首帧，与其他媒体一起使用时改作参考图。
+3. 点「查看上下文」。方舟视频需要绑定同一视频的 `asset://` 素材 ID 或公开 HTTPS 直链。若使用刚生成的上游视频，请先完成上游生成和绑定，再提交下游。百炼优先用已绑定的直链，北京与新加坡也可在确认外发后[临时上传](https://help.aliyun.com/zh/model-studio/get-temporary-file-url)，临时地址有效 48 小时，提交失败也可能已上传。其他地域需绑定直链。生产或高并发场景应按服务商建议使用自有存储。
+4. 绑定地址按用户、素材、平台保存，影响该用户所有画布。只接受无账号、无查询参数和片段的公开 HTTPS 直链。帧屿不会访问该链接，服务商会读取它。请核对内容和时长，勿使用敏感素材。绑定不随工程包或共享视图移交。可以点「解绑」移除。
+5. 点生成卡上的分辨率，在参数面板选择档位。旧画布默认 720p。切到不支持当前档位的模型时需手动重选。队列中可在「批量改参数」统一修改。预估采用[百炼公开价](https://help.aliyun.com/zh/model-studio/model-pricing)或[方舟公开价](https://docs.volcengine.com/docs/ark/model-pricing?lang=zh)，未包含套餐、折扣、失败和其他服务费用。百炼按参考视频秒数和输出秒数分开计算。方舟按画幅、输出分辨率、时长和有无参考视频计算，含视频时参考[最低用量表](https://docs.toapis.com/docs/zh/api-reference/videos/seedance/pricing)。绑定视频按本地副本时长估算。队列中的未来参考暂按计划时长计算，试片按组合数累计。无法确定时会提示暂无法估价。以实际账单为准。
+
+以上流程使用模拟服务验证。实际账号权限、额度、素材审核及成片下载域名请以服务商为准。若结果域名不在允许列表，请到相应平台取回成片，避免重复提交。
+
+### 对白镜头的快速配置
+
+1. 在顶栏点模型名称，在「添加云端模型」中点「配置 Key」。从 [WaveSpeed](https://wavespeed.ai/accesskey) 或 [LTX Console](https://console.ltx.io/) 创建密钥。两个平台分别结算。可以先保存配置，生成前再确认平台余额和模型权限。
+2. 勾选用本次密钥一次添加同平台模型。系统只补齐缺少的连接，保留已存密钥、原默认连接和其他用户的选择。每个新增连接单独保存一份密钥，轮换或撤销时请逐项更新。详情见[安全说明](../SECURITY.md)。远程管理请使用 HTTPS。
+3. 保存后回画布选模型。单人连接一张图和一段音频。Multi 连接一张左右两人同框的图，第一段音频驱动左侧，第二段驱动右侧，先左后右。按画布连线顺序为音频编号，可在「核对上下文」里复核。双音轨不会合成两个独立人像。
+4. 音频支持 WAV、MP3，每段 2–15 秒，合计不超过 15 秒。音频驱动时保留草稿时长，只用音频长度预估。WaveSpeed 对每轨分别向上取整后相加，每次至少计 3 秒。比如 3.45 秒和 2.10 秒两段音频，合计 5.55 秒，预估按 7 秒计。价格为预设参考值，实际扣款、余额和可用模型以平台为准。
+
+WaveSpeed 先将图片和声音上传到其[素材服务](https://wavespeed.ai/docs/upload-files)，再提交任务。平台说明上传的素材保留 7 天，提交未成功时也可能已经上传。LTX 使用 [Data URI](https://docs.ltx.io/input-formats)，编码后每张图最多 7 MB，每段音频最多 15 MB。两个平台的预设经过模拟验证。真实账号、媒体地址和额度需要通过实际任务确认。
+
+### 提交限制与团队使用
+
+参考图支持 PNG、JPEG、WebP，每张小于 20 MiB。音频每段最多 15 MiB，总素材每次合计不超过 32 MiB。LTX 另有内嵌大小限制。提示词上限通常为 2000 字符，LTX 为 5000 字符，HappyWan 为 25000 字符。云端预设不发送本地推理步数，支持种子时限定在 0 至 2147483647。切换模型保留草稿，原来不受支持的引用或时长请在预检中调整。帧屿不会将内网素材放到公开图床。
 
 向团队开放时勾选「允许团队成员选择此模型」，可保留原默认模型。返回画布，点击顶栏或生成卡上的模型名称，选择并确认。先用允许外发的素材测试一条，再批量生成。提交时会提示接收方、数量和可能产生的费用。团队共享配置的供应商账户，建议在平台侧设置消费额度。
 
@@ -179,7 +232,9 @@ FrameIslet JSON 支持 1 到 4 张 PNG、JPEG 或 WebP 图片，原文件合计�
 
 ## English quick start
 
-Open **Choose a video model → Manage**. Seedance 2.0, Hailuo 2.3 and SiliconFlow H3 use separate API keys and fixed HTTPS origins. Checks are local. Rendering sends prompts and selected media to the provider and can incur charges. SiliconFlow support for inline images needs live verification. For other hosted models choose a compatible gateway, mark paid or external connections and enable team availability if needed. Each user selects a model for their own workspace.
+Use **Choose a video model → Set up key** to add the four WaveSpeed or two LTX presets with one key per platform. Existing connections keep their original credentials. Select a saved model to use it. For Multi, connect one photo with two people and two voice clips in left-to-right speaking order. WaveSpeed retains uploads for seven days. See the pricing and input links above.
+
+Open **Choose a video model → Manage** for other presets. Seedance 2.0, Hailuo 2.3 and SiliconFlow H3 use separate API keys and fixed HTTPS origins. Checks are local. Rendering sends prompts and selected media to the provider and can incur charges. SiliconFlow support for inline images needs live verification. For other hosted models choose a compatible gateway, mark paid or external connections and enable team availability if needed. Each user selects a model for their own workspace.
 
 Run `npm run demo` followed by `node scripts/mock-video.mjs`. In a second terminal, start the app with `npm run dev`. Add a video connection using **FrameIslet JSON**, base `http://127.0.0.1:4389`, model `demo-video` and a blank key. In the image tab enable the same base with model `demo-image` and no key. Test image generation, connect the result to a video node, enter a prompt and render. The local mock always returns sample media. Switch back to your own connections after the test.
 
