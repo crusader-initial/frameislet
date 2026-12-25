@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { capture, interpret, platform } from '../extensions/frameislet-import/capture.js'
+import { capture, interpret, interpretAll, platform } from '../extensions/frameislet-import/capture.js'
 import { archive, localMedia, prepare } from '../extensions/frameislet-import/transfer.js'
 import { openImport } from '../shared/importSource.mjs'
 
@@ -212,4 +212,162 @@ test('缺失素材可显式占位，禁止重复镜号、多个原片、危险�
   )
   assert.throws(() => localMedia({ name: 'script.html', size: 5 }), /请选择/)
   assert.throws(() => localMedia({ name: 'file.mov', size: 16 * 1024 ** 2 }), /超过/)
+})
+
+// React Flow lays out group frames and their members as siblings. At overview
+// zoom a high-resolution portrait can occupy only 33 × 59 CSS pixels.
+function xyqPage() {
+  const page = fixture(xyq, '', '')
+  page.location.search = '?canvasId=sample-canvas'
+  const nodes = []
+  page.document.querySelectorAll = (q) =>
+    q === 'img,video,audio' ? page.media : q.includes('.react-flow__node') ? nodes : []
+  function node(type, text, left, top, width = 33, height = 59) {
+    const id = 'sample-node-' + nodes.length
+    const attrs = { class: 'react-flow__node react-flow__node-' + type, 'data-id': id }
+    const children = new Map()
+    const card = {
+      innerText: text,
+      closest: () => null,
+      getAttribute: (key) => attrs[key] ?? null,
+      getBoundingClientRect: () => ({ left, top, width, height, right: left + width, bottom: top + height }),
+      querySelector: (q) =>
+        q
+          .split(',')
+          .map((s) => children.get(s.trim()))
+          .find(Boolean) || null,
+      querySelectorAll: () => [],
+      children,
+    }
+    nodes.push(card)
+    return card
+  }
+  function thumbnail(card) {
+    const img = {
+      localName: 'img',
+      naturalWidth: 720,
+      naturalHeight: 1280,
+      currentSrc: 'https://cdn.example.org/preview.jpg?sig=sample-signature',
+      crossOrigin: 'anonymous',
+      closest: (q) => (q.includes('.react-flow__node') ? card : null),
+      getBoundingClientRect: card.getBoundingClientRect,
+      getAttribute: () => null,
+    }
+    page.media.push(img)
+    return img
+  }
+  return { page, nodes, node, thumbnail }
+}
+
+test('小云雀缩览图的 68 个节点还原为五组、五张分镜表、十六个空镜头和四十二张图片', async (t) => {
+  const { page, nodes, node, thumbnail } = xyqPage()
+  const network = t.mock.method(globalThis, 'fetch', () => assert.fail('读取页面位图不应请求网络'))
+  const expected = []
+  for (let i = 0; i < 5; i++) {
+    const top = i * 120
+    const group = '车站第' + (i + 1) + '场'
+    node('group', group, 0, top, 950, 110)
+    const lines = []
+    for (let j = 0; j < (i === 0 ? 4 : 3); j++) {
+      const code = 'E' + String(expected.length + 1).padStart(2, '0')
+      const title = '第' + (j + 1) + '班列车'
+      const duration = 7 + j
+      const line = '「下一趟车还有' + duration + '分钟。」'
+      lines.push(code + '　' + title + '　' + duration + '秒', line)
+      const slot = node('biz/video', '上传\n资源库\n' + code + ' ' + title, 180 + j * 45, top + 20)
+      slot.children.set('.xyq-video-node-input', {})
+      expected.push({ code, group, duration, line, title: code + ' ' + title })
+    }
+    const script = node('biz/text', '分镜表', 10, top + 20, 160)
+    script.children.set('.xyq-text-node-editor', { ...script, innerText: lines.join('\n') })
+    // The same CDN preview may be reused on several distinct cards.
+    for (let j = 0; j < (i < 2 ? 9 : 8); j++) thumbnail(node('biz/image', '站台参考', 410 + j * 50, top + 20))
+  }
+  assert.equal(nodes.length, 68)
+  const result = await capture(request(xyq), page)
+  assert.equal(result.clipped, false)
+  const rows = interpretAll(xyq, result.items)
+  const shots = rows.filter((r) => r.kind === 'shot')
+  const texts = rows.filter((r) => r.kind === 'text')
+  const images = rows.filter((r) => r.kind === 'media')
+  assert.deepEqual([shots.length, texts.length, images.length], [16, 5, 42])
+  assert.deepEqual(new Set(texts.map((r) => r.group)), new Set(expected.map((r) => r.group)))
+  assert.deepEqual(
+    shots.map(({ code, group, duration, line, title }) => ({ code, group, duration, line, title })),
+    expected,
+  )
+  assert.ok(shots.every((r) => r.emptySlot && r.cue && !r.text))
+  assert.equal(new Set(images.map((r) => r.key)).size, 42)
+  assert.ok(images.every((r) => r.type === 'image' && r.accessible && r.group && r.hint))
+  assert.doesNotMatch(
+    JSON.stringify(result),
+    /上传|资源库|sample-node|sample-canvas|cdn\.example|sample-signature/,
+  )
+  const { manifest, missing } = prepare({ source: 'xiaoyunque', name: '列车时刻表', rows })
+  assert.equal(missing, 42)
+  assert.ok(manifest.shots.every((s) => !s.original && !s.prompt))
+  assert.doesNotMatch(JSON.stringify(manifest), /nodeKey|ownerKey|sample-signature|cdn\.example/)
+
+  const draws = []
+  page.document.createElement = (tag) => ({
+    getContext: (mode) => ({ drawImage: (...args) => draws.push([tag, mode, ...args]) }),
+    toBlob(done, type) {
+      draws.push([this.width, this.height, type])
+      done(new Blob([new Uint8Array([1, 2, 3])], { type }))
+    },
+  })
+  const read = await capture(request(xyq, images[0].key), page)
+  assert.deepEqual(read, { ext: 'png', mime: 'image/png', bytes: 'AQID' })
+  assert.deepEqual(draws, [
+    ['canvas', '2d', page.media[0], 0, 0],
+    [720, 1280, 'image/png'],
+  ])
+  assert.equal(network.mock.calls.length, 0)
+})
+
+test('小云雀只显示封面时保留原片占位，受限图片和已变更的预览不可读取', async (t) => {
+  const { page, node, thumbnail } = xyqPage()
+  const network = t.mock.method(globalThis, 'fetch', () => assert.fail('不应请求受限地址'))
+  const video = node('biz/video', '播放\nE01 列车到站', 10, 10)
+  video.children.set('.xyq-video-node-static-cover-image', thumbnail(video))
+  const blocked = thumbnail(node('biz/image', '站台', 60, 10))
+  blocked.crossOrigin = 'use-credentials'
+  const image = thumbnail(node('biz/image', '候车室', 110, 10))
+  const rows = interpretAll(xyq, (await capture(request(xyq), page)).items)
+  assert.equal(rows.length, 4)
+  const owner = rows.find((r) => r.kind === 'shot')
+  const cover = rows.find((r) => r.type === 'video')
+  assert.equal(owner.emptySlot, false)
+  assert.equal(cover.role, 'original')
+  assert.ok(cover.ownerKey && cover.ownerKey === owner.nodeKey)
+  assert.ok(cover.placeholder && !cover.accessible)
+  const restricted = rows.find((r) => r.title === '站台')
+  assert.equal(restricted.accessible, false)
+  const preview = rows.find((r) => r.title === '候车室')
+  assert.equal(preview.accessible, true)
+  let attempts = 0
+  page.document.createElement = () => {
+    attempts++
+    throw new DOMException('页面图片受限', 'SecurityError')
+  }
+  for (const r of [cover, restricted]) assert.ok((await capture(request(xyq, r.key), page)).error)
+  assert.equal(attempts, 0)
+  assert.match((await capture(request(xyq, preview.key), page)).error, /本地原件/)
+  image.currentSrc += '-changed'
+  assert.ok((await capture(request(xyq, preview.key), page)).error)
+  assert.equal(attempts, 1)
+  assert.equal(network.mock.calls.length, 0)
+})
+
+test('小云雀分镜表只在同组且镜号唯一时匹配，不用其他组或重复记录推测对白和时长', () => {
+  const cue = { nodeKind: 'text', group: '东站', text: 'E01　鸣笛　7秒\n「要开车了。」' }
+  const video = { nodeKind: 'video', group: '东站', title: 'E01 鸣笛', text: '' }
+  for (const items of [
+    [{ ...cue, group: '西站' }, video],
+    [cue, cue, video],
+    [cue, video, video],
+  ]) {
+    const rows = interpretAll(xyq, items).filter((r) => r.kind === 'shot')
+    assert.ok(rows.length && rows.every((r) => !r.cue && !r.line && r.duration === 5))
+  }
 })

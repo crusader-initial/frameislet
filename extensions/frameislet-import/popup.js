@@ -1,10 +1,14 @@
-import { capture, interpret, platform } from './capture.js'
+import { capture, interpretAll, platform } from './capture.js'
 import { archive, localMedia, prepare } from './transfer.js'
 
 const $ = (id) => document.getElementById(id)
+$('version').textContent = 'v' + chrome.runtime.getManifest().version
 const rows = []
-const seen = new Set()
-const mediaTypes = { image: '图片', audio: '声音', video: '视频' }
+const seen = new Map()
+const linkFields = new WeakMap()
+const filters = $('filters').querySelectorAll('button')
+let category = 'all'
+const mediaTypes = { image: '图片', video: '视频', audio: '声音' }
 const tabId = Number(location.hash.slice(1))
 let adapter,
   documentId,
@@ -36,32 +40,91 @@ async function run(action) {
     document.querySelector('.intro').inert = false
   }
 }
+function matches(r, kind) {
+  return kind === 'all' || kind === r.kind || (kind === 'missing' && r.kind === 'media' && !r.file)
+}
 function active() {
   const filter = $('filter').value.toLowerCase().trim()
   return rows.filter(
-    (r) => !filter || [r.code, r.title, r.text].some((v) => v?.toLowerCase().includes(filter)),
+    (r) =>
+      matches(r, category) &&
+      (!filter ||
+        [r.code, r.title, r.text, r.to, r.file?.name].some((v) => v?.toLowerCase().includes(filter))),
   )
+}
+function resetFilters() {
+  category = 'all'
+  $('filter').value = ''
 }
 const size = (bytes) =>
   bytes >= 1024 ** 2 ? (bytes / 1024 ** 2).toFixed(1) + ' MiB' : Math.ceil(bytes / 1024) + ' KiB'
 function summary() {
+  for (const button of filters) {
+    const kind = button.dataset.kind
+    const n = rows.filter((r) => matches(r, kind)).length
+    button.querySelector('b').textContent = n
+    button.classList.toggle('pending', kind === 'missing' && n > 0)
+    button.setAttribute('aria-pressed', String(category === kind))
+  }
   const included = rows.filter((r) => r.include)
   const media = included.filter((r) => r.kind === 'media')
   const pending = media.filter((m) => !m.file)
   const available = pending.filter((m) => m.accessible)
+  const shots = included.filter((r) => r.kind === 'shot').length
+  const textOnly = included.length > 0 && !media.length && !shots
+  const placeholdersOnly = pending.length === included.length
   const counts = [
-    ['分镜 / 文本', ['shot', 'text'].map((k) => included.filter((r) => r.kind === k).length).join(' / ')],
-    ['已备素材', media.length - pending.length + ' / ' + media.length],
+    ['镜头 / 文本', shots + ' / ' + (included.length - media.length - shots)],
+    [
+      '图片 / 视频 / 声音',
+      Object.keys(mediaTypes)
+        .map((type) => media.filter((r) => r.type === type).length)
+        .join(' / '),
+    ],
+    ['已备文件 / 勾选素材', media.length - pending.length + ' / ' + media.length],
     ['素材体积', size(media.reduce((a, m) => a + (m.file?.size || 0), 0))],
-    ['缺失文件', pending.length],
   ]
+  const groups = new Set(included.map((r) => r.group?.trim()).filter(Boolean))
+  if (groups.size) counts.splice(1, 0, ['分组', groups.size])
+  const previews = media.filter((r) => r.previewSize)
+  const sizes = [...new Set(previews.map((r) => r.previewSize))]
+  $('quality').hidden = !previews.length
+  $('quality').textContent =
+    previews.length +
+    ' 张图取自页面' +
+    (sizes.length === 1 ? '，尺寸为 ' + sizes[0] + ' 像素' : '') +
+    '。需要原图时，可先按名称补文件，再读取其余图片。'
   $('summary').replaceChildren(
     ...counts.flatMap(([label, value]) => [element('dt', label), element('dd', value)]),
   )
+  const shown = active()
+  const visibleCount = shown.filter((r) => r.include).length
   $('count').textContent =
-    '已选 ' + included.length + ' / ' + rows.length + ' 张 · 显示 ' + active().length + ' 张'
-  $('acceptWrap').hidden = !pending.length
-  $('save').disabled = !included.length || (pending.length > 0 && !$('accept').checked)
+    '当前勾选 ' + visibleCount + ' / ' + shown.length + ' 张 · 总计已选 ' + included.length + ' 张'
+  $('all').disabled = visibleCount === shown.length
+  $('none').disabled = !visibleCount
+  const next = $('nextStep')
+  next.hidden = !included.length
+  next.classList.toggle('warn', textOnly || !!pending.length)
+  if (textOnly) {
+    next.textContent = '当前只会导出文本。要导入分镜，可将对应卡片的「文本」改为「镜头」，再补充素材。'
+  } else if (pending.length) {
+    const manual = pending.length - available.length
+    next.textContent = [
+      available.length && available.length + ' 份可尝试读取，请保持素材在原画布可见。',
+      manual && manual + ' 份需补本地原件，可点击「按名称补文件」批量匹配。',
+      placeholdersOnly && '仅有占位，至少需要一份文件或一张镜头、文本卡才能导出。',
+    ]
+      .filter(Boolean)
+      .join(' ')
+  } else {
+    next.textContent = media.length
+      ? '勾选的素材均已就绪。下载前请核对用途和关联镜号。'
+      : '当前没有勾选素材。'
+  }
+  $('acceptWrap').hidden = !pending.length || placeholdersOnly
+  $('save').disabled = placeholdersOnly || (pending.length > 0 && !$('accept').checked)
+  $('match').disabled = !pending.length
   $('read').disabled = !available.length
   $('read').textContent = '读取勾选的页面素材 · ' + available.length
   $('newShot').disabled = $('newText').disabled = rows.length >= 1000
@@ -80,7 +143,9 @@ function addShotDefaults(r) {
 function add(row) {
   if (rows.length >= 1000) throw Error('本次最多整理 1000 张，请分批导出。')
   if (row.kind === 'shot') addShotDefaults(row)
-  rows.push({ ...row, include: true })
+  row.include = true
+  rows.push(row)
+  return row
 }
 function card(r) {
   const wrap = element('article')
@@ -104,6 +169,7 @@ function card(r) {
     s.value = r[key]
     s.onchange = () => {
       r[key] = s.value
+      if (key === 'role') delete r.autoOwner
       callback?.()
     }
     return s
@@ -116,7 +182,18 @@ function card(r) {
     input.value = r[key] || ''
     input.oninput = () => {
       r[key] = input.value
+      if (key === 'group') summary()
+      if (key === 'to') delete r.autoOwner
+      if (key === 'code') {
+        for (const media of rows) {
+          if (media.autoOwner !== r) continue
+          media.to = r.code.trim()
+          const field = linkFields.get(media)
+          if (field) field.value = media.to
+        }
+      }
     }
+    if (key === 'to' && r.kind === 'media') linkFields.set(r, input)
     input.placeholder = placeholder || label
     if (key === 'title') return input
     const tag = element('label', label)
@@ -129,6 +206,14 @@ function card(r) {
       ? element('b', mediaTypes[r.type])
       : select('kind', { shot: '镜头', text: '文本' }, '卡片类型', () => {
           if (r.kind === 'shot') addShotDefaults(r)
+          else {
+            for (const media of rows) {
+              if (media.autoOwner !== r) continue
+              delete media.autoOwner
+              media.to = ''
+              media.role = 'asset'
+            }
+          }
           render()
         }),
     field('title', '卡片名称', 200),
@@ -140,7 +225,9 @@ function card(r) {
     const button = element('button', sign)
     const i = rows.indexOf(r)
     button.setAttribute('aria-label', delta === -1 ? '上移' : '下移')
-    button.disabled = !rows[i + delta] || !!$('filter').value.trim()
+    const filtering = category !== 'all' || !!$('filter').value.trim()
+    button.disabled = !rows[i + delta] || filtering
+    if (filtering) button.title = '请切回「全部」并清空搜索后调整顺序'
     button.onclick = () => {
       rows.splice(i, 1)
       rows.splice(i + delta, 0, r)
@@ -167,6 +254,15 @@ function card(r) {
       ratio,
       field('scene', '场次', 120, 'text', '可选'),
     )
+    if (r.nodeKind === 'video' && !r.text) {
+      const hint = element(
+        'small',
+        (r.emptySlot ? '原画布显示上传空位，已保留镜头。' : '') +
+          (r.cue ? '已按分组、镜号匹配分镜表，请核对。' : '') +
+          '页面未显示视频提示词，可在这里补写。',
+      )
+      wrap.append(hint)
+    }
     wrap.append(field('text', '提示词', 32000, 'textarea'))
     fields(
       field('line', '对白', 8000, 'text', '可选'),
@@ -200,7 +296,8 @@ function card(r) {
       if (!upload.files.length) return
       try {
         const { file, ext } = localMedia(upload.files[0], r.type)
-        Object.assign(r, { file, ext, error: '' })
+        if (needsMP4(r) && ext !== 'mp4') throw Error('原片和历史版本需要 MP4 文件。')
+        Object.assign(r, { file, ext, error: '', previewSize: undefined })
         $('accept').checked = false
         render()
       } catch (error) {
@@ -210,8 +307,13 @@ function card(r) {
     const button = element('button', r.file ? '替换文件' : '补充本地文件')
     button.onclick = () => upload.click()
     const info = r.file
-      ? r.file.name + ' · ' + size(r.file.size)
-      : r.error || (r.accessible ? '可尝试从画布读取' : '外部来源，请手动选择已下载的文件')
+      ? '已就绪 · ' +
+        (r.previewSize ? '页面图片 · ' + r.previewSize : r.file.name) +
+        ' · ' +
+        size(r.file.size)
+      : r.error ||
+        r.hint ||
+        (r.accessible ? '待读取 · 请点击「读取勾选的页面素材」' : '仅占位 · 请补充本地原件')
     const status = element('div')
     status.className = 'smallrow'
     if (r.file && r.type === 'image' && ['image/jpeg', 'image/png', 'image/webp'].includes(r.file.type)) {
@@ -222,7 +324,9 @@ function card(r) {
       previewUrls.push(image.src)
       status.append(image)
     }
-    status.append(element('span', info), button, upload)
+    const detail = element('span', info)
+    detail.className = r.file ? 'ready' : 'waiting'
+    status.append(detail, button, upload)
     wrap.append(status)
   }
   return wrap
@@ -232,12 +336,16 @@ function render() {
   const filtered = active()
   $('cards').replaceChildren(...filtered.map(card))
   $('empty').hidden = !!filtered.length
-  if (!filtered.length)
-    $('empty').querySelector('b').textContent = rows.length ? '没有匹配的卡片' : '从原画布开始'
+  if (!filtered.length) {
+    const filtering = category !== 'all' || !!$('filter').value.trim()
+    $('empty').querySelector('b').textContent = filtering ? '没有匹配的卡片' : '从原画布开始'
+    $('emptyHint').hidden = filtering
+    $('clearFilter').hidden = !filtering
+  }
   summary()
 }
 function showNew() {
-  $('filter').value = ''
+  resetFilters()
   $('accept').checked = false
   render()
   $('cards').lastElementChild?.scrollIntoView({ block: 'nearest' })
@@ -252,31 +360,116 @@ async function sourceData(read) {
   documentId = response.documentId
   return response.result
 }
+function attachMedia(row) {
+  // Only use an explicit card association. Coordinates are unreliable after a zoom or pan.
+  const owner = row.ownerKey && rows.find((r) => r.kind === 'shot' && r.nodeKey === row.ownerKey)
+  const code = owner?.code?.trim()
+  const matchesCode = (s) => s.trim().toUpperCase() === code?.toUpperCase()
+  const originalTaken =
+    row.role === 'original' &&
+    rows.some((r) => r.role === 'original' && r.to?.split(/[,，、\s]+/).some(matchesCode))
+  if (
+    code &&
+    !/[,，、\s]/.test(code) &&
+    (row.role === 'reference' || (row.role === 'original' && row.type === 'video')) &&
+    !originalTaken &&
+    !rows.some((r) => r !== owner && r.kind === 'shot' && matchesCode(r.code))
+  ) {
+    row.autoOwner = owner
+    row.to = code
+  } else {
+    row.role = 'asset'
+    row.to = ''
+  }
+}
+function refreshMedia(r, key, incoming) {
+  let previous = seen.get(key)
+  if (r.nodeKey && (!previous || previous.key !== r.key)) {
+    // A card may initially only expose its poster. Never guess between multiple media.
+    const sameSlot = (m) => m.kind === 'media' && m.nodeKey === r.nodeKey && m.type === r.type
+    const existing = rows.filter(sameSlot)
+    const unique = existing.length === 1 && incoming.filter((m) => !m.placeholder && sameSlot(m)).length <= 1
+    if (unique && (r.type === 'image' || !!existing[0].placeholder !== !!r.placeholder)) {
+      previous = existing[0]
+      seen.set(key, previous)
+    }
+  }
+  if (!previous) return false
+  // Retain both keys in seen, so scrolling back to a poster won't create another row.
+  if (
+    !previous.file &&
+    !r.placeholder &&
+    (previous.placeholder || (r.accessible && (!previous.accessible || previous.key !== r.key)))
+  ) {
+    const { key: mediaKey, hint, accessible, previewSize } = r
+    Object.assign(previous, { key: mediaKey, hint, accessible, previewSize, placeholder: false, error: '' })
+  }
+  return true
+}
+function mergeCapture(items) {
+  // Process shots before their media even when the page returned them in reverse order.
+  const incoming = interpretAll(adapter, items)
+  let added = 0
+  for (const r of incoming.sort((a, b) => Number(a.kind === 'media') - Number(b.kind === 'media'))) {
+    const key =
+      r.kind === 'media'
+        ? 'media:' + r.key
+        : r.nodeKey
+          ? 'node:' + r.nodeKey
+          : JSON.stringify([r.title, r.text])
+    if (r.kind === 'media' ? refreshMedia(r, key, incoming) : seen.has(key)) {
+      if (r.kind === 'shot' && !r.emptySlot) seen.get(key).emptySlot = false
+      continue
+    }
+    if (rows.length >= 1000) {
+      clipped = true
+      break
+    }
+    if (
+      r.kind === 'shot' &&
+      r.code &&
+      rows.some((s) => s.kind === 'shot' && s.code.trim().toUpperCase() === r.code.toUpperCase())
+    ) {
+      r.code = ''
+    }
+    if (r.kind === 'media') attachMedia(r)
+    seen.set(key, add(r))
+    added++
+  }
+  return { added, incoming }
+}
 $('scan').onclick = () =>
   run(async () => {
     notice('正在识别原标签页中可见的卡片…')
     const result = await sourceData()
-    let added = 0
-    for (const item of result.items) {
-      const key = item.key || JSON.stringify([item.title, item.text])
-      if (seen.has(key)) continue
-      if (rows.length >= 1000) {
-        clipped = true
-        break
-      }
-      seen.add(key)
-      add(interpret(adapter, item))
-      added++
-    }
+    const { added, incoming } = mergeCapture(result.items)
     clipped ||= result.clipped
-    $('filter').value = ''
+    resetFilters()
     $('accept').checked = false
     render()
-    let msg = added
-      ? '新增 ' + added + ' 张卡片。请核对识别结果，重复文字和同源文件已合并。'
-      : '没有发现新卡片。可以移动画布后再读、在原页选中文字或改用本地文件。'
+    const media = incoming.filter((r) => r.kind === 'media').length
+    const shots = incoming.filter((r) => r.kind === 'shot').length
+    let msg
+    if (!incoming.length) {
+      msg = '未识别到可见卡片。请在原画布放大目标卡片，等待加载后重读，或使用「本地素材」。'
+    } else if (!shots && !media) {
+      msg =
+        '本次仅识别到 ' +
+        incoming.length +
+        ' 张文本，未找到镜头或素材。请在原画布放大图片或视频卡，等待加载后重读。也可手动添加本地素材。'
+    } else {
+      const texts = incoming.length - shots - media
+      msg = '识别到 ' + shots + ' 个镜头、' + media + ' 份素材、' + texts + ' 张文本。'
+      msg += added ? '新增 ' + added + ' 张卡片。' : '已保留原有编辑。'
+      if (!media) msg += '还没有识别到素材，请放大原画布后重读或补充本地文件。'
+      if (media && !shots) msg += '未找到镜头，可添加镜头后手动关联素材。'
+    }
+    const slots = incoming.filter((r) => r.emptySlot).length
+    if (slots) msg += slots + ' 个镜头未显示成片。'
+    const cues = incoming.filter((r) => r.cue).length
+    if (cues) msg += '已匹配 ' + cues + ' 条分镜记录，请核对时长和对白。'
     if (clipped) msg += ' 已达到单批读取或文字长度上限，可能有遗漏。'
-    notice(msg, clipped)
+    notice(msg, clipped || !media || !shots)
   })
 $('cancel').onclick = () => {
   cancelled = true
@@ -300,6 +493,10 @@ $('read').onclick = () =>
         const bytes = Uint8Array.from(atob(result.bytes), (c) => c.charCodeAt(0))
         const file = new File([bytes], '画布素材.' + result.ext, { type: result.mime })
         const { ext } = localMedia(file, r.type)
+        if (needsMP4(r) && ext !== 'mp4') {
+          r.error = '原片和历史版本需要 MP4，请补充本地文件。'
+          continue
+        }
         Object.assign(r, { file, ext, error: '' })
         count++
       } catch {
@@ -340,6 +537,99 @@ $('localFiles').onchange = () => {
     notice(error.message, true)
   }
   $('localFiles').value = ''
+}
+const needsMP4 = (r) => r.role === 'original' || r.role === 'version'
+const stem = (name) =>
+  name
+    .normalize('NFC')
+    .trim()
+    .replace(/\.(?:png|jpe?g|webp|mp4|mov|mp3|wav)$/i, '')
+    .trim()
+    .toLowerCase()
+
+// Build a plan before mutating any row. Two aliases can point at one slot, and one
+// file can match both a title and a different shot's V0. Both cases need review.
+function matchLocalFiles(files) {
+  const slots = new Map()
+  const index = (name, row) => {
+    if (!name) return
+    if (!slots.has(name)) slots.set(name, new Set())
+    slots.get(name).add(row)
+  }
+  for (const r of rows) {
+    if (!r.include || r.kind !== 'media' || r.file) continue
+    index(stem(r.title || ''), r)
+    if (r.role === 'original') {
+      for (const code of (r.to || '').split(/[,，、\s]+/).filter(Boolean)) {
+        index(stem(code + '_V0'), r)
+        index(stem(code + '_原片'), r)
+      }
+    }
+  }
+  const claimed = new Map()
+  const names = new Map()
+  const plan = files.map((file) => {
+    const name = file.name.normalize('NFC').trim().toLowerCase()
+    names.set(name, (names.get(name) || 0) + 1)
+    let media
+    try {
+      media = localMedia(file)
+    } catch (error) {
+      return { file, reason: error.message }
+    }
+    if (
+      !name.includes('.') ||
+      (file.type && file.type !== 'application/octet-stream' && !file.type.startsWith(media.type + '/'))
+    ) {
+      return { file, reason: '文件类型和扩展名不符' }
+    }
+    const candidates = Array.from(slots.get(stem(file.name)) || [])
+    const compatible = candidates.filter((r) => r.type === media.type)
+    if (!compatible.length)
+      return { file, reason: candidates.length ? '素材类型不符' : '没有同名的勾选待补素材' }
+    if (compatible.length !== 1) return { file, reason: '匹配多张素材卡，请逐张补充' }
+    const row = compatible[0]
+    if (needsMP4(row) && media.ext !== 'mp4') return { file, reason: '原片和历史版本需要 MP4' }
+    claimed.set(row, (claimed.get(row) || 0) + 1)
+    return { file, name, row, ext: media.ext }
+  })
+  for (const item of plan) {
+    if (item.reason) continue
+    if (names.get(item.name) > 1) item.reason = '所选文件重名'
+    else if (claimed.get(item.row) > 1) item.reason = '多份文件对应同一张素材卡'
+    else Object.assign(item.row, { file: item.file, ext: item.ext, error: '', previewSize: undefined })
+  }
+  return plan
+}
+$('match').onclick = () => $('matchFiles').click()
+$('matchFiles').onchange = () => {
+  const files = Array.from($('matchFiles').files)
+  $('matchFiles').value = ''
+  if (!files.length) return
+  if (files.length > 1000) {
+    notice('每批最多选择 1000 份文件，请分批匹配。', true)
+    return
+  }
+  const plan = matchLocalFiles(files)
+  const skipped = plan.filter((item) => item.reason)
+  const count = plan.length - skipped.length
+  $('matchReport').hidden = !skipped.length
+  $('matchLabel').textContent = '上次跳过 ' + skipped.length + ' 份文件 · 查看原因'
+  $('matchList').replaceChildren(
+    ...skipped.map(({ file, reason }) => element('li', file.name + ' · ' + reason)),
+  )
+  $('matchReport').open = !!skipped.length
+  $('accept').checked = false
+  render()
+  notice(
+    '已补充 ' +
+      count +
+      ' / ' +
+      files.length +
+      ' 份文件。' +
+      (skipped.length ? '请查看「按名称补文件」下方的跳过原因。' : '请核对素材用途和关联镜号。'),
+    !!skipped.length,
+  )
 }
 $('save').onclick = () =>
   run(async () => {
@@ -384,6 +674,16 @@ for (const id of ['all', 'none'])
     render()
   }
 $('filter').oninput = render
+for (const button of filters) {
+  button.onclick = () => {
+    category = button.dataset.kind
+    render()
+  }
+}
+$('clearFilter').onclick = () => {
+  resetFilters()
+  render()
+}
 $('accept').onchange = summary
 async function init() {
   render()
