@@ -1,7 +1,7 @@
 dialog.video-choice {
   padding: 0;
   color: inherit;
-  width: min(500px, calc(100vw - 24px));
+  width: min(550px, calc(100vw - 24px));
   max-height: min(836px, calc(100dvh - 32px));
 }
 dialog.video-choice:not([open]) {
@@ -14,6 +14,130 @@ dialog.video-choice::backdrop {
 .video-choice .panel-body {
   padding: 16px 20px;
   overscroll-behavior: contain;
+}
+.video-choice > header .vc-accounts,
+.video-choice .vc-welcome {
+  border-radius: 9px;
+  border: 1px solid #a78afc40;
+  color: #d1c5ff;
+  background: #af95ff0c;
+}
+.video-choice > header .vc-accounts {
+  padding: 0 10px;
+  height: 30px;
+  font-size: 13px;
+  gap: 6px;
+}
+.vc-accounts svg,
+.vc-welcome svg {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+}
+.video-choice .vc-welcome {
+  width: 100%;
+  height: auto;
+  white-space: normal;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 10px;
+  padding: 10px 13px;
+  margin-bottom: 12px;
+}
+.video-choice .vc-welcome span {
+  display: grid;
+  gap: 2px;
+}
+.video-choice .vc-welcome small {
+  color: #b5afc7;
+  line-height: 1.55;
+}
+.video-choice > header .vc-accounts:hover,
+.video-choice .vc-welcome:hover {
+  border-color: #af95ff99;
+  background: #af95ff19;
+}
+.vc-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 0 0 12px;
+}
+.vc-scopes button {
+  color: #bdbbc9;
+  padding: 0 9px;
+  font-size: 12px;
+  height: 28px;
+  background: #ffffff08;
+  border-radius: 7px;
+}
+.vc-scopes button[aria-pressed='true'] {
+  color: #e6ddff;
+  background: #bba0ff25;
+}
+.vc-scopes span,
+.vc-source span {
+  opacity: 0.76;
+  font-variant-numeric: tabular-nums;
+}
+.vc-section {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.vc-source {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  color: #c5c3d1;
+  font-size: 12px;
+  margin: 2px 0 1px;
+}
+.vc-source::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--stroke);
+}
+.vc-section + .vc-section .vc-source {
+  margin-top: 6px;
+}
+.vc-filters {
+  display: flex;
+  gap: 8px;
+}
+.vc-filters select {
+  min-width: 0;
+  max-width: 37%;
+  text-overflow: ellipsis;
+}
+.video-choice input[type='search'] {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+}
+@media (max-width: 520px) {
+  .video-choice > header {
+    padding: 12px;
+    gap: 6px;
+  }
+  .video-choice > header .row {
+    gap: 3px;
+  }
+  .video-choice > header .vc-accounts {
+    font-size: 12px;
+    padding: 0 7px;
+  }
+  .video-choice > header strong {
+    font-size: 14px;
+    white-space: normal;
+  }
+  .video-choice .panel-body {
+    padding: 12px;
+  }
+  .vc-scopes button {
+    padding: 0 7px;
+  }
 }
 .video-choice p {
   line-height: 1.6;
@@ -32,6 +156,7 @@ dialog.video-choice::backdrop {
 }
 .vc-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   max-height: clamp(160px, 39dvh, 340px);
   overflow: auto;
   padding: 3px;

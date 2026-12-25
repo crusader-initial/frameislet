@@ -26,7 +26,7 @@ function setup(files = ['boat.png', 'lake.wav', 'canal.png']) {
 test('自部署 MSR 连接单独保存，成员只能看到管理员开放的连接', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'frameislet-msr-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const env = { H3_API_KEY: crypto.randomUUID(), FRAMEISLET_MODE: 'team' }
+  const env = { H3_API_KEY: crypto.randomUUID(), FRAMEISLET_MODE: 'team', FRAMEISLET_LTX_URL: '' }
   const settings = createSettings(dir, env)
   const item = settings.saveProfile(profile).items.find((p) => p.protocol === protocol)
   assert.equal(settings.forWorkspace(item.id, false).view.videoChoices.unavailable, true)

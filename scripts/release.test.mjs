@@ -76,6 +76,7 @@ test('只收录白名单，检查无落盘，压缩包可复现且核对文件�
   for (const name of [
     '.env',
     '.h3-settings.json',
+    '.frameislet-video-accounts.json',
     'data/jobs/job.json',
     'public/samples/sample.png',
     'scripts/episode.mjs',

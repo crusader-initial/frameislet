@@ -340,12 +340,17 @@ export function createCloudClient({ base, key, model, protocol }) {
     return data
   }
 
-  async function prepareMedia(init, timeout) {
+  async function prepareMedia(init, timeout, checkAccess) {
     const { body } = init
     if (!strictJobs) return body
     try {
       if (family === 'happywan')
-        return await prepareHappyWan(init, { base, key, model }, { send, read, httpError }, timeout)
+        return await prepareHappyWan(
+          init,
+          { base, key, model },
+          { send, read, httpError, checkAccess },
+          timeout,
+        )
       const payload = JSON.parse(body)
       if (family === 'ltx' && (payload.model !== model || Buffer.byteLength(body) > 32_000_000))
         throw error('LTX 请求超出大小限制或模型不匹配')
@@ -354,6 +359,7 @@ export function createCloudClient({ base, key, model, protocol }) {
       // avoids sending references to a dynamic, signed storage origin.
       if (family === 'ltx') return body
       for (const { name, type, mime, encoded } of files) {
+        checkAccess()
         const bytes = Buffer.from(encoded, 'base64')
         const form = new FormData()
         form.append('file', new Blob([bytes], { type: mime }), name + '.' + mediaTypes[mime])
@@ -369,6 +375,7 @@ export function createCloudClient({ base, key, model, protocol }) {
     } catch (e) {
       // No generation POST has happened. Even an upload timeout is safe
       // to report as not submitted. Never echo a server body or parser error.
+      if (e.accessChanged) throw e
       const detail = e.httpStatus ? e.message : '请检查素材格式、大小及上传服务'
       throw error(vendor.name + ' · 素材准备失败，未提交生成。' + detail, {
         terminal: true,
@@ -448,7 +455,17 @@ export function createCloudClient({ base, key, model, protocol }) {
   async function request(path, init = {}, binary = false, ms = 120000) {
     beforeSend()
     if (path === '/jobs' && init.method === 'POST' && typeof init.body === 'string' && !binary) {
-      const body = await prepareMedia(init, ms)
+      // A revoked account may still finish retrieving an accepted job. Guard
+      // each new upload and the paid submission, never the polling path.
+      function checkAccess() {
+        try {
+          init.assertEnabled?.()
+        } catch {
+          throw error('当前账号、额度或空间权限已变更，未提交生成', { terminal: true, accessChanged: true })
+        }
+      }
+      const body = await prepareMedia(init, ms, checkAccess)
+      checkAccess()
       const data = await api(vendor.path, body, true, ms, !!init.videos?.length)
       const id = safeId(data[idField])
       if (!id) throw error('云端没有返回有效任务编号')

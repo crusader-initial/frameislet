@@ -269,6 +269,10 @@ export function ShotChoice({ shot, state, health, changed, busy, manage, cancel,
     return [
       describe(c),
       c.name,
+      c.accountName,
+      c.personal ? t('我的账号', 'My accounts') : undefined,
+      c.protocol === 'seedance' ? '即梦 火山方舟 Seedance' : undefined,
+      c.protocol === 'happywan' ? '阿里云百炼 HappyWan' : undefined,
       c.model,
       c.protocol,
       c.base,
@@ -452,6 +456,14 @@ export function ShotChoice({ shot, state, health, changed, busy, manage, cancel,
                               <b>{c.protocol === 'xyq' ? t('积分', 'Credits') : t('外部', 'External')}</b>
                             )}
                           </strong>
+                          {c.personal && (
+                            <small>
+                              {t('个人账号', 'My account')} ·{' '}
+                              {c.source === 'account'
+                                ? t('平台返回', 'Platform list')
+                                : t('内置目录', 'Built-in list')}
+                            </small>
+                          )}
                           <small title={line}>{line}</small>
                         </span>
                         {choice === c.id && <Check />}

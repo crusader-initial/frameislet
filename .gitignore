@@ -15,6 +15,7 @@ coverage/
 !.env.team.example
 .frameislet-accounts.json*
 .frameislet-video-choice.json*
+.frameislet-video-accounts.json*
 shares.json*
 .npmrc
 .h3-settings.json*

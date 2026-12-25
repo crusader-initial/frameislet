@@ -32,9 +32,27 @@
 - 480p 使用 8 步，960p 在同一阶段后增加 3 步放大精修，支持 4–15 秒、24 fps。竖屏尺寸分别为 480×832 和 960×1664。画布提交缩放到模型适用尺寸的工作流，参考文件原样上传。已生成的版本会保留。服务端可能保留输入、输出和提示词元数据，导出前请核对隐私要求。
 - 若收到提交超时，请先按已有任务编号恢复跟踪。不要重复提交。服务重启、队列或历史被清理之后可能无法找回原结果。
 
+## 个人视频账号
+
+1.26.0 起，点顶栏或视频卡的模型名 → **我的账号**，选择平台，填写账号名称和密钥本身，省略 `Bearer`。点「预览模型」核对，再点「绑定并同步」。返回模型列表，选中账号下的模型并确认。同步不提交生成，同一账号下的多个型号或模式共用一份凭据。
+
+| 提供方与来源 | 同步范围 | 使用说明 |
+| --- | --- | --- |
+| [小云雀](https://github.com/Pippit-dev/cli/blob/main/skills/xyq-nest-skill/commands/model.md) | 实时查询 Seedance 2.0、Fast、Mini、Mini Lite 和 2.5 | [获取 Access Key](https://www.xiaoyunque.com/cli)，选个人或已加入的团队空间，核对余额。换扣费空间请另加账号 |
+| [阿里云百炼](https://help.aliyun.com/zh/model-studio/list-models) | 实时查询 HappyWan、Prime、Prime US | 填业务空间 ID、地域及对应 Key。Prime US 仅限弗吉尼亚 |
+| [火山方舟](https://docs.volcengine.com/docs/ark/models-api?lang=zh) | 实时查询 Seedance 2.0 标准、Fast 和 Mini | 使用方舟 API Key，费用按方舟结算。即梦会员额度不适用 |
+| [硅基流动](https://docs.siliconflow.cn/docs/api/models-get) | 实时查询托管的 MiniMax H3 | 使用中国站的 API Key |
+| [WaveSpeed](https://wavespeed.ai/docs/list-models) | 实时查询 InfiniteTalk Fast 与 LongCat Avatar 1.6 | 每种模型分别列出单人、双人模式 |
+| [MiniMax 海螺](https://platform.minimax.cn/docs/api-reference/video-generation-i2v) | 内置 Hailuo 2.3 标准和 Fast | 中国站开放平台的 API Key，当前适配首帧图生视频 |
+| [LTX 云服务](https://docs.ltx.io/authentication) | 内置 LTX-2.5 Fast | 同一模型分音频驱动和图生视频两种模式。自部署 MSR V2 另配 ComfyUI |
+
+实时查询只保留[画布已适配的型号和模式](../shared/videoAccounts.mjs)。平台可能列出公共目录，实际调用还取决于账号、地域、权限、余额和素材审核。查询失败时请检查密钥与网络，排除问题后点「同步模型」。内置目录仅校验配置格式，未向平台验证密钥或权限。
+
+账号仅在自己的工作区可用。其他工作区需要单独绑定，团队共用服务继续走管理员维护的「团队连接」。个人账号可以在「编辑账号」中更换密钥。移除账号会保留已有成片，相关镜头需要重新选择模型。
+
 ## 云端视频模型
 
-从画布顶栏的模型名称进入「管理连接」。团队模式下由管理员配置。预设提供官方服务地址、模型 ID 和轮询间隔，HappyWan 还需填写业务空间和地域，选择所需档位后粘贴对应平台的 API Key，不带 Bearer 前缀。先点「检查配置」，再保存。检查只验证固定地址、支持的模型和密钥格式，不验证权限、余额或网络。可为多个档位分别命名，例如「方舟标准」和「方舟快速」。
+已有独立连接仍可使用。个人版在「管理连接」维护，团队版由管理员从「团队连接」维护。内置预设提供官方地址、模型 ID 和轮询间隔，可为不同档位分别命名。多数预设的「检查配置」仅验证地址、型号和密钥格式。
 
 | 内置预设和接口文档 | 本版接入的模式 | 参数 |
 | --- | --- | --- |
@@ -48,7 +66,7 @@
 
 ### HappyWan 与 Seedance 混合参考
 
-1. 在模型选择器点「配置 Key」。使用 [百炼控制台](https://bailian.console.aliyun.com/) 的业务空间 ID 和同地域密钥，或填写 [火山方舟](https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey) 的密钥。百炼自动生成 `https://{WorkspaceId}.{region}.maas.aliyuncs.com`，不要粘贴整个域名。更换地域或业务空间需要重新填写密钥。仅弗吉尼亚可选择 `happywan-prime-us`。请按控制台实际授权选择模型。
+1. 打开「我的账号」选择平台。使用 [百炼控制台](https://bailian.console.aliyun.com/) 的业务空间 ID 和同地域密钥，或填写 [火山方舟](https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey) 的密钥。百炼自动生成 `https://{WorkspaceId}.{region}.maas.aliyuncs.com`，不要粘贴整个域名。更换地域或业务空间需要重新填写密钥。仅弗吉尼亚可选择 `happywan-prime-us`。请按控制台实际授权选择模型。
 2. 保存后回到顶栏选模型。可不接素材，或把图像、视频、音频连到生成卡。两种协议在画布中最多使用 12 份参考，其中最多 9 张图、3 段视频和 3 段音频。视频用 MP4 或 MOV，单段最多 15 MiB，音频用 WAV 或 MP3，单段最多 15 MB。音视频单段 2–15 秒，每类合计最多 15 秒。音频须搭配图像或视频。连接音频参考时启用有声输出，其余默认无声。单独一张图用作首帧，与其他媒体一起使用时改作参考图。
 3. 点「查看上下文」。方舟视频需要绑定同一视频的 `asset://` 素材 ID 或公开 HTTPS 直链。若使用刚生成的上游视频，请先完成上游生成和绑定，再提交下游。百炼优先用已绑定的直链，北京与新加坡也可在确认外发后[临时上传](https://help.aliyun.com/zh/model-studio/get-temporary-file-url)，临时地址有效 48 小时，提交失败也可能已上传。其他地域需绑定直链。生产或高并发场景应按服务商建议使用自有存储。
 4. 绑定地址按用户、素材、平台保存，影响该用户所有画布。只接受无账号、无查询参数和片段的公开 HTTPS 直链。帧屿不会访问该链接，服务商会读取它。请核对内容和时长，勿使用敏感素材。绑定不随工程包或共享视图移交。可以点「解绑」移除。
@@ -58,8 +76,8 @@
 
 ### 对白镜头的快速配置
 
-1. 在顶栏点模型名称，在「添加云端模型」中点「配置 Key」。从 [WaveSpeed](https://wavespeed.ai/accesskey) 或 [LTX Console](https://console.ltx.io/) 创建密钥。两个平台分别结算。可以先保存配置，生成前再确认平台余额和模型权限。
-2. 勾选用本次密钥一次添加同平台模型。系统只补齐缺少的连接，保留已存密钥、原默认连接和其他用户的选择。每个新增连接单独保存一份密钥，轮换或撤销时请逐项更新。详情见[安全说明](../SECURITY.md)。远程管理请使用 HTTPS。
+1. 从 [WaveSpeed](https://wavespeed.ai/accesskey) 或 [LTX Console](https://console.ltx.io/) 创建密钥。两个平台分别结算。打开「我的账号」，选择对应平台。
+2. 填好账号名称和密钥，绑定并同步后返回模型列表。选择单人、双人、音频驱动或图生视频等适合该镜头的模式。原有独立连接继续使用各自保存的密钥，轮换时需分别更新。[安全说明](../SECURITY.md#个人视频账号)
 3. 保存后回画布选模型。单人连接一张图和一段音频。Multi 连接一张左右两人同框的图，第一段音频驱动左侧，第二段驱动右侧，先左后右。按画布连线顺序为音频编号，可在「核对上下文」里复核。双音轨不会合成两个独立人像。
 4. 音频支持 WAV、MP3，每段 2–15 秒，合计不超过 15 秒。音频驱动时保留草稿时长，只用音频长度预估。WaveSpeed 对每轨分别向上取整后相加，每次至少计 3 秒。比如 3.45 秒和 2.10 秒两段音频，合计 5.55 秒，预估按 7 秒计。价格为预设参考值，实际扣款、余额和可用模型以平台为准。
 
@@ -69,7 +87,7 @@ WaveSpeed 先将图片和声音上传到其[素材服务](https://wavespeed.ai/d
 
 参考图支持 PNG、JPEG、WebP，每张小于 20 MiB。音频每段最多 15 MiB，总素材每次合计不超过 32 MiB。LTX 另有内嵌大小限制。提示词上限通常为 2000 字符，LTX 为 5000 字符，HappyWan 为 25000 字符。云端预设不发送本地推理步数，支持种子时限定在 0 至 2147483647。切换模型保留草稿，原来不受支持的引用或时长请在预检中调整。帧屿不会将内网素材放到公开图床。
 
-向团队开放时勾选「允许团队成员选择此模型」，可保留原默认模型。返回画布，点击顶栏或生成卡上的模型名称，选择并确认。先用允许外发的素材测试一条，再批量生成。提交时会提示接收方、数量和可能产生的费用。团队共享配置的供应商账户，建议在平台侧设置消费额度。
+管理员在「团队连接」中向团队开放时勾选「允许团队成员选择此模型」，可保留原默认模型。返回画布，点击顶栏或生成卡上的模型名称，选择并确认。先用允许外发的素材测试一条，再批量生成。提交时会提示接收方、数量和可能产生的费用。共用连接会使用同一供应商账户，建议在平台侧设置消费额度。
 
 云端提交、轮询与成片下载由[服务端](../server/cloudVideo.mjs)完成。API 和成片域名均需能从应用服务器访问。只接受指定域名直接返回的 MP4，大小上限 512 MiB。若服务商更换下载域名、返回重定向或签名失效，保留原任务编号，优先尝试重新下载或到服务商控制台取回，避免重复计费。请勿把临时签名链接贴进工单。
 
@@ -228,13 +246,17 @@ FrameIslet JSON 支持 1 到 4 张 PNG、JPEG 或 WebP 图片，原文件合计�
 2. 在 [server/adapters.mjs](../server/adapters.mjs) 使用相同 ID 注册构建请求的方法。凭据、超时、轮询和下载由 [server/h3.mjs](../server/h3.mjs) 处理。不同状态结构或下载路径需要在服务端增加相应的归一化逻辑。
 3. 同一描述对象上的 `help`、`badge` 和 `preview` 分别提供设置说明、节点标签和请求预览。为 [tests/adapters.test.mjs](../tests/adapters.test.mjs) 添加端到端模拟，运行 `npm test` 和 `npm run build`。新增源码还需加入 [scripts/release.mjs](../scripts/release.mjs) 的公开文件清单。
 
-只连接可信服务。跨主机请使用 HTTPS。不要在地址中填写密钥。视频和图像密钥分别保存在本机数据目录的 `.h3-settings.json`、`.image-settings.json`，权限为 0600，本机文件未加密。图像任务记录位于 `image-jobs/`，仅保存输入摘要、状态及素材引用。请保护整个数据目录，不要提交到仓库。图像连接从不继承视频密钥。变更地址或视频协议时需按需重新配置密钥。
+只连接可信服务。跨主机请使用 HTTPS。不要在地址中填写密钥。独立视频连接、个人视频账号和图像连接分别保存在服务端的 `.h3-settings.json`、`.frameislet-video-accounts.json`、`.image-settings.json`，文件权限为 `0600`，密钥为明文。图像任务记录位于 `image-jobs/`，仅保存输入摘要、状态及素材引用。请保护整个数据目录，不要提交到仓库。图像连接从不继承视频密钥。变更地址或视频协议时需按需重新配置密钥。
 
 ## English quick start
 
-Use **Choose a video model → Set up key** to add the four WaveSpeed or two LTX presets with one key per platform. Existing connections keep their original credentials. Select a saved model to use it. For Multi, connect one photo with two people and two voice clips in left-to-right speaking order. WaveSpeed retains uploads for seven days. See the pricing and input links above.
+Open the top bar or a shot’s model picker and choose **My accounts**. Enter a provider key and select **Preview models**, then **Connect & sync**. Use **Sync models** to refresh an existing account. Personal accounts remain in the owner’s workspace. Shared connections stay under **Team settings** for admins. Use HTTPS and protect the workspace and backups. Personal keys are stored in plain text with file mode `0600`.
 
-Open **Choose a video model → Manage** for other presets. Seedance 2.0, Hailuo 2.3 and SiliconFlow H3 use separate API keys and fixed HTTPS origins. Checks are local. Rendering sends prompts and selected media to the provider and can incur charges. SiliconFlow support for inline images needs live verification. For other hosted models choose a compatible gateway, mark paid or external connections and enable team availability if needed. Each user selects a model for their own workspace.
+FrameIslet filters live catalogs from [Xiaoyunque](https://github.com/Pippit-dev/cli/blob/main/skills/xyq-nest-skill/commands/model.md), [Alibaba Cloud](https://help.aliyun.com/zh/model-studio/list-models), [Volcengine Ark](https://docs.volcengine.com/docs/ark/models-api?lang=en), [SiliconFlow](https://docs.siliconflow.cn/docs/api/models-get) and [WaveSpeed](https://wavespeed.ai/docs/list-models) to the supported modes. Hailuo and LTX use built-in lists without validating the key online. Check provider access and credit limits before rendering.
+
+One WaveSpeed account can offer four presets. Multi uses a photo of two people and two voice clips in left-to-right speaking order. LTX Fast offers image-to-video and audio-to-video. WaveSpeed retains uploads for seven days. See the pricing and input links above.
+
+Use **Manage** or **Team settings** for existing independent connections. Seedance 2.0, Hailuo 2.3 and SiliconFlow H3 use separate API keys and fixed HTTPS origins. Rendering sends prompts and selected media to the provider and can incur charges. SiliconFlow support for inline images needs live verification. For other hosted models choose a compatible gateway, mark paid or external connections and enable team availability if needed. Each user selects a model for their own workspace.
 
 Run `npm run demo` followed by `node scripts/mock-video.mjs`. In a second terminal, start the app with `npm run dev`. Add a video connection using **FrameIslet JSON**, base `http://127.0.0.1:4389`, model `demo-video` and a blank key. In the image tab enable the same base with model `demo-image` and no key. Test image generation, connect the result to a video node, enter a prompt and render. The local mock always returns sample media. Switch back to your own connections after the test.
 

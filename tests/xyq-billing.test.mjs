@@ -61,7 +61,10 @@ test('个人积分不可开放、设为团队默认或借用他人的密钥，�
   assert.throws(() => settings.xyqDraft({ profileId: id }, second), { status: 403 })
   assert.throws(() => settings.config({ profileId: id }, second), { status: 403 })
   assert.throws(() => settings.remove({ id }, second), { status: 403 })
-  assert.equal(settings.profiles(second).items.length, 1)
+  assert.deepEqual(
+    settings.profiles(second).items.map((p) => p.protocol || 'h3'),
+    ['h3', 'ltx-msr'],
+  )
   for (const [manage, user] of [
     [true, second],
     [false, owner],
@@ -486,4 +489,54 @@ test('混合协议队列使用独立请求格式、空间与密钥，并核对�
       assert.equal(scope, teamId)
     }
   }
+})
+
+test('普通成员个人账号发现模型、固定扣费空间、生成回填和对账，管理员无权复用', async (t) => {
+  const { admin, member, state } = await fixture(t)
+  const account = {
+    provider: 'xyq',
+    teamId,
+    key,
+    name: '我的创作组',
+    revision: (await member('video-accounts')).revision,
+  }
+  const spaces = await member('video-accounts/spaces', { key })
+  assert.deepEqual(
+    spaces.items.map((s) => s.id),
+    ['0', teamId],
+  )
+  const saved = await member('video-accounts/save', account)
+  const [own] = saved.items
+  const [{ id }] = own.models
+  assert.equal(own.source, 'account')
+  assert.equal(own.balance, 160)
+  assert.equal(own.teamName, '创作团队')
+  assert.equal(state.submissions, 0)
+  assert.equal(state.uploads, 0)
+  const scene = await member('state')
+  const { connection } = await member('video-choice', { id, revision: scene.connection.revision })
+  assert.equal(connection.accountId, own.id)
+  assert.equal((await member('xyq/balance')).balance, 160)
+  await admin('xyq/balance?profileId=' + id, undefined, 409)
+  const graph = scene.graph
+  const nodeId = graph.nodes.find((n) => n.data.kind === 'generate').id
+  const body = { id: randomUUID(), projectId: graph.id, revision: graph.revision, nodeId, connection }
+  await member('jobs', { ...body, connection: { ...connection, teamId: '0' } }, 409)
+  assert.equal(state.submissions, 0)
+  const started = await member('jobs', body)
+  assert.equal(started.personal, true)
+  const complete = await until(async () => {
+    const data = await member('state')
+    const run = data.runs.find((r) => r.id === body.id)
+    return run?.status === 'completed' && data.assets.find((a) => a.id === run.assetId)
+  })
+  assert.equal(complete.name, 'render-' + body.id + '.mp4')
+  assert.equal(state.submissions, 1)
+  assert.equal(state.uploads, 2)
+  state.ledger = true
+  assert.equal((await member('xyq/receipt', { id: body.id })).deducted, 60)
+  await admin('xyq/receipt', { id: body.id }, 404)
+  assert.deepEqual((await admin('video-accounts')).items, [])
+  assert.ok(state.requests.every((r) => r.auth === 'Bearer ' + key))
+  assert.equal(state.requests.find((r) => r.endpoint === 'submit_run').scope, teamId)
 })

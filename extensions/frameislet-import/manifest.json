@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "帧屿 · 画布迁移助手",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "在本机整理小云雀、LibTV 当前可见的分镜和素材，预览后导出帧屿通用迁移包。",
   "minimum_chrome_version": "109",
   "action": { "default_title": "在帧屿迁移助手中整理当前画布" },

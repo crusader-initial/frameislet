@@ -69,7 +69,7 @@ function inlineSize(type, url) {
 export async function prepareHappyWan(
   { body, videos = [] },
   { base, key, model },
-  { send, read, httpError },
+  { send, read, httpError, checkAccess },
   ms,
 ) {
   const { region } = parseHappyBase(base)
@@ -110,6 +110,7 @@ export async function prepareHappyWan(
   if (!pending.length) return body
   const api = policyOrigins[region] + '/api/v1/uploads?action=getPolicy&model=' + encodeURIComponent(model)
   for (const { item, video } of pending) {
+    checkAccess()
     const response = await send(
       api,
       {
@@ -122,6 +123,7 @@ export async function prepareHappyWan(
     if (!response.ok) throw httpError(response, false)
     const { host, form, object } = uploadForm(JSON.parse(bytes.toString()).data, region, video, key)
     // Never send the API key to OSS. The policy is a single-purpose credential.
+    checkAccess()
     const upload = await send(host, { method: 'POST', body: form }, ms)
     await upload.body?.cancel().catch(() => {})
     if (upload.status !== 200) throw httpError(upload, false)

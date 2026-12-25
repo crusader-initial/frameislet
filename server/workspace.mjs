@@ -14,6 +14,7 @@ import { createStore, fail } from './store.mjs'
 import { createClient, createH3, pending } from './h3.mjs'
 import { withRenderTiming } from '../shared/renderTiming.mjs'
 import { createImages } from './images.mjs'
+import { createPersonalVideos } from './personalVideos.mjs'
 
 function savedChoice(file) {
   try {
@@ -36,6 +37,7 @@ export function createWorkspace(root, userId, hub) {
   const { settings } = hub
   const lane = hub.dispatch?.workspace(userId, store)
   const images = createImages(root, store, hub.configRoot, lane)
+  const accounts = createPersonalVideos(root, { jobs: () => store.jobs.rows, userId })
   const choiceFile = join(root, '.frameislet-video-choice.json')
   let selectedId = savedChoice(choiceFile)
   function remember(id) {
@@ -51,7 +53,17 @@ export function createWorkspace(root, userId, hub) {
       rmSync(temp, { force: true })
     }
   }
-  const describe = (stamp) => settings.forWorkspace(selectedId, !lane || hub.isAdmin(userId), stamp, userId)
+  function describe(stamp) {
+    const team = settings.forWorkspace(selectedId, !lane || hub.isAdmin(userId), stamp, userId)
+    const { view } = team
+    const { revision } = view.connection
+    view.videoChoices.items.push(...accounts.connections(revision))
+    const own = accounts.resolve(selectedId, revision)
+    if (!own) return team
+    delete view.videoChoices.unavailable
+    view.connection = own.config.connection
+    return { view, config: own.config, summary: { ...own.summary, connection: view.connection } }
+  }
   const revoked = '原模型连接已不可用，请重新选择模型后再生成。未向其他服务发送素材。'
   let h3, queue, pollInterval, selection
   const clientById = new Map()
@@ -66,6 +78,8 @@ export function createWorkspace(root, userId, hub) {
     const { connection } = selection.view
     if (!visible(id)) fail(revoked, 409)
     if (connection.id === id) return selection.config
+    const own = accounts.resolve(id, connection.revision)
+    if (own) return own.config
     const choice = settings.forWorkspace(id, !lane || hub.isAdmin(userId), connection.revision, userId)
     if (choice.view.videoChoices.unavailable || choice.view.connection.id !== id) fail(revoked, 409)
     return choice.config
@@ -155,6 +169,22 @@ export function createWorkspace(root, userId, hub) {
     res.json({ ...result, connection: engine.connection })
   })
   app.get('/api/settings', (req, res) => res.json(selection.summary))
+  // Personal accounts belong to this authenticated workspace, including for
+  // admins. They can only use the built-in providers, never custom endpoints.
+  app.get('/api/video-accounts', (req, res) => res.json(accounts.list()))
+  for (const action of ['spaces', 'preview', 'save', 'remove']) {
+    app.post('/api/video-accounts/' + action, async (req, res) => {
+      const edit = action === 'save' || action === 'remove'
+      const guard = () => {
+        hub.checkUser(req)
+        if (edit && queue.busy()) fail('请等自己的视频任务和队列结束后再修改个人账号', 409)
+      }
+      const data = await accounts[action](req.body, guard)
+      if (edit) connect(randomUUID())
+      hub.checkUser(req)
+      res.json(data)
+    })
+  }
   app.get('/api/video-choice', (req, res) => res.json(selection.view))
   app.post('/api/video-choice', (req, res) => {
     const { id, revision } = req.body || {}

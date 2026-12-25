@@ -140,6 +140,7 @@ export function createShares(root, accounts, workspace, settings) {
           videoId,
           endpoint,
           profileId,
+          personal,
           error,
           billingId,
           teamId,
@@ -147,9 +148,22 @@ export function createShares(root, accounts, workspace, settings) {
           credits,
           estimatedCost,
           ...run
-        }) => run,
+        }) => {
+          if (!run.input?.files) return run
+          return {
+            ...run,
+            input: { ...run.input, files: run.input.files.map(({ mappingId, ...file }) => file) },
+          }
+        },
       ),
-      assets: assets.map((a) => linked(a, grant)),
+      assets: assets.map((a) => {
+        const asset = linked(a, grant)
+        const legacy =
+          a.generated && runs.find((r) => r.assetId === a.id && r.videoId && a.name === r.videoId + '.mp4')
+        if (!legacy) return asset
+        const title = 'render-' + legacy.id
+        return { ...asset, name: title + '.mp4', title }
+      }),
       queue: null,
     }
     if (!full) return res.json(activity)

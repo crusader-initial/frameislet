@@ -310,7 +310,8 @@ export function createH3(store, config = {}, lane, recover = store.jobs.rows) {
         })
         const buffer = await request(path + '/content', {}, true, 120000)
         if (closed) return
-        const asset = await store.addAsset(buffer, (xyq ? 'xyq-' + job.id : job.videoId) + '.mp4', true)
+        const file = job.personal ? 'render-' + job.id : xyq ? 'xyq-' + job.id : job.videoId
+        const asset = await store.addAsset(buffer, file + '.mp4', true)
         update(job, { status: 'completed', assetId: asset.id, error: '' })
       } else {
         if (!['queued', 'in_progress'].includes(data.status)) throw Error('未知任务状态 ' + data.status)
@@ -365,7 +366,7 @@ export function createH3(store, config = {}, lane, recover = store.jobs.rows) {
       if (closed) return
       lane?.assertEnabled()
       if (lane) store.checkQuota(1)
-      if (xyq || protocol === 'ltx-msr') {
+      if (providerFor(protocol) || protocol === 'ltx-msr') {
         // Uploading multiple files takes time. Check access again immediately
         // before the paid call, including when the user was disabled mid-upload.
         init.assertEnabled = () => {
@@ -477,6 +478,7 @@ export function createH3(store, config = {}, lane, recover = store.jobs.rows) {
       endpoint: base,
       protocol,
       profileId: connection?.id,
+      ...(connection?.personal && { personal: true }),
       ...(xyq && { teamId, teamName, billingId }),
       estimatedCost: dispatchCost({ protocol, base, model }, input, assets),
       queueId: batch?.id,
@@ -503,10 +505,17 @@ export function createH3(store, config = {}, lane, recover = store.jobs.rows) {
       )
     return job
   }
-  function endTracking({ id, projectId, confirmed } = {}) {
+  function endTracking({ id, projectId, confirmed, confirmedVideoId } = {}) {
     const job = jobs.rows.find((j) => j.id === id && j.projectId === projectId)
-    if (confirmed !== true || !job || job.status !== 'uncertain' || job.videoId || job.remoteComplete)
-      fail('仅可在核对后结束没有远端 ID 的待核对任务', 409)
+    const unknown = job?.status === 'uncertain' && !job.videoId && !job.remoteComplete
+    // A revoked personal key may make remote recovery impossible. Require
+    // confirmation of this exact run before releasing the credential lock.
+    const abandoned =
+      job?.personal &&
+      job.videoId &&
+      confirmedVideoId === job.videoId &&
+      ['paused', 'uncertain', 'download_failed'].includes(job.status)
+    if (confirmed !== true || (!unknown && !abandoned)) fail('请先核对任务状态和编号，再结束本机跟踪', 409)
     update(job, { status: 'tracking_ended' })
     return job
   }

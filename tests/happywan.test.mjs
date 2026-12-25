@@ -212,7 +212,7 @@ test('视频绑定变更后，等待中的任务不能改为上传本地视频�
   }
 })
 
-test('HappyWan · 团队队列中的未绑定视频可在取得执行名额后上传，任务记录不留临时地址', async (t) => {
+async function teamRender(t, revokeAfter) {
   const { config, policy, upload, create, query, sample } = fixture(t)
   const project = { ...template({ files: ['motion.mp4'], prompt: '纸船' }), revision: 1 }
   const rows = [],
@@ -238,7 +238,9 @@ test('HappyWan · 团队队列中的未绑定视频可在取得执行名额后�
     },
     { ...config, interval: 2 },
     {
-      assertEnabled() {},
+      assertEnabled() {
+        if (calls.length >= revokeAfter) throw Error('账号已停用 ' + config.key)
+      },
       enqueue(job, run) {
         begin = run
       },
@@ -268,14 +270,29 @@ test('HappyWan · 团队队列中的未绑定视频可在取得执行名额后�
   assert.equal(calls.length, 0)
   begin()
   for (let i = 0; i < 200 && service.active(); i++) await sleep(5)
-  assert.equal(job.status, 'completed', job.error)
-  assert.deepEqual(calls, [upload, policy.upload_host, create, query, download])
   assert.ok(
     saved.every(
       (row) =>
         ![config.key, 'oss://', policy.policy, policy.signature, download].some((v) => row.includes(v)),
     ),
   )
+  return { job, calls, upload, host: policy.upload_host, create, query }
+}
+
+test('HappyWan · 授权或上传期间停用成员，终止后续上传及计费提交', async (t) => {
+  for (const revokeAfter of [1, 2]) {
+    const { job, calls, upload, host } = await teamRender(t, revokeAfter)
+    assert.equal(job.status, 'failed')
+    assert.equal(job.videoId, undefined)
+    assert.match(job.error, /权限已变更，未提交生成/)
+    assert.deepEqual(calls, [upload, host].slice(0, revokeAfter))
+  }
+})
+
+test('HappyWan · 已提交的团队任务在停用后仍查询、下载，任务记录不留临时地址', async (t) => {
+  const { job, calls, upload, host, create, query } = await teamRender(t, 3)
+  assert.equal(job.status, 'completed', job.error)
+  assert.deepEqual(calls, [upload, host, create, query, download])
 })
 
 test('HappyWan · 不可信上传策略、OSS 拒绝、上传超时均不提交生成，日志不带凭证', async (t) => {

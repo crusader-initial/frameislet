@@ -10,7 +10,8 @@
   <body>
     <header>
       <div class="wrap mast">
-        <strong><span class="brand">帧</span>帧屿 <small>FrameIslet</small></strong
+        <strong
+          ><span class="brand">帧</span>帧屿 <small>迁移助手 <span id="version"></span></small></strong
         ><span>本机整理 · 不自动上传</span>
       </div>
     </header>
@@ -46,16 +47,24 @@
               multiple
             />
           </div>
-          <div class="smallrow">
+          <div class="filters" id="filters" role="group" aria-label="按卡片类型筛选">
+            <button data-kind="all" aria-pressed="true">全部 <b>0</b></button>
+            <button data-kind="shot" aria-pressed="false">镜头 <b>0</b></button>
+            <button data-kind="text" aria-pressed="false">文本 <b>0</b></button>
+            <button data-kind="media" aria-pressed="false">素材 <b>0</b></button>
+            <button data-kind="missing" aria-pressed="false">待补文件 <b>0</b></button>
+          </div>
+          <div class="smallrow selection">
             <span id="count">0 张卡片</span><button id="all">全选当前</button
             ><button id="none">取消当前</button>
           </div>
           <div id="cards"></div>
           <div id="empty">
             <b>从原画布开始</b>
-            <p>
+            <p id="emptyHint">
               将需要的卡片移入源页面的可见范围，再点「读取可见卡片」。也可以在源页面选中文字，或在这里手动添加。
             </p>
+            <button id="clearFilter" hidden>清除筛选</button>
           </div>
         </section>
         <aside>
@@ -63,15 +72,31 @@
             <h2>导出预览</h2>
             <label>画布名称<input id="name" maxlength="95" value="迁移画布" /></label>
             <dl id="summary"></dl>
-            <p>仅导出勾选内容。按列表顺序排列镜头、参考与版本。识别不到时，时长和画幅默认 5 秒、9:16。</p>
-            <label class="check"><input type="checkbox" id="position" />保留屏幕位置（缩放后可能重叠）</label>
+            <p id="quality" hidden></p>
+            <p id="nextStep" hidden></p>
             <button id="read" disabled>读取勾选的页面素材</button>
             <p>
-              只尝试匿名读取当前页面可见的同源素材，每份最多 16 MiB。跨域、需登录或过大的素材请补本地原件。
+              点击后才读取当前可见的同源媒体及小云雀允许匿名跨域读取的图片。每份最多 16
+              MiB，图片可能是预览尺寸。
             </p>
-            <div class="warn">
-              未渲染内容、连线、分组和历史版本需要手动核对或补充。导出前请检查是否包含不宜分享的内容。
-            </div>
+            <button id="match" disabled>按名称补文件</button>
+            <input
+              hidden
+              id="matchFiles"
+              type="file"
+              accept=".png,.jpg,.jpeg,.webp,.mp4,.mov,.mp3,.wav"
+              multiple
+            />
+            <p>
+              可多选本地原件。按素材名称匹配勾选的待补文件，原片也可命名为 K01_V0.mp4 或
+              K01_原片.mp4。已有文件会保留。
+            </p>
+            <details id="matchReport" hidden>
+              <summary id="matchLabel"></summary>
+              <ul id="matchList"></ul>
+            </details>
+            <p>按列表顺序导出全部勾选内容。请核对连线、分组和历史版本。未识别的时长和画幅默认 5 秒、9:16。</p>
+            <label class="check"><input type="checkbox" id="position" />保留屏幕位置（缩放后可能重叠）</label>
             <label class="check" id="acceptWrap" hidden
               ><input type="checkbox" id="accept" />允许缺失素材仅保留占位名称</label
             >

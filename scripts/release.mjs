@@ -7,6 +7,13 @@ import { zipSync, unzipSync } from 'fflate'
 
 // New source files require an explicit review. No globbing or Git history.
 export const paths = [
+  'shared/videoAccounts.mjs',
+  'server/videoDiscovery.mjs',
+  'server/personalVideos.mjs',
+  'src/PersonalVideos.tsx',
+  'src/personal-videos.css',
+  'tests/personal-videos.test.mjs',
+  'tests/video-discovery.test.mjs',
   'shared/profileLimits.mjs',
   'shared/videoModes.mjs',
   'shared/videoRoles.mjs',

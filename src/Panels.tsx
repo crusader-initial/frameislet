@@ -697,7 +697,12 @@ function Version({
     if (ending) return
     end(true)
     try {
-      await api('jobs/end-tracking', { id: run.id, projectId: graph.id, confirmed: true })
+      await api('jobs/end-tracking', {
+        id: run.id,
+        projectId: graph.id,
+        confirmed: true,
+        ...(run.personal && run.videoId && { confirmedVideoId: run.videoId }),
+      })
       await refreshAssets()
       notify(
         t(
@@ -811,9 +816,17 @@ function Version({
               </button>
             </>
           )}
-          {run.status === 'uncertain' && !run.videoId && (
+          {((run.status === 'uncertain' && !run.videoId) || (run.personal && run.videoId)) && (
             <details>
               <summary>{t('结束本机跟踪', 'End local tracking')}</summary>
+              {run.personal && run.videoId && (
+                <p>
+                  {t(
+                    '若旧密钥已失效，请先到平台核对任务和费用，保存所需成片。结束跟踪后才能更换账号密钥或移除账号。',
+                    'If the old key has expired, check the job and charges on the provider site and save your video before ending tracking and replacing the key.',
+                  )}
+                </p>
+              )}
               <p>
                 {t(
                   '请先在服务端确认未受理，或确认不再追踪。结束后保留本机历史，不会取消远端任务或自动重提。此记录将不能再恢复查询。',

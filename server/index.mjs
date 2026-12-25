@@ -155,7 +155,8 @@ if (team) {
       const limitBytes = hub.quotaMiB(entry.id) * 1024 ** 2 || null
       entry.channels = channelCosts(
         (store?.jobs.rows || []).filter(
-          (row) => row.protocol !== 'xyq' || row.teamId !== '0' || entry.id === req.user.id,
+          (row) =>
+            entry.id === req.user.id || (!row.personal && (row.protocol !== 'xyq' || row.teamId !== '0')),
         ),
       )
       entry.quota = store?.quota() || { usedBytes: 0, limitBytes, availableBytes: limitBytes }
@@ -215,6 +216,7 @@ if (process.argv.includes('--dev')) {
     '**/*.{crt,pem,key,p12}',
     '**/.h3-settings.json*',
     '**/.frameislet-video-choice.json*',
+    '**/.frameislet-video-accounts.json*',
     '**/.image-settings.json*',
     '**/image-jobs/**',
     '**/data/**',

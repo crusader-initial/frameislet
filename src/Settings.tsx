@@ -218,6 +218,12 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
   const activating = !personalOnly && !creating && !dirty && profiles?.activeId !== saved?.id
 
   function fill(value: Profile) {
+    if (
+      value.id === 'new' &&
+      isTeam &&
+      (!value.protocol || value.protocol === 'h3' || value.protocol === msr)
+    )
+      value = { ...value, teamVisible: true }
     received(undefined)
     setSaved(value)
     setSpace(value.teamId ? { id: value.teamId, name: value.teamName || '' } : undefined)
@@ -272,7 +278,8 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
     setProtocol(id)
     setCaps({})
     setSpace(undefined)
-    if (bulk || id === 'xyq') publish(false)
+    if (creating && isTeam) publish(id === 'h3' || id === msr)
+    else if (bulk || id === 'xyq') publish(false)
     setAddFamily(false)
     setDefault(false)
     setKey('')

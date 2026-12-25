@@ -290,6 +290,13 @@ test('同样的 HTTP 错误发生在轮询或下载时保护远端任务，明�
   assert.equal(job.pollCount, 1)
   assert.equal(job.acceptedAt, undefined)
   assert.throws(end, { status: 409 })
+  job.personal = true
+  assert.throws(end, { status: 409 })
+  const abandon = (confirmedVideoId) =>
+    h.endTracking({ projectId: 'scene', id: job.id, confirmed: true, confirmedVideoId })
+  assert.throws(() => abandon('different'), { status: 409 })
+  assert.equal(abandon(job.videoId).status, 'tracking_ended')
+  assert.throws(() => abandon(job.videoId), { status: 409 })
   assert.equal(state.posts, 1)
 })
 test('重做不自动结束未知提交，明确核对后仅结束本机跟踪并解锁旧连接', async (t) => {

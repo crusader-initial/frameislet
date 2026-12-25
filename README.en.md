@@ -6,17 +6,25 @@ FrameIslet is a local-first workspace for storyboards and AI video, with an opti
 
 For self-hosted LTX-2.5 with Licon MSR V2, add a ComfyUI connection in the video model picker. Use a base URL reachable by the FrameIslet server. The integration supports up to four subjects, one background, two optional voice references and 480p or 960p output. See the [adapter guide](docs/ADAPTERS.md).
 
+## Personal video accounts (1.26.0)
+
+Open the model picker on the top bar or a shot and choose **My accounts**. Select a provider, name the account, enter its key and choose **Preview models**. **Connect & sync** saves the supported models together. Return to the picker to choose one. Connecting an account keeps your current selection and starts no render.
+
+Xiaoyunque, Alibaba Cloud Model Studio, Volcengine Ark, SiliconFlow and WaveSpeed return live lists. FrameIslet shows only supported models. Hailuo and LTX Cloud use built-in presets without checking the key online. Listed models may still require access or credits. See the [provider guide](docs/ADAPTERS.md#english-quick-start).
+
+Team members and admins can each connect multiple accounts. A personal key works only in its owner's workspace. Sharing a board grants no permission to use that key. Existing shared connections remain available.
+
 ## Xiaoyunque credits and video usage (1.23)
 
 Keep H3 as the default for local previews and choose Xiaoyunque for another take on the same shot. FrameIslet uses the HTTP protocol of the [official CLI](https://github.com/Pippit-dev/cli) (`@pippit-dev/cli` 1.0.58). The server needs neither a CLI installation nor a browser session.
 
-1. Get an [Access Key](https://www.xiaoyunque.com/cli). Open the model menu and select **Seedance · 小云雀积分** under **Add cloud models**. Use **Manage** to add another connection.
-2. Select a model, enter the key and click **Load spaces**. Choose a personal or team space, review its balance and check that the model is listed. These checks do not render. Save the connection, return to the picker and click **Confirm**.
+1. Get an [Access Key](https://www.xiaoyunque.com/cli), open **My accounts** and choose Xiaoyunque.
+2. Enter the key. To use team credits, click **Find team spaces** and choose an authorized space. Preview the models and balance, connect the account and confirm your choice in the picker. Add another account to bill a different space.
 3. Review the billing space, task count and media before submitting. You can submit text alone or upload local images, video and audio as references. A single image is a reference.
 
 FrameIslet offers 4–15 second presets for Seedance 2.0, Fast, Mini, Mini Lite and 2.5 at 720p. Standard 2.0 and 2.5 also offer 1080p. Use up to 9 images, 3 videos and 3 audio clips within a combined limit of 12 references and 32 MiB. Model access and supported options depend on Xiaoyunque.
 
-In team mode, admins manage keys. A personal connection stays private to the admin who created it. To let members render and see the balance, choose an authorized Xiaoyunque team space and enable **Offer this model to team members**. The [model list](https://github.com/Pippit-dev/cli/blob/main/skills/xyq-nest-skill/commands/model.md) reflects the key owner's account. Xiaoyunque checks team permissions separately.
+For shared billing, an admin can use **Team settings** to configure an authorized Xiaoyunque team space and enable **Offer this model to team members**. The [model list](https://github.com/Pippit-dev/cli/blob/main/skills/xyq-nest-skill/commands/model.md) reflects the key owner’s account. Xiaoyunque checks team permissions separately.
 
 A warning appears below 100 credits. Each job checks the balance before upload and stops if it is unavailable or depleted. There is no advance quote. A positive balance may still fall short. Verify discounts and bonus credits on the provider statement.
 
@@ -38,13 +46,13 @@ Self-hosted profiles can restrict the supported inputs, durations, aspect ratios
 
 ## Dialogue and video models
 
-Choose a model at the top of the canvas and select **Set up key**. One [WaveSpeed key](https://wavespeed.ai/accesskey) can add all four InfiniteTalk Fast and LongCat Avatar 1.6 presets. A separate [LTX key](https://console.ltx.io/) adds LTX-2.5 Fast audio-to-video and image-to-video. Return to the picker after saving to choose a model. The existing default stays in place. Multi uses one image and two audio clips. The left person speaks first, then the right. Verify the estimated charge and destination before rendering.
+Open the model picker and select **My accounts**. One [WaveSpeed key](https://wavespeed.ai/accesskey) can add all four InfiniteTalk Fast and LongCat Avatar 1.6 presets. A separate [LTX key](https://console.ltx.io/) adds LTX-2.5 Fast audio-to-video and image-to-video. Return to the picker after saving to choose a model. The existing default stays in place. Multi uses one image and two audio clips. The left person speaks first, then the right. Verify the estimated charge and destination before rendering.
 
-In **Choose a video model → Manage**, add a preset with the provider’s API key or a compatible custom gateway. Team admins can offer individual connections to members while retaining the original default. Each member can follow that default or select a model for their own workspace. Checking settings never starts a render. A render may send media outside your network and incur charges. See [provider limits](docs/ADAPTERS.md).
+Use **Manage** in personal mode or **Team settings** as an admin for shared connections and compatible gateways. Team admins can offer individual connections to members while retaining the original default. Each member can follow that default or select a model for their own workspace. Checking settings never starts a render. A render may send media outside your network and incur charges. See [provider limits](docs/ADAPTERS.md).
 
 ## Updating an existing offline team server
 
-If you use the official Linux amd64 1.18.0 image, fetch and check out the v1.25.0 tag once it is released. Run `bash scripts/update.sh --check` from the repository root. Schedule downtime and wait for jobs and transfers to finish before running `bash scripts/update.sh`. The updater verifies the download, backs up the team volume, preserves Compose overrides and checks health. Automatic rollback stops if the new service may have changed the data. See [recovery and offline instructions](docs/UPGRADE.md).
+If you use the official Linux amd64 1.18.0 image, fetch and check out the v1.26.0 tag once it is released. Run `bash scripts/update.sh --check` from the repository root. Schedule downtime and wait for jobs and transfers to finish before running `bash scripts/update.sh`. The updater verifies the download, backs up the team volume, preserves Compose overrides and checks health. Automatic rollback stops if the new service may have changed the data. See [recovery and offline instructions](docs/UPGRADE.md).
 
 ## Import center (1.19)
 
@@ -55,6 +63,8 @@ Open your canvas menu → **Import center** to preview native projects, a CSV wi
 On Linux x86_64 with Docker Compose v2, run `bash scripts/team-offline.sh --check` from the v1.18.0 checkout to download the pinned GitHub Release, verify its SHA-256 checksum and test your setup. Then run `bash scripts/team-offline.sh` to start the team server. The bundle works without Docker Hub.
 
 For a source build, use one server process and a persistent Docker volume. Copy `.env.team.example` to `.env.team` and set the exact browser origin, the model endpoint reachable from the container and the host binding. Configure HTTPS using [this reverse proxy example](docs/nginx.team.conf). Run `bash scripts/team-start.sh` and enter the first admin password privately. See the [deployment guide](docs/TEAM.md) for configuration and backups. The regular Compose file still runs the personal edition. For native Node.js deployment, set `FRAMEISLET_BIND`, `PORT` and `H3_DATA` in `.env.team` and run `bash scripts/team-node.sh` after a production build.
+
+For fresh team deployments, `scripts/team-node.sh` and `compose.team.yaml` offer H3 by default and add a shared LTX-2.5 · MSR V2 connection. With no existing `.h3-settings.json`, `FRAMEISLET_LTX_URL` defaults to `http://127.0.0.1:18188` for native Node.js or `http://model-host:18188` for Docker. Set the actual ComfyUI gateway root in `.env.team` or use `FRAMEISLET_LTX_URL=` to skip LTX. Existing settings are preserved. Check both endpoints before use.
 
 Admins can manage accounts, revoke sessions and configure shared providers. Each account has its own workspace and may grant view or edit access to a project. Editors may update the canvas and upload references. The owner handles generation. Save conflicts require review. Jobs rotate between users with one slot by default. Usage measures tracked slot time, including transfers and polling. Account sessions expire after twelve hours or a server restart. Keep a single application instance per data volume.
 
@@ -149,8 +159,8 @@ Expand **Render time** in **History** for newly timed jobs. Polling affects the 
 
 ## Connections and privacy
 
-Open the model menu to test a connection before activating it. Each saved video connection specifies a protocol and base URL. Testing checks health and model discovery. It never renders a video. For the expected multipart fields see the [HTTP section](README.md#http-兼容范围).
+Open the model menu to test a connection before activating it. Each saved video connection specifies a protocol and base URL. Tests vary by provider and never render a video. For the expected multipart fields see the [HTTP section](README.md#http-兼容范围).
 
-The app stores projects, media, jobs and plain-text connection settings under the data directory. Keep that directory private. Do not expose the service to the public internet. A project archive includes previous successful takes, original references, notes, captions and prompts. Export just an MP4 to share a cut without its project history.
+The app stores projects, media, jobs and plain-text connection settings under the data directory. Personal provider keys are stored in the workspace file `.frameislet-video-accounts.json` in plain text with mode `0600`. Protect the directory and backups. Use HTTPS for remote access. Do not expose the service to the public internet. A project archive includes previous successful takes, original references, notes, captions and prompts. Export just an MP4 to share a cut without its project history.
 
 Run `npm test` for local tests with simulated inference. Use `npm run release:check`, `npm run release:source` and `npm run release:verify` to package the public source allowlist.

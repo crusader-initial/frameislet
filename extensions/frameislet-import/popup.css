@@ -32,6 +32,7 @@ header {
 .mast,
 .intro,
 .tools,
+.filters,
 .smallrow,
 .top,
 .check {
@@ -92,7 +93,7 @@ dt {
 }
 .layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 330px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 330px);
   gap: 26px;
   padding-bottom: 50px;
 }
@@ -108,7 +109,49 @@ dt {
 .panel,
 .row {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 13px;
+}
+#clearFilter {
+  margin-top: 12px;
+}
+.filters {
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 14px;
+}
+.filters button {
+  border-radius: 18px;
+  border-color: var(--line);
+  padding: 5px 12px;
+  font-size: 13px;
+}
+.filters button[aria-pressed='true'] {
+  background: #d9efe7;
+  border-color: #8dbfb3;
+  color: #064b40;
+}
+.filters b {
+  margin-left: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.filters .pending b,
+.waiting {
+  color: #875208;
+}
+.ready {
+  color: var(--brand);
+}
+#quality,
+.row small {
+  color: #52666b;
+  font-size: 13px;
+  line-height: 1.6;
+}
+#quality {
+  padding: 10px 12px;
+  background: #f0f6f4;
+  border-radius: 9px;
 }
 #empty {
   text-align: center;
@@ -268,6 +311,28 @@ dd {
   background: #d9efe7;
   color: #064b40;
 }
+#nextStep:not(.warn) {
+  color: var(--brand);
+}
+#matchReport {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+#matchReport summary {
+  color: var(--brand);
+  cursor: pointer;
+  font-weight: 600;
+}
+#matchList {
+  margin: 8px 0 0;
+  max-height: 175px;
+  overflow: auto;
+  padding-left: 20px;
+  color: var(--muted);
+}
+#matchList li + li {
+  margin-top: 5px;
+}
 #notice:empty,
 [hidden] {
   display: none !important;
@@ -276,8 +341,16 @@ dd {
   .layout {
     grid-template-columns: minmax(0, 1fr);
   }
+  aside {
+    display: contents;
+  }
+  aside .panel:first-child {
+    order: -1;
+    margin-bottom: 0;
+  }
   .intro,
   .tools,
+  .smallrow,
   .top {
     flex-wrap: wrap;
   }
@@ -289,6 +362,41 @@ dd {
   }
   .mast small {
     display: none;
+  }
+}
+@media (max-width: 510px) {
+  .wrap {
+    padding-inline: 12px;
+  }
+  .row,
+  .panel {
+    padding: 13px;
+  }
+  .tools,
+  .selection {
+    gap: 5px;
+  }
+  .tools button {
+    padding-inline: 8px;
+    flex-grow: 1;
+  }
+  .top input[type='text'],
+  .selection span {
+    order: 1;
+    flex-basis: 100%;
+  }
+  .top select,
+  .top b {
+    flex-grow: 1;
+  }
+  .smallrow span {
+    flex-basis: 130px;
+  }
+  #empty {
+    padding: 32px 14px;
+  }
+  .mast {
+    font-size: 11px;
   }
 }
 .smallrow span {

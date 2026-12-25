@@ -41,6 +41,7 @@ async function fixture(t, team = true) {
         PORT: '0',
         H3_DATA: root,
         FRAMEISLET_MODE: team ? 'team' : 'personal',
+        FRAMEISLET_LTX_URL: '',
         FRAMEISLET_ADMIN_PASSWORD: password,
         H3_BASE: local.base,
         H3_API_KEY: apiKeys[0],
@@ -593,4 +594,166 @@ test('镜头在建队后更换绑定时暂停，组合试片只走所选卡片�
   assert.equal(local.state.posts, 0)
   assert.equal(cloud.state.posts, 3)
   assert.ok((await admin.api('state')).runs.every((job) => job.nodeId === first && job.profileId === id))
+})
+
+test('全新团队无需配置即有两种自部署模型，可以显式跳过 LTX', (t) => {
+  for (const [value, expected] of [
+    [undefined, ['h3', 'ltx-msr']],
+    ['', ['h3']],
+  ]) {
+    const root = mkdtempSync(join(tmpdir(), 'frameislet-startup-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const settings = createSettings(root, { FRAMEISLET_MODE: 'team', FRAMEISLET_LTX_URL: value })
+    assert.deepEqual(
+      settings.forWorkspace('', false).view.videoChoices.items.map((i) => i.protocol),
+      expected,
+    )
+  }
+})
+
+test('新团队预置两个本地服务，LTX 独立授权，不会覆盖已有连接或重新开放', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'frameislet-defaults-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const env = {
+    FRAMEISLET_MODE: 'team',
+    H3_BASE: 'https://gateway.example.org',
+    H3_API_KEY: randomUUID(),
+    FRAMEISLET_LTX_URL: 'https://gateway.example.org/ltx/',
+  }
+  const s = createSettings(root, env)
+  const choices = (settings) => settings.forWorkspace('', false).view.videoChoices.items
+  const [h3, msr] = choices(s)
+  assert.deepEqual(
+    choices(s).map((p) => p.protocol),
+    ['h3', 'ltx-msr'],
+  )
+  assert.equal(h3.id, 'default')
+  assert.equal(msr.base, 'https://gateway.example.org/ltx')
+  assert.equal(s.forWorkspace(msr.id, false).config.key, '')
+  assert.equal(s.forWorkspace('', false).config.key, env.H3_API_KEY)
+  assert.ok(!readFileSync(join(root, '.h3-settings.json'), 'utf8').includes(env.H3_API_KEY))
+  assert.equal(choices(createSettings(root, env))[1].id, msr.id)
+  s.activate({ id: msr.id })
+  assert.equal(choices(s).length, 2)
+  s.reset({})
+  s.saveProfile({ ...msr, revision: undefined, teamVisible: false, activate: false })
+  assert.equal(choices(createSettings(root, env)).length, 1)
+  s.remove({ id: msr.id })
+  assert.equal(choices(createSettings(root, env)).length, 1)
+  assert.equal(createSettings(root, env).profiles().items.length, 1)
+})
+
+test('个人及已有团队不因新增启动预设而共享私有地址', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'frameislet-existing-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const env = { FRAMEISLET_LTX_URL: 'https://gateway.example.org/ltx' }
+  const personal = createSettings(root, env)
+  assert.equal(personal.profiles().items.length, 1)
+  const hidden = personal.saveProfile({
+    protocol: 'ltx-msr',
+    base: 'https://original.example.org',
+    name: 'Private',
+    teamVisible: false,
+    activate: false,
+  }).items[1]
+  const team = createSettings(root, { ...env, FRAMEISLET_MODE: 'team' })
+  assert.deepEqual(
+    team.profiles().items.map((p) => p.id),
+    ['default', hidden.id],
+  )
+  assert.equal(team.forWorkspace('', false).view.videoChoices.items.length, 1)
+})
+
+test('成员一次保存多个模型，账号、权限和选择在重启、分享与移除时保持隔离', async (t) => {
+  const { member, admin, apiKeys, local, cloud, restart, signIn } = await fixture(t)
+  const a = await member('alice')
+  const b = await member('bob')
+  const original = await a.api('state')
+  const unchanged = await b.api('video-choice')
+  const { revision } = await a.api('video-accounts')
+  const input = { revision, name: 'Alice studio', provider: 'ltx', key: apiKeys[2] }
+  const preview = await a.api('video-accounts/preview', input)
+  assert.equal(preview.source, 'catalog')
+  assert.equal(preview.models.length, 2)
+  assert.equal((await a.api('video-accounts')).items.length, 0)
+  for (const unexpected of [
+    { base: local.base },
+    { userId: b.user.id },
+    { teamVisible: true },
+    { protocol: 'h3' },
+    { model: 'override' },
+  ]) {
+    await a.api('video-accounts/save', { ...input, ...unexpected }, 400)
+  }
+  const saved = await a.api('video-accounts/save', input)
+  await a.api('video-accounts/save', input, 409)
+  const [account] = saved.items
+  const ids = account.models.map((m) => m.id)
+  assert.equal(new Set(ids).size, 2)
+  const view = await a.api('video-choice')
+  assert.equal(view.connection.id, 'default')
+  assert.notEqual(view.connection.revision, original.connection.revision)
+  const own = view.videoChoices.items.filter((i) => i.personal)
+  assert.deepEqual(
+    own.map((p) => p.id),
+    ids,
+  )
+  assert.ok(own.every((p) => p.accountId === account.id && p.accountName === input.name && p.external))
+  assert.deepEqual(await b.api('video-choice'), unchanged)
+  for (const stranger of [b, admin]) {
+    const other = await stranger.api('video-accounts')
+    assert.deepEqual(other.items, [])
+    assert.ok(!JSON.stringify(await stranger.api('state')).includes(input.name))
+    await choose(stranger, await stranger.api('video-choice'), ids[0], 403)
+    await stranger.api('video-accounts/remove', { id: account.id, revision: other.revision }, 404)
+    await stranger.api('health?profileId=' + ids[1], undefined, 409)
+  }
+  assert.equal((await admin.api('settings/profiles')).items.length, 1)
+  const grant = (
+    await a.api('team/shares', { projectId: original.graph.id, memberId: b.user.id, permission: 'edit' })
+  ).outgoing[0]
+  await b.api('video-accounts', undefined, 403, grant.id)
+  await b.api('video-accounts/save', input, 403, grant.id)
+  const selected = await choose(a, view, ids[1])
+  assert.equal(selected.connection.accountId, account.id)
+  assert.equal((await a.api('settings')).connection.id, ids[1])
+  assert.equal((await a.api('health?profileId=' + ids[0])).connection.id, ids[0])
+  assert.ok(!JSON.stringify(await b.api('state', undefined, 200, grant.id)).includes(account.id))
+  await restart()
+  const owner = await signIn('alice')
+  const latest = await owner.api('state')
+  assert.equal(latest.connection.id, ids[1])
+  const removed = await owner.api('video-accounts/remove', { id: account.id, revision: saved.revision })
+  assert.equal(removed.items.length, 0)
+  const after = await owner.api('video-choice')
+  assert.equal(after.videoChoices.unavailable, true)
+  assert.equal((await owner.api('health')).ok, false)
+  await owner.api('jobs', request(latest), 409)
+  assert.equal((await choose(owner, after, '')).connection.id, 'default')
+  assert.equal(local.state.posts + cloud.state.posts, 0)
+})
+
+test('个人视频账号只受本人的活跃任务约束', async (t) => {
+  const { member, local, apiKeys } = await fixture(t)
+  const a = await member('alice')
+  const b = await member('bob')
+  const connect = async (client, status = 200) =>
+    client.api(
+      'video-accounts/save',
+      {
+        provider: 'hailuo',
+        key: apiKeys[2],
+        name: 'Local',
+        revision: (await client.api('video-accounts')).revision,
+      },
+      status,
+    )
+  local.state.mode = 'waiting'
+  const scene = await a.api('state')
+  await a.api('jobs', request(scene))
+  await until(() => local.state.polls > 0)
+  await connect(a, 409)
+  assert.equal((await connect(b)).items[0].models.length, 2)
+  assert.equal((await a.api('state')).connection.revision, scene.connection.revision)
+  local.state.mode = 'normal'
 })

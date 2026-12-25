@@ -125,6 +125,7 @@ export type CreditReceipt = {
   returned: number
 }
 export type Run = {
+  personal?: boolean
   teamId?: string
   teamName?: string
   credits?: CreditReceipt
@@ -250,6 +251,11 @@ export type Capabilities = Partial<
   >
 > & { modes?: string[] }
 export type Connection = {
+  personal?: boolean
+  accountId?: string
+  accountName?: string
+  source?: 'account' | 'catalog'
+  teamVisible?: boolean
   capabilities?: Capabilities
   teamId?: string
   teamName?: string

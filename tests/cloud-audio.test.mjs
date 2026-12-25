@@ -167,6 +167,35 @@ test('所有素材在第一次上传前校验，LTX 拒绝过大的内联请求'
   assert.equal(mock.mock.callCount(), 0)
 })
 
+test('WaveSpeed 在每份素材和最终生成前核对权限，内联 LTX 请求也受保护', async (t) => {
+  const wave = fixture('wavespeed-longcat-multi')
+  const ltx = fixture('ltx-fast')
+  const calls = []
+  t.mock.method(global, 'fetch', async (url) => {
+    calls.push(url)
+    return waveResult({ download_url: waveHost + '/media/' + calls.length })
+  })
+  for (const provider of [wave, ltx]) {
+    for (let limit = 0; limit <= (provider.wave ? 3 : 0); limit++) {
+      calls.length = 0
+      await assert.rejects(
+        provider.client.request('/jobs', {
+          ...post(provider.body),
+          assertEnabled() {
+            if (calls.length >= limit) throw Error(provider.key)
+          },
+        }),
+        (e) =>
+          e.terminal &&
+          !e.videoId &&
+          /权限已变更，未提交生成/.test(e.message) &&
+          !e.message.includes(provider.key),
+      )
+      assert.deepEqual(calls, Array(limit).fill(wave.base + upload))
+    }
+  }
+})
+
 test('WaveSpeed 上传失败或返回不可信地址，明确未创建生成任务且不会重试上传', async (t) => {
   const { base, key, submit } = fixture('wavespeed-longcat')
   const marker = randomUUID()

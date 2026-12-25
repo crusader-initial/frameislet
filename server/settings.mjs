@@ -158,10 +158,34 @@ export function createSettings(root, env = process.env, jobs = () => []) {
     })
     if (activeId !== DEFAULT && !entries.some((entry) => entry.id === activeId))
       fail('已启用的模型连接不存在')
-    return { activeId, entries, adapters, manual: manual ? storedConfig(manual) : undefined }
+    return {
+      activeId,
+      entries,
+      adapters,
+      manual: manual ? storedConfig(manual) : undefined,
+      ...(saved.teamDefaultsInitialized === true && { teamDefaultsInitialized: true }),
+    }
   }
   let state = checkSharing(load())
   let revision = randomUUID()
+  // Bootstrap once. Never override, duplicate or re-publish a team's saved
+  // connections. This also keeps an explicit removal effective across restarts.
+  const ltxUrl = env.FRAMEISLET_LTX_URL ?? videoDescriptor('ltx-msr').placeholder
+  if (team && ltxUrl && !existsSync(file)) {
+    const protocol = 'ltx-msr'
+    persist({
+      ...state,
+      teamDefaultsInitialized: true,
+      entries: [
+        {
+          id: randomUUID(),
+          name: videoDescriptor(protocol).fallback,
+          teamVisible: true,
+          ...parse({ protocol, base: ltxUrl }),
+        },
+      ],
+    })
+  }
   function getEntry(id, source = state) {
     if (id === DEFAULT) return source.manual || defaults()
     const entry = source.entries.find((item) => item.id === id)
@@ -258,14 +282,15 @@ export function createSettings(root, env = process.env, jobs = () => []) {
   // nor the administrative profiles list are exposed through this view.
   function forWorkspace(selectedId, manage, stamp = revision, actor) {
     const defaultId = state.activeId
+    const shared = (id) =>
+      id === defaultId ||
+      (id === DEFAULT ? team && state.teamDefaultsInitialized && !state.manual : getEntry(id).teamVisible)
     const items = [DEFAULT, ...state.entries.map((entry) => entry.id)]
-      .filter(
-        (id) =>
-          (manage && visible(getEntry(id), actor)) ||
-          id === defaultId ||
-          (id !== DEFAULT && getEntry(id).teamVisible),
-      )
-      .map((id) => connection(id, stamp))
+      .filter((id) => (manage && visible(getEntry(id), actor)) || shared(id))
+      .map((id) => ({
+        ...connection(id, stamp),
+        ...(team && manage && !shared(id) && { teamVisible: false }),
+      }))
     const current = items.find((item) => item.id === (selectedId || defaultId))
     const receiver = current || items.find((item) => item.id === defaultId)
     const entry = getEntry(receiver.id)
@@ -369,7 +394,10 @@ export function createSettings(root, env = process.env, jobs = () => []) {
     checkSharing(next)
     resolve(getEntry(DEFAULT, next))
     resolve(getEntry(next.activeId, next))
-    const contents = next.entries.length || next.adapters.length ? { version: 2, ...next } : next.manual
+    const contents =
+      next.teamDefaultsInitialized || next.entries.length || next.adapters.length
+        ? { version: 2, ...next }
+        : next.manual
     if (contents) {
       const temp = file + '.' + randomUUID()
       try {
