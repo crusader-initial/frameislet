@@ -7,7 +7,7 @@ import { t, statusLabel } from './language'
 import { msr, msrGuide } from './ltx'
 import { useEffect, useState } from 'react'
 import { Cable, Check, ExternalLink, LoaderCircle, Plus, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react'
-import { api, type Health, type Connection } from './model'
+import { api, usesStartupName, type Health, type Connection } from './model'
 import { XyqSpacePicker, xyqModelName, type XyqSpace } from './XyqCredits'
 import './provider-profiles.css'
 import { ImageConnection } from './ImageConnection'
@@ -71,9 +71,13 @@ function presetHint(id: string) {
 
 // Only the implicit startup profile has a system-generated name.
 function profileName(profile: Profile) {
-  return profile.id === 'default'
-    ? t(profile.name, profile.name === '本机配置' ? 'Local settings' : 'Startup defaults')
-    : profile.name
+  if (!usesStartupName(profile)) return profile.name
+  const model = profile.model || videoDescriptor(profile.protocol).fallback
+  return (
+    model +
+    ' · ' +
+    (profile.name === '本机配置' ? t('本机配置', 'Local settings') : t('启动配置', 'Startup profile'))
+  )
 }
 
 function normalize(value: string) {
@@ -88,6 +92,7 @@ type VideoProps = {
   connect: (connection: Connection) => void
   busy?: string
   initialProtocol?: string
+  initialProfileId?: string
 }
 type SettingsProps = VideoProps & {
   imageChanged?: (settings: ImageSettings) => void
@@ -124,7 +129,7 @@ export function Settings({ imageChanged, initialTab = 'video', ...video }: Setti
     </>
   )
 }
-function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps) {
+function VideoConnection({ health, connect, busy, initialProtocol, initialProfileId }: VideoProps) {
   const [profiles, setProfiles] = useState<Profiles>()
   const [saved, setSaved] = useState<Profile>()
   const [name, setName] = useState('')
@@ -149,6 +154,7 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
   const [external, setExternal] = useState(false)
   const [visible, publish] = useState(false)
   const [makeDefault, setDefault] = useState(false)
+  const [saveCopy, setSaveCopy] = useState(false)
   const [addFamily, setAddFamily] = useState(false)
   const isTeam = team.mode === 'team'
   const xyq = protocol === 'xyq'
@@ -181,15 +187,15 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
   const offerFamily = creating && missing.length > 1 && missing.includes(protocol)
   const bulk = offerFamily && addFamily
   const platform = vendor?.family === 'ltx' ? 'LTX' : vendor?.service
-  const naming = creating || !fallback || !!name.trim()
-  const canKeepDefault = creating || saved?.id !== active?.id || (fallback && !!name.trim())
-  const privateConflict = personalOnly && !!space && (!naming || !canKeepDefault)
+  const copying = fallback && saveCopy
+  const canKeepDefault = creating || saved?.id !== active?.id || copying
+  const privateConflict = personalOnly && !!space && ((fallback && !copying) || !canKeepDefault)
   const switching =
     !!saved && (normalize(base) !== normalize(saved.base) || protocol !== (saved.protocol || 'h3'))
   const keep = saved?.hasKey && !switching && !clearKey
-  const dirty =
+  const modified =
     !!saved &&
-    (name !== (fallback ? '' : saved.name) ||
+    (name !== (usesStartupName(saved) ? '' : saved.name) ||
       base !== saved.base ||
       protocol !== (saved.protocol || 'h3') ||
       model !== saved.model ||
@@ -201,7 +207,8 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
       !!key ||
       clearKey ||
       bulk ||
-      makeDefault)
+      copying)
+  const dirty = modified || makeDefault
   const tested =
     probe ||
     (!switching &&
@@ -215,7 +222,7 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
       : undefined)
   const models = tested?.models
   const discovered = (probe ? probe.testedModel : saved?.model) === model.trim() ? tested?.limits : undefined
-  const activating = !personalOnly && !creating && !dirty && profiles?.activeId !== saved?.id
+  const activating = !personalOnly && !creating && !modified && makeDefault && canKeepDefault
 
   function fill(value: Profile) {
     if (
@@ -231,7 +238,8 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
     setExternal(!!value.external)
     setDefault(false)
     setAddFamily(false)
-    setName(value.id === 'default' ? '' : value.name)
+    setSaveCopy(false)
+    setName(usesStartupName(value) ? '' : value.name)
     setProtocol(value.protocol || 'h3')
     setCaps(value.capabilities ?? {})
     const scope = parseHappyBase(value.base)
@@ -279,7 +287,8 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
     setCaps({})
     setSpace(undefined)
     if (creating && isTeam) publish(id === 'h3' || id === msr)
-    else if (bulk || id === 'xyq') publish(false)
+    else if (bulk || id === 'xyq' || (isTeam && (providerFor(id) || (id !== 'h3' && id !== msr))))
+      publish(false)
     setAddFamily(false)
     setDefault(false)
     setKey('')
@@ -311,7 +320,7 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
       work(undefined)
     }
   }
-  async function perform(action: Action) {
+  async function perform(action: Action, ignoreTarget = false) {
     if (working || (busy && action !== 'test' && action !== 'load')) return
     if (xyq && !space && (action === 'test' || action === 'save'))
       return show({
@@ -330,7 +339,8 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
     work(action)
     ask(undefined)
     show(undefined)
-    const preserve = action === 'save' && (bulk || (canKeepDefault && !makeDefault))
+    // Editing a profile must not reset the operator's personal workspace choice.
+    const preserve = action === 'save' && (bulk || !makeDefault)
     const ref = { id: saved?.id, revision: profiles?.revision }
     const body = {
       protocol,
@@ -401,7 +411,8 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
                       ...ref,
                       ...body,
                       name: name.trim(),
-                      teamVisible: visible,
+                      ...(fallback && !copying && { editDefault: true }),
+                      ...(isTeam && { teamVisible: visible }),
                       activate: !preserve,
                       ...(bulk && { addFamily: true }),
                     }
@@ -413,11 +424,19 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
         configureAdapters(list.adapters)
         setProfiles(list)
         const edited = preserve
-          ? list.items.find((p) =>
-              creating || (fallback && name.trim()) ? p.name === name.trim() : p.id === saved?.id,
-            )
+          ? list.items.find((p) => (creating || copying ? p.name === name.trim() : p.id === saved?.id))
           : undefined
-        if (action === 'load' && !saved && initialProtocol && connectionPreset(initialProtocol)) {
+        if (action === 'load' && !saved && !ignoreTarget && initialProfileId) {
+          const target = list.items.find((p) => p.id === initialProfileId)
+          if (!target)
+            throw Error(
+              t(
+                '这条连接已移除或权限已变化，请重新选择。',
+                'Connection removed or access changed. Choose again.',
+              ),
+            )
+          fill(target)
+        } else if (action === 'load' && !saved && initialProtocol && connectionPreset(initialProtocol)) {
           fill(presetProfile(initialProtocol, list))
         } else fill(edited || selected)
         if (action !== 'load') {
@@ -440,31 +459,36 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
                     `已添加 ${missing.length} 个模型，默认模型未改变。返回画布，点击顶部模型名称选择要用的模型。`,
                     `Added ${missing.length} models. The default is unchanged. Click the model name at the top of the canvas to choose one.`,
                   ) + (isTeam && visible ? t('成员也可以选择。', ' Team members can also choose them.') : '')
-                : preserve
-                  ? isTeam && visible
-                    ? t(
-                        '已保存，成员可自行选择。默认模型未改变。',
-                        'Saved and available to the team. The default is unchanged.',
-                      )
-                    : t(
-                        '已保存。可在画布切换，默认模型未改变。',
-                        'Saved. Select it on the canvas. The default is unchanged.',
-                      )
-                  : action === 'reset'
-                    ? t(
-                        '已恢复启动配置，命名连接仍保留',
-                        'Startup settings restored. Named connections kept.',
-                      )
-                    : action === 'remove'
-                      ? t('已移除连接，当前使用「', 'Connection removed. Now using “') +
-                        profileName(selected) +
-                        t('」', '”.')
-                      : t('已启用「', 'Now using “') +
-                        profileName(selected) +
-                        t(
-                          '」作为默认模型。已单独选择的成员不会切换。',
-                          '” as default. Individual selections are unchanged.',
-                        ),
+                : preserve && !creating && !copying
+                  ? t(
+                      '修改已保存，默认模型和镜头绑定保持不变。',
+                      'Changes saved. The default and shot bindings are unchanged.',
+                    )
+                  : preserve
+                    ? isTeam && visible
+                      ? t(
+                          '已保存，成员可自行选择。默认模型未改变。',
+                          'Saved and available to the team. The default is unchanged.',
+                        )
+                      : t(
+                          '已保存。可在画布切换，默认模型未改变。',
+                          'Saved. Select it on the canvas. The default is unchanged.',
+                        )
+                    : action === 'reset'
+                      ? t(
+                          '已恢复启动配置，命名连接仍保留',
+                          'Startup settings restored. Named connections kept.',
+                        )
+                      : action === 'remove'
+                        ? t('已移除连接，当前使用「', 'Connection removed. Now using “') +
+                          profileName(selected) +
+                          t('」', '”.')
+                        : t('已启用「', 'Now using “') +
+                          profileName(selected) +
+                          t(
+                            '」作为默认模型。已单独选择的成员不会切换。',
+                            '” as default. Individual selections are unchanged.',
+                          ),
           })
         }
       }
@@ -488,8 +512,8 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
         ) : (
           <>
             <p className="warning">{statusLabel(feedback?.text)}</p>
-            <button className="minor" onClick={() => void perform('load')}>
-              {t('重试', 'Retry')}
+            <button className="minor" onClick={() => void perform('load', true)}>
+              {initialProfileId ? t('打开连接列表', 'Open connection list') : t('重试', 'Retry')}
             </button>
           </>
         )}
@@ -500,7 +524,7 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
       className="provider"
       onSubmit={(e) => {
         e.preventDefault()
-        if (!confirm) void perform(activating ? 'activate' : 'save')
+        if (!confirm && (creating || dirty)) void perform(activating ? 'activate' : 'save')
       }}
       onKeyDown={(e) => {
         if (e.key === 'Escape' && confirm && !e.nativeEvent.isComposing) {
@@ -574,7 +598,7 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
         </div>
       )}
       <fieldset disabled={!!working}>
-        <details className="model-presets" open={!initialProtocol || !connectionPreset(initialProtocol)}>
+        <details className="model-presets">
           <summary>{t('添加视频模型', 'Add a video model')}</summary>
           <div>
             <button type="button" aria-pressed={creating && ltx} onClick={() => choose('preset:' + msr)}>
@@ -605,6 +629,16 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
             </button>
           </div>
         </details>
+        <div className="profile-selection-title">
+          {creating ? t('新建连接', 'New connection') : t('正在编辑', 'Editing')}
+          {!creating && (
+            <span>
+              {saved.id === active.id
+                ? t('默认模型', 'Default')
+                : t('保存后不切换模型', 'Saving keeps your current model')}
+            </span>
+          )}
+        </div>
         <div className="profile-choices">
           <select
             aria-label={t('选择服务配置', 'Select connection')}
@@ -642,6 +676,68 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
             </button>
           )}
         </div>
+        {(isTeam || canKeepDefault) && (
+          <div className="profile-publish profile-access">
+            {isTeam && !personalOnly && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={visible}
+                  onChange={(e) => {
+                    publish(e.target.checked)
+                    show(undefined)
+                  }}
+                />
+                {bulk
+                  ? t('允许团队成员选择以上所有新模型', 'Offer all new models to team members')
+                  : !canKeepDefault || makeDefault
+                    ? t(
+                        '切换默认模型后仍允许团队成员选择',
+                        'Keep available to the team after the default changes',
+                      )
+                    : t('允许团队成员选择此模型', 'Offer this model to team members')}
+              </label>
+            )}
+            {canKeepDefault && !bulk && !personalOnly && (
+              <label>
+                <input type="checkbox" checked={makeDefault} onChange={(e) => setDefault(e.target.checked)} />
+                {t('同时设为默认模型', 'Also set as default')}
+              </label>
+            )}
+            {personalOnly ? (
+              <small role="status" className={privateConflict ? 'warning' : undefined}>
+                {privateConflict
+                  ? t(
+                      '不能将默认连接改为个人扣费。请新建命名连接，或先切换默认模型。',
+                      'Personal credits cannot be the default. Create a named connection or switch the default first.',
+                    )
+                  : t(
+                      '个人积分仅自己可用。要开放给成员，请选择小云雀团队空间。',
+                      'Only you can use your personal credits. Select a Xiaoyunque team space to share credits with members.',
+                    )}
+              </small>
+            ) : (
+              isTeam && (
+                <small>
+                  {!canKeepDefault || makeDefault
+                    ? t(
+                        '默认模型始终全员可选。上方的共享设置在更换默认模型后生效。',
+                        'The default is available to everyone. The sharing option applies after the default changes.',
+                      )
+                    : visible
+                      ? t(
+                          '成员可使用此连接，无法查看密钥。',
+                          'Members can use this connection without seeing the key.',
+                        )
+                      : t(
+                          '仅管理员可选，成员的模型列表中不会显示。',
+                          'Only admins can select this connection.',
+                        )}
+                </small>
+              )
+            )}
+          </div>
+        )}
         {!!saved.recoveries?.length && (
           <details className="profile-hold">
             <summary>
@@ -707,10 +803,10 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
             {t('连接名称', 'Connection name')}
             <input
               maxLength={40}
-              required={!fallback || personalOnly}
+              required={!fallback || copying || personalOnly}
               placeholder={
-                fallback
-                  ? t('选填，填写后另存为命名连接', 'Optional · Name to save as new')
+                fallback && !copying
+                  ? t('选填，留空使用系统名称', 'Optional · Leave blank for the system name')
                   : t('例如，工作站 A', 'e.g. Studio A')
               }
               value={name}
@@ -718,6 +814,24 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
               onChange={(e) => setName(e.target.value)}
             />
           </label>
+          {fallback && (
+            <label className="profile-duplicate">
+              <input
+                type="checkbox"
+                checked={saveCopy}
+                onChange={(e) => {
+                  setSaveCopy(e.target.checked)
+                  setDefault(false)
+                  if (isTeam && e.target.checked) publish(false)
+                  if (!e.target.checked) {
+                    setName(usesStartupName(saved) ? '' : saved.name)
+                    publish(!switching && external === !!saved.external && !!saved.teamVisible)
+                  }
+                }}
+              />
+              {t('另存为新连接，保留原配置', 'Save as a new connection and keep the original')}
+            </label>
+          )}
           <label>
             {t('视频协议', 'Video protocol')}
             <select value={protocol} onChange={(e) => selectProtocol(e.target.value)}>
@@ -1027,14 +1141,15 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
             }}
           />
         )}
-        <div className="profile-publish">
-          {!vendor && (
+        {!vendor && (
+          <div className="profile-publish">
             <label>
               <input
                 type="checkbox"
                 checked={external}
                 onChange={(e) => {
                   setExternal(e.target.checked)
+                  if (e.target.checked && isTeam) publish(false)
                   show(undefined)
                 }}
               />
@@ -1043,66 +1158,8 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
                 'External or paid service. Confirm data sharing and charges before rendering.',
               )}
             </label>
-          )}
-          {isTeam && naming && !personalOnly && (
-            <label>
-              <input
-                type="checkbox"
-                checked={visible}
-                onChange={(e) => {
-                  publish(e.target.checked)
-                  show(undefined)
-                }}
-              />
-              {bulk
-                ? t('允许团队成员选择以上所有新模型', 'Offer all new models to team members')
-                : t('允许团队成员选择此模型', 'Offer this model to team members')}
-            </label>
-          )}
-          {canKeepDefault && !activating && !bulk && !personalOnly && (
-            <label>
-              <input type="checkbox" checked={makeDefault} onChange={(e) => setDefault(e.target.checked)} />
-              {t('同时设为默认模型', 'Also set as default')}
-            </label>
-          )}
-          {personalOnly ? (
-            <small role="status" className={privateConflict ? 'warning' : undefined}>
-              {privateConflict
-                ? t(
-                    '不能将默认连接改为个人扣费。请新建命名连接，或先切换默认模型。',
-                    'Personal credits cannot be the default. Create a named connection or switch the default first.',
-                  )
-                : t(
-                    '个人积分仅自己可用。要开放给成员，请选择小云雀团队空间。',
-                    'Only you can use your personal credits. Select a Xiaoyunque team space to share credits with members.',
-                  )}
-            </small>
-          ) : (
-            isTeam && (
-              <small>
-                {activating
-                  ? t(
-                      '设为默认后，全员均可使用此模型。仅自己切换请返回画布选择。',
-                      'Making this the default grants access to everyone. Use the canvas picker to switch only your own model.',
-                    )
-                  : !canKeepDefault || makeDefault
-                    ? t(
-                        '默认模型对全员开放。要撤回，请先更换默认模型。',
-                        'Everyone has access to the default. Change it first to revoke access.',
-                      )
-                    : visible
-                      ? t(
-                          '成员可使用此连接，无法查看密钥。',
-                          'Members can use this connection without seeing the key.',
-                        )
-                      : t(
-                          '仅管理员可选，成员的模型列表中不会显示。',
-                          'Only admins can select this connection.',
-                        )}
-              </small>
-            )
-          )}
-        </div>
+          </div>
+        )}
         <VideoAdapters
           items={profiles.adapters || []}
           disabled={!!working || !!busy || !!health?.changed}
@@ -1123,97 +1180,94 @@ function VideoConnection({ health, connect, busy, initialProtocol }: VideoProps)
                 )}
           </small>
         </div>
-        {feedback ? (
-          <p role="status" className={feedback.ok ? 'positive' : 'warning'}>
-            {statusLabel(feedback.text)}
-          </p>
-        ) : busy ? (
-          <p>
-            {t(
-              '已有任务在运行，结束后可修改连接。',
-              'Wait for the active job to finish before changing connections.',
-            )}
-          </p>
-        ) : saved.id !== active.id ? (
-          <p className="profile-status">
-            {t(
-              '正在编辑未启用的连接，测试不会切换服务。',
-              'Editing an inactive connection. Testing keeps the current service active.',
-            )}
-          </p>
-        ) : (
-          health?.error && <p className="warning">{statusLabel(health.error)}</p>
-        )}
-        {confirm?.action === 'reset' ? (
-          <div className="reset-box">
+        <div className="profile-footer">
+          {feedback ? (
+            <p role="status" className={feedback.ok ? 'positive' : 'warning'}>
+              {statusLabel(feedback.text)}
+            </p>
+          ) : busy ? (
             <p>
               {t(
-                '恢复启动时的环境变量和默认值，清除本机配置中的覆盖值。命名连接会保留。',
-                'Reset local overrides to startup defaults and environment values? Named connections will be kept.',
+                '已有任务在运行，结束后可修改连接。',
+                'Wait for the active job to finish before changing connections.',
               )}
             </p>
-            <div className="row">
-              <button type="button" className="minor" onClick={() => ask(undefined)}>
-                {t('取消', 'Cancel')}
+          ) : (
+            saved.id === active.id &&
+            health?.connection?.id === saved.id &&
+            health.error && <p className="warning">{statusLabel(health.error)}</p>
+          )}
+          {confirm?.action === 'reset' ? (
+            <div className="reset-box">
+              <p>
+                {t(
+                  '清除启动连接的改名和配置覆盖，恢复启动参数并设为默认。其他连接会保留。',
+                  'Clear the startup profile name and overrides and set it as the default? Other connections will be kept.',
+                )}
+              </p>
+              <div className="row">
+                <button type="button" className="minor" onClick={() => ask(undefined)}>
+                  {t('取消', 'Cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={!!busy}
+                  onClick={() => void perform('reset')}
+                >
+                  {t('确认恢复', 'Restore')}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="restore-env"
+                disabled={!!busy || !!confirm}
+                onClick={() => ask({ action: 'reset' })}
+                title={t('恢复 .env 或默认配置', 'Restore .env or default settings')}
+              >
+                <RotateCcw />
+                {t('恢复默认', 'Reset')}
               </button>
               <button
                 type="button"
-                className="primary"
-                disabled={!!busy}
-                onClick={() => void perform('reset')}
+                className="minor"
+                disabled={!!confirm}
+                onClick={(e) => {
+                  if (e.currentTarget.form?.reportValidity()) void perform('test')
+                }}
               >
-                {t('确认恢复', 'Restore')}
+                {working === 'test' ? <LoaderCircle className="spin" /> : <Cable />}
+                {xyq
+                  ? t('检查可见模型', 'Check visible models')
+                  : vendor
+                    ? t('检查配置', 'Check settings')
+                    : t('测试连接', 'Test')}
+              </button>
+              <button
+                className="primary"
+                disabled={!!busy || !!confirm || privateConflict || (!dirty && !creating)}
+              >
+                {working === 'save' || working === 'activate' ? <LoaderCircle className="spin" /> : <Check />}
+                {bulk
+                  ? isTeam && visible
+                    ? t(`保存并开放 ${missing.length} 个模型`, `Save & share ${missing.length} models`)
+                    : t(`保存 ${missing.length} 个模型`, `Save ${missing.length} models`)
+                  : activating
+                    ? t('设为默认模型', 'Set as default')
+                    : makeDefault
+                      ? t('保存并设为默认', 'Save as default')
+                      : !creating && !copying
+                        ? t('保存修改', 'Save changes')
+                        : isTeam && visible
+                          ? t('保存并开放', 'Save & share')
+                          : t('保存连接', 'Save connection')}
               </button>
             </div>
-          </div>
-        ) : (
-          <div className="modal-actions">
-            <button
-              type="button"
-              className="restore-env"
-              disabled={!!busy || !!confirm}
-              onClick={() => ask({ action: 'reset' })}
-              title={t('恢复 .env 或默认配置', 'Restore .env or default settings')}
-            >
-              <RotateCcw />
-              {t('恢复默认', 'Reset')}
-            </button>
-            <button
-              type="button"
-              className="minor"
-              disabled={!!confirm}
-              onClick={(e) => {
-                if (e.currentTarget.form?.reportValidity()) void perform('test')
-              }}
-            >
-              {working === 'test' ? <LoaderCircle className="spin" /> : <Cable />}
-              {xyq
-                ? t('检查可见模型', 'Check visible models')
-                : vendor
-                  ? t('检查配置', 'Check settings')
-                  : t('测试连接', 'Test')}
-            </button>
-            <button
-              className="primary"
-              disabled={!!busy || !!confirm || privateConflict || (personalOnly && !dirty && !creating)}
-            >
-              {working === 'save' || working === 'activate' ? <LoaderCircle className="spin" /> : <Check />}
-              {bulk
-                ? isTeam && visible
-                  ? t(`保存并开放 ${missing.length} 个模型`, `Save & share ${missing.length} models`)
-                  : t(`保存 ${missing.length} 个模型`, `Save ${missing.length} models`)
-                : activating
-                  ? t('设为默认模型', 'Set as default')
-                  : creating || saved.id !== active.id || (fallback && !!name.trim())
-                    ? makeDefault
-                      ? t('保存并设为默认', 'Save as default')
-                      : isTeam && visible
-                        ? t('保存并开放', 'Save & share')
-                        : t('保存连接', 'Save connection')
-                    : t('保存设置', 'Save')}
-            </button>
-          </div>
-        )}
+          )}
+        </div>
       </fieldset>
     </form>
   )

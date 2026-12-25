@@ -1,11 +1,22 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, Cloud, KeyRound, Plus, LoaderCircle, RefreshCw, Server, Settings2, X } from 'lucide-react'
+import {
+  Check,
+  Cloud,
+  KeyRound,
+  Pencil,
+  Plus,
+  LoaderCircle,
+  RefreshCw,
+  Server,
+  Settings2,
+  X,
+} from 'lucide-react'
 import { accountProviders } from '../shared/videoAccounts.mjs'
 import { providerFor } from '../shared/providers.mjs'
 import { videoDescriptor } from '../shared/protocols.mjs'
 import { t, statusLabel } from './language'
 import { msr, msrGuide } from './ltx'
-import { api, type Connection, type Health, type VideoChoiceState } from './model'
+import { api, usesStartupName, type Connection, type Health, type VideoChoiceState } from './model'
 import { creditNotice, spaceLabel, xyqModelName, XyqBalance } from './XyqCredits'
 import { ShotChoice, WorkspaceImpact, type ShotSelection, type WorkspaceSelection } from './ShotChoice'
 import { team } from './team'
@@ -18,7 +29,7 @@ type Props = {
   receiver: Connection
   health?: Health
   busy: boolean
-  manage?: (initialProtocol?: string) => void
+  manage?: (target?: { initialProtocol?: string; initialProfileId?: string }) => void
   cancel: () => void
   apply: (state: VideoChoiceState) => void
   refresh: () => void
@@ -52,9 +63,9 @@ function personalModel(entry: Connection) {
 const entryName = (entry: Connection) =>
   entry.personal
     ? personalModel(entry)
-    : entry.id === 'default' && entry.protocol === 'h3'
+    : usesStartupName(entry) && entry.protocol === 'h3'
       ? modelName(entry)
-      : entry.id === 'default'
+      : usesStartupName(entry)
         ? entry.name === '本机配置'
           ? t(entry.name, 'Local profile')
           : t('启动配置', 'Startup profile')
@@ -63,7 +74,7 @@ const entryName = (entry: Connection) =>
 export function shortModelName(entry: Connection, fallback: string) {
   if (entry.personal) return personalModel(entry) + ' · ' + entry.accountName
   const provider = providerFor(entry.protocol)
-  if (entry.id !== 'default' && entry.name && entry.name !== provider?.name) return entry.name
+  if (!usesStartupName(entry) && entry.name && entry.name !== provider?.name) return entry.name
   if (!provider) return fallback
   if (entry.protocol === 'xyq') return t('小云雀', 'Xiaoyunque') + ' · ' + xyqModelName(modelName(entry))
   if (entry.protocol === 'happywan' && entry.model?.includes('prime')) return 'HappyWan Prime'
@@ -90,7 +101,11 @@ export function VideoChoice({
   const [state, show] = useState<VideoChoiceState>()
   const [choice, pick] = useState('')
   const [query, search] = useState('')
-  const [accounts, openAccounts] = useState(false)
+  const [accounts, openAccounts] = useState<{ editId?: string }>()
+  function editConnection(entry?: Connection) {
+    if (entry?.personal && entry.accountId) openAccounts({ editId: entry.accountId })
+    else if (!entry?.personal) manage?.({ initialProfileId: entry?.id })
+  }
   const [scope, setScope] = useState('')
   const [accountId, setAccountId] = useState('')
   const isTeam = team.mode === 'team'
@@ -150,10 +165,10 @@ export function VideoChoice({
   const category = (p: Connection) =>
     p.personal
       ? 'personal'
-      : p.teamVisible === false
-        ? 'admin'
-        : !externalVideo(p) && ['h3', msr].includes(p.protocol || 'h3')
-          ? 'self'
+      : !externalVideo(p) && ['h3', msr].includes(p.protocol || 'h3')
+        ? 'self'
+        : p.teamVisible === false
+          ? 'admin'
           : 'other'
   const groups = [
     { id: 'self', label: t('自部署', 'Self-hosted') },
@@ -244,7 +259,7 @@ export function VideoChoice({
               : t('工作区视频模型', 'Workspace video model')}
           </strong>
           <div className="row">
-            <button className="vc-accounts" disabled={saving} onClick={() => openAccounts(true)}>
+            <button className="vc-accounts" disabled={saving} onClick={() => openAccounts({})}>
               <KeyRound />
               {t('我的账号', 'My accounts')}
             </button>
@@ -270,7 +285,8 @@ export function VideoChoice({
               health={health}
               busy={busy || loading}
               cancel={cancel}
-              manage={manage}
+              canManage={!!manage}
+              editConnection={editConnection}
               describe={(p) => shortModelName(p, modelName(p))}
             />
           ) : (
@@ -329,7 +345,7 @@ export function VideoChoice({
                       </p>
                     )}
                     {!hasPersonal && (
-                      <button className="vc-welcome" onClick={() => openAccounts(true)} disabled={saving}>
+                      <button className="vc-welcome" onClick={() => openAccounts({})} disabled={saving}>
                         <Plus />
                         <span>
                           <strong>{t('连接个人账号', 'Connect your account')}</strong>
@@ -407,64 +423,91 @@ export function VideoChoice({
                             const external = externalVideo(p)
                             const active = !list.unavailable && p.id === state?.connection.id
                             const fallback = p.id === list.defaultId
+                            const editLabel = p.personal
+                              ? t('编辑账号', 'Edit account')
+                              : t('编辑连接', 'Edit connection')
                             return (
-                              <label key={p.id} className="vc-entry" data-picked={selected?.id === p.id}>
-                                <input
-                                  type="radio"
-                                  name="video-profile"
-                                  checked={selected?.id === p.id}
-                                  disabled={disabled}
-                                  onChange={() => pick(fallback ? '' : p.id)}
-                                />
-                                {external ? <Cloud /> : <Server />}
-                                <span>
-                                  <strong>
-                                    {entryName(p)}
-                                    {active && <b>{t('当前', 'Current')}</b>}
-                                    {fallback && <b>{t('默认', 'Default')}</b>}
-                                    {category(p) === 'self' && groups.length === 1 && (
-                                      <b>{t('自部署', 'Self-hosted')}</b>
-                                    )}
-                                    {external && (
-                                      <b className="vc-alert">
-                                        {p.protocol === 'xyq'
-                                          ? t('积分扣费', 'Credits')
-                                          : t('可能计费', 'Billable')}
-                                      </b>
-                                    )}
-                                  </strong>
-                                  {p.personal ? (
-                                    <small>
-                                      {p.accountName}
-                                      {p.protocol === 'xyq' && p.teamName && ' · ' + p.teamName} ·{' '}
-                                      {p.source === 'account'
-                                        ? t('平台返回', 'Platform list')
-                                        : t('内置目录', 'Built-in list')}
-                                    </small>
-                                  ) : (
-                                    <>
-                                      {p.protocol === msr ? (
-                                        <small>
-                                          ComfyUI ·{' '}
-                                          {t(
-                                            '多图参考 · 双音色 · 480p / 960p',
-                                            'Multi-image · Two voices · 480p / 960p',
-                                          )}
-                                        </small>
-                                      ) : (
-                                        entryName(p) !== modelName(p) && (
-                                          <small>
-                                            {cloud?.family ? presetRole(cloud) + ' · ' : ''}
-                                            {modelName(p)}
-                                          </small>
-                                        )
+                              <div className="vc-row" key={p.id}>
+                                <label className="vc-entry" data-picked={selected?.id === p.id}>
+                                  <input
+                                    type="radio"
+                                    name="video-profile"
+                                    checked={selected?.id === p.id}
+                                    disabled={disabled}
+                                    onChange={() => pick(fallback ? '' : p.id)}
+                                  />
+                                  {external ? <Cloud /> : <Server />}
+                                  <span>
+                                    <strong>
+                                      {entryName(p)}
+                                      {active && <b>{t('当前', 'Current')}</b>}
+                                      {fallback && <b>{t('默认', 'Default')}</b>}
+                                      {category(p) === 'self' && groups.length === 1 && (
+                                        <b>{t('自部署', 'Self-hosted')}</b>
                                       )}
-                                      <small>{p.protocol === 'xyq' ? spaceLabel(p) : p.base}</small>
-                                    </>
-                                  )}
-                                </span>
-                                {selected?.id === p.id && <Check />}
-                              </label>
+                                      {isTeam && manage && category(p) === 'self' && (
+                                        <b className={p.teamVisible === false ? 'vc-limited' : 'vc-team'}>
+                                          {p.teamVisible === false
+                                            ? t('仅管理员', 'Admins only')
+                                            : t('全员可选', 'Team')}
+                                        </b>
+                                      )}
+                                      {external && (
+                                        <b className="vc-alert">
+                                          {p.protocol === 'xyq'
+                                            ? t('积分扣费', 'Credits')
+                                            : t('可能计费', 'Billable')}
+                                        </b>
+                                      )}
+                                    </strong>
+                                    {p.personal ? (
+                                      <small>
+                                        {p.accountName}
+                                        {p.protocol === 'xyq' && p.teamName && ' · ' + p.teamName} ·{' '}
+                                        {p.source === 'account'
+                                          ? t('平台返回', 'Platform list')
+                                          : t('内置目录', 'Built-in list')}
+                                      </small>
+                                    ) : (
+                                      <>
+                                        {p.protocol === msr ? (
+                                          <small>
+                                            ComfyUI ·{' '}
+                                            {t(
+                                              '多图参考 · 双音色 · 480p / 960p',
+                                              'Multi-image · Two voices · 480p / 960p',
+                                            )}
+                                          </small>
+                                        ) : (
+                                          entryName(p) !== modelName(p) && (
+                                            <small>
+                                              {cloud?.family ? presetRole(cloud) + ' · ' : ''}
+                                              {modelName(p)}
+                                            </small>
+                                          )
+                                        )}
+                                        <small>{p.protocol === 'xyq' ? spaceLabel(p) : p.base}</small>
+                                      </>
+                                    )}
+                                  </span>
+                                  {selected?.id === p.id && <Check />}
+                                </label>
+                                {(p.personal ? p.accountId : manage) && (
+                                  <button
+                                    type="button"
+                                    className="vc-edit"
+                                    title={editLabel}
+                                    aria-label={
+                                      editLabel + ' · ' + (p.personal ? p.accountName : entryName(p))
+                                    }
+                                    disabled={saving}
+                                    onClick={() => editConnection(p)}
+                                  >
+                                    <Pencil />
+                                    <span>{t('编辑', 'Edit')}</span>
+                                  </button>
+                                )}
+                              </div>
                             )
                           })}
                         </div>
@@ -554,7 +597,11 @@ export function VideoChoice({
                     )}
                     {addMsr && (
                       <div className="vc-presets">
-                        <button type="button" disabled={saving} onClick={() => manage(msr)}>
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => manage({ initialProtocol: msr })}
+                        >
                           <small>{localMsr}</small>
                           <strong>{videoDescriptor(msr).fallback}</strong>
                           <span>
@@ -577,7 +624,11 @@ export function VideoChoice({
             )}
             <footer>
               {manage && (
-                <button className="vc-config" disabled={saving} onClick={() => manage()}>
+                <button
+                  className="vc-config"
+                  disabled={saving}
+                  onClick={() => manage({ initialProfileId: selected?.personal ? undefined : selected?.id })}
+                >
                   <Settings2 />
                   {isTeam ? t('团队连接', 'Team settings') : t('管理连接', 'Manage')}
                 </button>
@@ -597,7 +648,8 @@ export function VideoChoice({
       {accounts && (
         <PersonalVideos
           busy={busy}
-          onClose={() => openAccounts(false)}
+          initialAccountId={accounts.editId}
+          onClose={() => openAccounts(undefined)}
           onChanged={(id) => void init(true, id)}
         />
       )}

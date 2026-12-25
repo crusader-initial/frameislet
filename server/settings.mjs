@@ -2,6 +2,7 @@ import { profileLimits } from '../shared/profileLimits.mjs'
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { fail } from './store.mjs'
 import { videoAdapter } from './adapters.mjs'
 import { needsReview } from '../shared/generation.mjs'
@@ -76,6 +77,19 @@ function parse({
 
 const DEFAULT = 'default'
 const NEW = 'new'
+const reservedNames = ['启动默认', '本机配置']
+
+function selfHosted(entry) {
+  return !entry.external && ['h3', 'ltx-msr'].includes(entry.protocol)
+}
+
+// A grant to a local renderer must not silently carry over to a paid provider.
+function retainedVisibility(previous, entry, granted) {
+  if (granted && (previous.protocol !== entry.protocol || previous.external !== entry.external))
+    return undefined
+  return granted
+}
+
 function checkedProvider(config) {
   const problem = validateProviderConfig(config)
   if (problem) fail(problem)
@@ -119,6 +133,12 @@ export function createSettings(root, env = process.env, jobs = () => []) {
       next.entries.some((p) => personal(p) && (!p.keyOwner || p.teamVisible || next.activeId === p.id))
     )
       fail('个人积分只能保存为自己的独立连接，请取消团队开放和设为默认，或选择小云雀团队空间')
+    if (
+      next.defaultName &&
+      (reservedNames.includes(next.defaultName) ||
+        next.entries.some((p) => p.name.toLowerCase() === next.defaultName.toLowerCase()))
+    )
+      fail('连接名称已存在，请换个名称')
     return next
   }
   const file = join(root, '.h3-settings.json')
@@ -138,7 +158,12 @@ export function createSettings(root, env = process.env, jobs = () => []) {
     } catch {
       fail('无法读取本地模型配置，请检查 .h3-settings.json')
     }
-    if (saved?.version !== 2) return { ...initial, manual: storedConfig(saved) }
+    if (saved?.version !== 2)
+      return {
+        ...initial,
+        manual: storedConfig(saved),
+        ...(saved?.teamVisible === false && { defaultTeamVisible: false }),
+      }
     const { activeId, manual } = saved
     if (saved.adapters !== undefined && !Array.isArray(saved.adapters)) fail('本地连接列表无效')
     const adapters = (saved.adapters ?? []).map(parseAdapter)
@@ -163,6 +188,10 @@ export function createSettings(root, env = process.env, jobs = () => []) {
       entries,
       adapters,
       manual: manual ? storedConfig(manual) : undefined,
+      ...(saved.defaultName !== undefined && { defaultName: profileName(saved.defaultName) }),
+      ...(saved.defaultTeamVisible !== undefined
+        ? { defaultTeamVisible: visibility(saved.defaultTeamVisible) }
+        : manual?.teamVisible === false && { defaultTeamVisible: false }),
       ...(saved.teamDefaultsInitialized === true && { teamDefaultsInitialized: true }),
     }
   }
@@ -191,6 +220,15 @@ export function createSettings(root, env = process.env, jobs = () => []) {
     const entry = source.entries.find((item) => item.id === id)
     if (!entry) fail('连接已移除，请重新打开模型连接', 404)
     return entry
+  }
+  function defaultName() {
+    return state.defaultName || (state.manual ? '本机配置' : '启动默认')
+  }
+  // The startup slot predates the LTX preset. This policy applies equally to
+  // older teams, opt-outs from LTX bootstrap and manually edited local URLs.
+  function sharedWhenInactive(id) {
+    if (id !== DEFAULT) return getEntry(id).teamVisible
+    return team && (state.defaultTeamVisible ?? selfHosted(getEntry(DEFAULT)))
   }
   function ownedEntry(id, actor) {
     if (id === NEW) return
@@ -275,16 +313,14 @@ export function createSettings(root, env = process.env, jobs = () => []) {
       protocol: entry.protocol,
       model: entry.model,
       ...(entry.external && { external: true }),
-      name: id === DEFAULT ? (state.manual ? '本机配置' : '启动默认') : entry.name,
+      name: id === DEFAULT ? defaultName() : entry.name,
     }
   }
   // Only server-stored profiles may become destinations. Neither draft URLs
   // nor the administrative profiles list are exposed through this view.
   function forWorkspace(selectedId, manage, stamp = revision, actor) {
     const defaultId = state.activeId
-    const shared = (id) =>
-      id === defaultId ||
-      (id === DEFAULT ? team && state.teamDefaultsInitialized && !state.manual : getEntry(id).teamVisible)
+    const shared = (id) => id === defaultId || sharedWhenInactive(id)
     const items = [DEFAULT, ...state.entries.map((entry) => entry.id)]
       .filter((id) => (manage && visible(getEntry(id), actor)) || shared(id))
       .map((id) => ({
@@ -364,7 +400,12 @@ export function createSettings(root, env = process.env, jobs = () => []) {
       activeId: state.activeId,
       adapters: state.adapters,
       items: [
-        { id: DEFAULT, name: state.manual ? '本机配置' : '启动默认', ...summary(getEntry(DEFAULT)) },
+        {
+          id: DEFAULT,
+          name: defaultName(),
+          ...(team && { teamVisible: sharedWhenInactive(DEFAULT) }),
+          ...summary(getEntry(DEFAULT)),
+        },
         ...state.entries
           .filter((entry) => visible(entry, actor))
           .map((entry) => {
@@ -389,13 +430,18 @@ export function createSettings(root, env = process.env, jobs = () => []) {
     }
   }
   function persist(next) {
-    // Validate both active and fallback sources before writing. Keep the old
-    // flat format until a named connection is actually saved.
+    // Keep an empty team list on disk: deleting the last profile in a legacy
+    // team must not bootstrap another LTX connection on the next restart.
     checkSharing(next)
     resolve(getEntry(DEFAULT, next))
     resolve(getEntry(next.activeId, next))
     const contents =
-      next.teamDefaultsInitialized || next.entries.length || next.adapters.length
+      team ||
+      next.defaultName ||
+      next.defaultTeamVisible !== undefined ||
+      next.teamDefaultsInitialized ||
+      next.entries.length ||
+      next.adapters.length
         ? { version: 2, ...next }
         : next.manual
     if (contents) {
@@ -416,19 +462,37 @@ export function createSettings(root, env = process.env, jobs = () => []) {
     // into the default connection when the selected entry happens to be named.
     const selected = getEntry(state.activeId)
     const entry = draft(input, selected, actor)
-    if (state.activeId === DEFAULT) persist({ ...state, manual: entry })
+    if (state.activeId === DEFAULT)
+      persist({
+        ...state,
+        manual: entry,
+        defaultTeamVisible: retainedVisibility(selected, entry, state.defaultTeamVisible),
+      })
     else
       persist({
         ...state,
         entries: state.entries.map((p) =>
-          p.id === state.activeId ? { id: p.id, name: p.name, teamVisible: p.teamVisible, ...entry } : p,
+          p.id === state.activeId
+            ? {
+                id: p.id,
+                name: p.name,
+                teamVisible: retainedVisibility(p, entry, p.teamVisible) ?? false,
+                ...entry,
+              }
+            : p,
         ),
       })
     return get()
   }
   function reset(input) {
     checkRevision(input)
-    persist({ ...state, activeId: DEFAULT, manual: undefined })
+    persist({
+      ...state,
+      activeId: DEFAULT,
+      manual: undefined,
+      defaultName: undefined,
+      defaultTeamVisible: retainedVisibility(getEntry(DEFAULT), defaults(), state.defaultTeamVisible),
+    })
     return get()
   }
   function addFamily(input, actor) {
@@ -445,7 +509,11 @@ export function createSettings(root, env = process.env, jobs = () => []) {
     const teamVisible = visibility(input.teamVisible)
     const existing = new Set([state.manual?.protocol, ...state.entries.map((p) => p.protocol)])
     if (existing.has(input.protocol)) fail('该预设已有连接，请从尚未配置的模型开始添加', 409)
-    const names = new Set(['启动默认', '本机配置', ...state.entries.map((p) => p.name.toLowerCase())])
+    const names = new Set([
+      ...reservedNames,
+      defaultName().toLowerCase(),
+      ...state.entries.map((p) => p.name.toLowerCase()),
+    ])
     const additions = []
     for (const protocol of providerIds) {
       const vendor = providerFor(protocol)
@@ -469,20 +537,57 @@ export function createSettings(root, env = process.env, jobs = () => []) {
   }
   function saveProfile(input, actor) {
     checkRevision(input)
+    if (
+      input?.editDefault !== undefined &&
+      (typeof input.editDefault !== 'boolean' || (input.editDefault && input.id !== DEFAULT))
+    )
+      fail('只有启动连接支持原地编辑')
     if (input?.addFamily !== undefined && typeof input.addFamily !== 'boolean') fail('批量添加选项无效')
     if (input?.addFamily) return addFamily(input, actor)
     const id = input?.id ?? NEW
     const source = ownedEntry(id, actor)
-    const entry = draft(input, source, actor)
-    const teamVisible = visibility(input.teamVisible, source?.teamVisible)
+    const entry = draft(
+      input?.editDefault
+        ? {
+            base: source.base,
+            pollSeconds: source.pollSeconds,
+            ...(!input.protocol || input.protocol === source.protocol
+              ? { model: source.model, ...spaceFields(source) }
+              : {}),
+            ...input,
+          }
+        : input,
+      source,
+      actor,
+    )
     if (input.activate !== undefined && typeof input.activate !== 'boolean') fail('默认连接选项无效')
-    if (id === DEFAULT && !input.name) {
-      persist({ ...state, activeId: input.activate === false ? state.activeId : DEFAULT, manual: entry })
+    // A named save from the startup profile historically meant "save a copy".
+    // Only an explicit edit may rename the slot that existing shots refer to.
+    if (id === DEFAULT && (input.editDefault || !input.name)) {
+      const name =
+        input.editDefault && input.name !== undefined
+          ? input.name === ''
+            ? undefined
+            : profileName(input.name)
+          : state.defaultName
+      const prior = retainedVisibility(source, entry, state.defaultTeamVisible)
+      const grant = input.teamVisible === undefined ? prior : visibility(input.teamVisible)
+      const activate = input.activate ?? !input.editDefault
+      persist({
+        ...state,
+        activeId: activate ? DEFAULT : state.activeId,
+        defaultName: name,
+        defaultTeamVisible: team ? grant : state.defaultTeamVisible,
+        // Changing only metadata must leave H3_BASE, H3_MODEL and the key live.
+        manual: input.editDefault && !state.manual && isDeepStrictEqual(entry, source) ? undefined : entry,
+      })
       return profiles(actor)
     }
+    const teamVisible = visibility(input.teamVisible, retainedVisibility(source, entry, source?.teamVisible))
     const name = profileName(input.name)
     if (
-      ['启动默认', '本机配置'].includes(name) ||
+      reservedNames.includes(name) ||
+      state.defaultName?.toLowerCase() === name.toLowerCase() ||
       state.entries.some((p) => p.id !== id && p.name.toLowerCase() === name.toLowerCase())
     )
       fail('连接名称已存在，请换个名称')

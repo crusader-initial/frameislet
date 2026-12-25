@@ -250,6 +250,9 @@ export type Capabilities = Partial<
     | 'resolutions'
   >
 > & { modes?: string[] }
+export function usesStartupName(entry: { id: string; name: string }) {
+  return entry.id === 'default' && (entry.name === '启动默认' || entry.name === '本机配置')
+}
 export type Connection = {
   personal?: boolean
   accountId?: string
@@ -329,6 +332,7 @@ export type Overlay = {
   preset?: { prompt: string; start: number; end: number }
   imageSetup?: boolean
   initialProtocol?: string
+  initialProfileId?: string
   desk?: 'unknown' | 'all' | 'pending' | 'gap' | 'final' | 'changed' | 'issue'
   advanceTo?: string
   ids?: string[]

@@ -39,6 +39,42 @@
   align-items: center;
   margin-bottom: 14px;
 }
+.profile-selection-title {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: center;
+  font-size: 13px;
+  color: #e0def0;
+  margin: 12px 0 7px;
+}
+.profile-selection-title span {
+  font-size: 12px;
+  color: #b6adcb;
+}
+.provider .profile-access {
+  padding: 11px 13px;
+  border: 1px solid #a68ded30;
+  border-radius: 10px;
+  background: #b8a0fd09;
+}
+.provider .profile-access small {
+  line-height: 1.5;
+}
+.provider .profile-duplicate {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: #bcb7cb;
+}
+.provider .profile-duplicate input {
+  margin: 0;
+}
+.profile-access label,
+.profile-duplicate {
+  cursor: pointer;
+}
 .provider .profile-form select {
   display: block;
   width: 100%;
@@ -87,12 +123,37 @@
 .provider .provider-note {
   margin-bottom: 8px;
 }
-.provider .modal-actions {
-  margin-top: 12px;
+.dialog.panel-settings .panel-body:has(> div:not([hidden]) > .provider .profile-footer) {
+  padding-bottom: 0;
+  scroll-padding-bottom: min(150px, 36dvh);
 }
-.provider .profile-status {
-  color: #c5b5fb;
-  font-size: 12px;
+.app:has(.dialog.panel-settings) .toast {
+  top: 8px;
+  bottom: auto;
+}
+.provider .profile-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin-top: 16px;
+  padding: 12px 0;
+  border-top: 1px solid #3b3945;
+  background: var(--panel);
+  box-shadow: 0 -7px 10px -6px #17171c;
+}
+.provider .profile-footer > p {
+  margin: 0 0 10px;
+  overflow-wrap: anywhere;
+  max-height: 15dvh;
+  overflow: auto;
+}
+.provider .profile-footer .modal-actions {
+  margin-top: 0;
+}
+@media (max-height: 440px) {
+  .provider .profile-footer {
+    position: static;
+  }
 }
 @media (max-width: 480px) {
   .provider .provider-current {

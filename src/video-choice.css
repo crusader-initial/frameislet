@@ -163,6 +163,61 @@ dialog.video-choice::backdrop {
   gap: 8px;
   margin: 12px -3px;
 }
+.vc-row {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  align-items: center;
+}
+.vc-row .vc-entry {
+  flex: 1;
+  min-width: 0;
+}
+.vc-row .vc-edit {
+  display: inline-flex;
+  gap: 4px;
+  padding: 0 8px;
+  height: 34px;
+  flex-shrink: 0;
+  color: #c5b6ed;
+  background: #af95ff0c;
+  border: 1px solid #af95ff24;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.vc-row .vc-edit:hover {
+  background: #af95ff20;
+  border-color: #af95ff66;
+}
+.vc-edit svg {
+  width: 14px;
+  height: 14px;
+}
+.video-choice .vc-entry .vc-team {
+  color: #86d9bb;
+  background: #42bc8818;
+}
+.video-choice .vc-entry .vc-limited {
+  color: #fccea3;
+  background: #ff9d461a;
+}
+@media (max-width: 460px) {
+  .vc-row .vc-edit {
+    width: 36px;
+    height: 40px;
+  }
+  .vc-edit span {
+    display: none;
+  }
+  .vc-row .vc-entry {
+    padding: 10px 9px;
+    gap: 7px;
+  }
+  .vc-row .vc-entry b {
+    padding: 2px 4px;
+    margin-left: 4px;
+  }
+}
 .vc-entry {
   position: relative;
   display: flex;

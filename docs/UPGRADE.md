@@ -2,16 +2,18 @@
 
 仅适用于已经运行官方 Linux amd64 离线镜像 `frameislet-pilot:1.18.0-amd64` 的部署。升级包以只读挂载替换服务代码、共享模块、网页入口和静态资源。继续使用原镜像里的 Node、FFmpeg、依赖与练习素材。升级脚本会操作指定的 Docker 服务，无需下载新镜像。
 
-## 升级到 1.26.0
+## 升级到 1.26.1
 
-升级会保留已有模型连接和成员选择。管理员可在「团队连接」确认 H3 和 LTX 的共享范围。成员可从「工作区视频模型 → 我的账号」连接自己的服务。个人密钥以明文保存在各自工作区的 `.frameislet-video-accounts.json`，请限制数据卷和备份访问权限。旧版不读取这些账号，回滚前请先切回团队连接并确认没有未完成任务。
+升级会保留已有连接和成员选择。**共享范围有一处变化**。旧团队的启动连接若为自部署 H3 或 LTX MSR，且未明确设置权限，切换默认模型后也会向全员开放。外部计费服务、另建的命名连接及已主动限制的连接保留原有权限。升级后请管理员先点顶栏模型名，检查每个自部署模型的标识，必要时点「编辑」调整权限，再让成员登录。
+
+成员可从「工作区视频模型 → 我的账号」连接自己的服务。个人密钥以明文保存在各自工作区的 `.frameislet-video-accounts.json`，请限制数据卷和备份访问权限。回滚至 1.26.0 或更早版本可能丢失启动连接的别名和共享偏好，1.26.0 之前的版本也不会读取个人账号。回滚前请先切回团队连接并确认没有未完成任务。
 
 ## 从 GitHub 更新运行中的团队版
 
-请先确认目标版本已发布对应 GitHub 标签和增量包。已有 1.19 至 1.25 覆盖层的部署仍然以原版 1.18.0 镜像为基础，使用同一增量包。在原仓库根目录、使用原部署账号和 Docker 上下文执行。仅在受信任的 Linux 主机和仓库中运行。需要 Bash、Docker Compose v2、curl、tar、gzip、sha256sum、flock、diff 等常用工具。先确认可恢复的独立备份、服务器可用空间和版本标签。若最初按标签浅克隆，以下命令也可用。遇到本地文件冲突时先检查变更，勿强制覆盖。
+请先确认目标版本已发布对应 GitHub 标签和增量包。已有 1.19 至 1.26.0 覆盖层的部署仍然以原版 1.18.0 镜像为基础，使用同一增量包。在原仓库根目录、使用原部署账号和 Docker 上下文执行。仅在受信任的 Linux 主机和仓库中运行。需要 Bash、Docker Compose v2、curl、tar、gzip、sha256sum、flock、diff 等常用工具。先确认可恢复的独立备份、服务器可用空间和版本标签。若最初按标签浅克隆，以下命令也可用。遇到本地文件冲突时先检查变更，勿强制覆盖。
 
 ```bash
-git fetch --depth 1 origin refs/tags/v1.26.0 &&
+git fetch --depth 1 origin refs/tags/v1.26.1 &&
 git checkout --detach FETCH_HEAD &&
 bash scripts/update.sh --check
 ```
@@ -41,7 +43,7 @@ npm run upgrade:kit
 node scripts/upgrade-kit.mjs --verify
 ```
 
-产物为 `output/release/frameislet-1.26.0-upgrade-from-1.18.0.tar.gz` 及旁边的 `.sha256`。打包前会检查发布白名单，并用临时目录中的公开源码重建前端，核对已构建的文件。不会打入本地工作区、素材样本、私有配置或整个依赖目录。代码改变后须重新构建。
+产物为 `output/release/frameislet-1.26.1-upgrade-from-1.18.0.tar.gz` 及旁边的 `.sha256`。打包前会检查发布白名单，并用临时目录中的公开源码重建前端，核对已构建的文件。不会打入本地工作区、素材样本、私有配置或整个依赖目录。代码改变后须重新构建。
 
 发布时将脚本中的 `version` 和 `expected` 与最终官方升级包的版本和 SHA-256 同步，重新检查源码包。为同一标签上传该升级包、导入工具包和各自校验文件。不同构建环境的压缩结果可能不同，自构建包请走下方手工流程。
 
@@ -51,7 +53,7 @@ node scripts/upgrade-kit.mjs --verify
 
 ```bash
 set -euo pipefail
-kit=frameislet-1.26.0-upgrade-from-1.18.0
+kit=frameislet-1.26.1-upgrade-from-1.18.0
 sha256sum -c "$kit.tar.gz.sha256"
 test ! -e "$kit"
 (umask 022 && tar --no-same-owner -xzf "$kit.tar.gz")

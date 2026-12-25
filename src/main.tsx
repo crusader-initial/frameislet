@@ -2870,9 +2870,9 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
             }
             manage={
               manageVideo
-                ? (initialProtocol) => {
+                ? (target) => {
                     setChoosingVideo(false)
-                    open({ type: 'settings', initialProtocol })
+                    open({ type: 'settings', ...target })
                   }
                 : undefined
             }

@@ -1565,11 +1565,13 @@ export function Panel({
     case 'settings':
       content = (
         <Settings
+          key={panel.initialProfileId ?? panel.initialProtocol ?? 'settings'}
           health={health}
           connect={connect}
           busy={busy}
           imageChanged={images.configure}
           initialProtocol={panel.initialProtocol}
+          initialProfileId={panel.initialProfileId}
           initialTab={panel.imageSetup ? 'image' : 'video'}
         />
       )

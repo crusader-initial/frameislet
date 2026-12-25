@@ -353,6 +353,79 @@ test('旧版配置无需迁移即可使用，命名连接独立保存，恢复�
   assert.equal(restart.remove({ id: other.activeId }).items.length, 1)
   assert.equal(createSettings(root, env).profiles().items.length, 1)
 })
+test('启动连接可原地改名和授权，保持环境参数动态读取及旧版另存语义', (t) => {
+  const root = temporary()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const file = join(root, '.h3-settings.json')
+  const env = {
+    FRAMEISLET_MODE: 'team',
+    FRAMEISLET_LTX_URL: '',
+    H3_BASE: defaultBase,
+    H3_MODEL: 'old',
+    H3_POLL_SECONDS: '9',
+    H3_API_KEY: randomUUID(),
+  }
+  let settings = createSettings(root, env)
+  const edit = { id: 'default', editDefault: true, activate: false }
+  const { revision } = settings.profiles()
+  const list = settings.saveProfile({
+    ...edit,
+    revision,
+    name: ' Render A ',
+    base: defaultBase + '/',
+    model: 'old',
+    pollSeconds: 9,
+    capabilities: null,
+    clearKey: false,
+    external: false,
+    teamVisible: false,
+  })
+  assert.equal(list.items.length, 1)
+  assert.equal(list.items[0].name, 'Render A')
+  assert.equal(list.items[0].teamVisible, false)
+  assert.equal(settings.connection().name, 'Render A')
+  assert.equal(settings.forWorkspace('', false).view.connection.id, 'default')
+  assert.equal(settings.config().key, env.H3_API_KEY)
+  const saved = readFileSync(file, 'utf8')
+  assert.equal(JSON.parse(saved).manual, undefined)
+  assert.ok(!saved.includes(env.H3_API_KEY))
+  assert.throws(() => settings.saveProfile({ ...edit, revision, name: 'stale' }), { status: 409 })
+  for (const name of ['本机配置', '启动默认', 'a\nb', null])
+    assert.throws(() => settings.saveProfile({ ...edit, name }), { status: 400 })
+  assert.throws(() => settings.saveProfile({ ...edit, editDefault: 'true' }), { status: 400 })
+  assert.throws(() => settings.saveProfile({ ...edit, teamVisible: 'true' }), { status: 400 })
+  assert.throws(() => settings.saveProfile({ name: 'render a', base: defaultBase }), { status: 400 })
+  const next = {
+    ...env,
+    H3_BASE: defaultBase + '/next',
+    H3_MODEL: 'new',
+    H3_POLL_SECONDS: '7',
+    H3_API_KEY: randomUUID(),
+  }
+  settings = createSettings(root, next)
+  assert.equal(settings.config().base, next.H3_BASE)
+  assert.equal(settings.config().key, next.H3_API_KEY)
+  assert.equal(settings.config().model, 'new')
+  assert.equal(settings.config().interval, 7000)
+  assert.equal(settings.connection().name, 'Render A')
+  assert.equal(settings.profiles().items[0].teamVisible, false)
+  const copy = settings.saveProfile({ id: 'default', name: 'Render B', base: next.H3_BASE })
+  assert.equal(copy.items.length, 2)
+  assert.notEqual(copy.activeId, 'default')
+  assert.equal(settings.config().key, next.H3_API_KEY)
+  assert.throws(() => settings.saveProfile({ ...edit, name: 'render b' }), { status: 400 })
+  assert.throws(() => settings.saveProfile({ ...edit, id: copy.activeId, name: 'third' }), { status: 400 })
+  assert.throws(() => settings.saveProfile({ id: copy.activeId, name: 'render a', base: next.H3_BASE }), {
+    status: 400,
+  })
+  assert.equal(settings.forWorkspace('default', false).view.videoChoices.unavailable, true)
+  const renamed = settings.saveProfile({ ...edit, name: '', teamVisible: true })
+  assert.equal(renamed.activeId, copy.activeId)
+  assert.equal(renamed.items[0].name, '启动默认')
+  assert.equal(settings.forWorkspace('default', false).view.connection.id, 'default')
+  assert.ok(!readFileSync(file, 'utf8').includes(next.H3_API_KEY))
+})
+
 test('服务根地址和配置共同决定凭据，使用相同网关的连接也独立，环境密钥不落盘', (t) => {
   const root = temporary()
   t.after(() => rmSync(root, { recursive: true, force: true }))

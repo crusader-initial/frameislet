@@ -57,7 +57,8 @@ type Props = {
   changed: boolean
   health?: Health
   busy: boolean
-  manage?: (protocol?: string) => void
+  canManage: boolean
+  editConnection: (entry?: Connection) => void
   cancel: () => void
   describe: (connection: Connection) => string
 }
@@ -110,7 +111,17 @@ const levels = [
 ]
 
 // Editing happens on a preview graph. Only the final save creates a single undo step.
-export function ShotChoice({ shot, state, health, changed, busy, manage, cancel, describe }: Props) {
+export function ShotChoice({
+  shot,
+  state,
+  health,
+  changed,
+  busy,
+  canManage,
+  editConnection,
+  cancel,
+  describe,
+}: Props) {
   const { graph, nodeId, assets, runs, healthById } = shot
   const { connection, videoChoices: list } = state
   const original = graph.nodes.find((n) => n.id === nodeId && n.data.kind === 'generate')?.data
@@ -452,6 +463,9 @@ export function ShotChoice({ shot, state, health, changed, busy, manage, cancel,
                         <span>
                           <strong>
                             {describe(c)}
+                            {c.teamVisible === false && (
+                              <b className="vc-limited">{t('仅管理员', 'Admins only')}</b>
+                            )}
                             {isCloud && (
                               <b>{c.protocol === 'xyq' ? t('积分', 'Credits') : t('外部', 'External')}</b>
                             )}
@@ -782,14 +796,16 @@ export function ShotChoice({ shot, state, health, changed, busy, manage, cancel,
         </div>
       </div>
       <footer>
-        {manage && (
+        {(selected?.personal || canManage) && (
           <button
             className="vc-config"
-            onClick={() => manage()}
-            aria-label={t('管理连接', 'Manage connections')}
+            onClick={() => editConnection(selected)}
+            aria-label={
+              selected?.personal ? t('编辑账号', 'Edit account') : t('管理连接', 'Manage connections')
+            }
           >
             <Settings2 />
-            <span>{t('管理连接', 'Manage')}</span>
+            <span>{selected?.personal ? t('编辑账号', 'Edit account') : t('管理连接', 'Manage')}</span>
           </button>
         )}
         <span className="spacer" />

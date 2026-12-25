@@ -6,7 +6,9 @@ FrameIslet is a local-first workspace for storyboards and AI video, with an opti
 
 For self-hosted LTX-2.5 with Licon MSR V2, add a ComfyUI connection in the video model picker. Use a base URL reachable by the FrameIslet server. The integration supports up to four subjects, one background, two optional voice references and 480p or 960p output. See the [adapter guide](docs/ADAPTERS.md).
 
-## Personal video accounts (1.26.0)
+## Video connections and personal accounts (1.26.1)
+
+Choose **Edit** next to a model to update an existing connection. Admins manage team connections. Members can edit their own accounts. Self-hosted H3 and LTX appear together. A self-hosted startup connection with no explicit sharing preference stays available to all members when the default changes, including on upgraded teams.
 
 Open the model picker on the top bar or a shot and choose **My accounts**. Select a provider, name the account, enter its key and choose **Preview models**. **Connect & sync** saves the supported models together. Return to the picker to choose one. Connecting an account keeps your current selection and starts no render.
 
@@ -52,7 +54,7 @@ Use **Manage** in personal mode or **Team settings** as an admin for shared conn
 
 ## Updating an existing offline team server
 
-If you use the official Linux amd64 1.18.0 image, fetch and check out the v1.26.0 tag once it is released. Run `bash scripts/update.sh --check` from the repository root. Schedule downtime and wait for jobs and transfers to finish before running `bash scripts/update.sh`. The updater verifies the download, backs up the team volume, preserves Compose overrides and checks health. Automatic rollback stops if the new service may have changed the data. See [recovery and offline instructions](docs/UPGRADE.md).
+If you use the official Linux amd64 1.18.0 image, fetch and check out the v1.26.1 tag once it is released. Run `bash scripts/update.sh --check` from the repository root. Schedule downtime and wait for jobs and transfers to finish before running `bash scripts/update.sh`. The updater verifies the download, backs up the team volume, preserves Compose overrides and checks health. Automatic rollback stops if the new service may have changed the data. See [recovery and offline instructions](docs/UPGRADE.md).
 
 ## Import center (1.19)
 

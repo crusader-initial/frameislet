@@ -30,7 +30,12 @@ import { t, statusLabel } from './language'
 import { api } from './model'
 import './personal-videos.css'
 
-type Props = { onClose: () => void; onChanged: (accountId?: string) => void; busy: boolean }
+type Props = {
+  onClose: () => void
+  onChanged: (accountId?: string) => void
+  busy: boolean
+  initialAccountId?: string
+}
 type Model = { protocol: string; model: string; name: string; english: string }
 type Provider = { id: string; name: string; english: string; keyUrl: string; models: Model[] }
 type Catalog = { source: 'account' | 'catalog'; models: Model[]; teamName?: string; balance?: number }
@@ -160,7 +165,7 @@ function Models({ catalog, preview }: { catalog: Catalog; preview: boolean }) {
   )
 }
 
-export function PersonalVideos({ onClose, onChanged, busy }: Props) {
+export function PersonalVideos({ onClose, onChanged, busy, initialAccountId }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const body = useRef<HTMLDivElement>(null)
   const request = useRef<AbortController | undefined>(undefined)
@@ -301,7 +306,17 @@ export function PersonalVideos({ onClose, onChanged, busy }: Props) {
                 ? list.items.find((v) => !directory?.items.some((old) => old.id === v.id))
                 : undefined
         setDirectory(list)
-        display(list, target || list.items[0])
+        const requested = action === 'load' && !directory && initialAccountId
+        if (requested) {
+          const existing = list.items.find((item) => item.id === requested)
+          display(list, existing)
+          if (existing) edit(true)
+          else
+            notify({
+              error: true,
+              text: t('该账号已移除，请重新选择。', 'That account was removed. Choose another.'),
+            })
+        } else display(list, target || list.items[0])
         if (write || (directory && directory.revision !== list.revision)) onChanged(target?.id)
         if (write) {
           notify({

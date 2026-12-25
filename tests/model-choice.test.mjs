@@ -596,6 +596,108 @@ test('镜头在建队后更换绑定时暂停，组合试片只走所选卡片�
   assert.ok((await admin.api('state')).runs.every((job) => job.nodeId === first && job.profileId === id))
 })
 
+test('旧团队的启动与手工自部署连接在更换默认后仍可用，云、外部和私有连接保持隔离', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'frameislet-legacy-team-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const file = join(root, '.h3-settings.json')
+  const env = { FRAMEISLET_MODE: 'team', H3_API_KEY: randomUUID() }
+  const ltx = {
+    id: randomUUID(),
+    name: 'MSR',
+    protocol: 'ltx-msr',
+    base: defaultBase + '/msr',
+    teamVisible: true,
+  }
+  const privateH3 = {
+    id: randomUUID(),
+    name: 'Private H3',
+    base: defaultBase + '/second',
+    teamVisible: false,
+  }
+  const cloud = providerFor('hailuo')
+  const saved = { version: 2, activeId: ltx.id, entries: [ltx, privateH3] }
+  const choices = (settings) => settings.forWorkspace('', false).view.videoChoices.items.map((p) => p.id)
+  for (const [manual, shared] of [
+    [undefined, true],
+    [{ base: defaultBase + '/local' }, true],
+    [{ base: defaultBase + '/local', protocol: 'ltx-msr' }, true],
+    [{ base: defaultBase + '/local', teamVisible: false }, false],
+    [{ base: defaultBase + '/paid', external: true }, false],
+    [{ protocol: 'hailuo', base: cloud.base, model: cloud.model, key: randomUUID() }, false],
+  ]) {
+    writeFileSync(file, JSON.stringify({ ...saved, manual }))
+    const s = createSettings(root, env)
+    assert.equal(s.profiles().items[0].teamVisible, shared)
+    assert.deepEqual(choices(s), shared ? ['default', ltx.id] : [ltx.id])
+    assert.equal(s.forWorkspace('default', true).view.connection.teamVisible === false, !shared)
+    assert.equal(s.forWorkspace(privateH3.id, false).view.videoChoices.unavailable, true)
+  }
+  writeFileSync(file, JSON.stringify(saved))
+  const s = createSettings(root, env)
+  const edit = { id: 'default', editDefault: true, activate: false }
+  s.saveProfile({ ...edit, teamVisible: true })
+  s.saveProfile({ ...edit, external: true })
+  assert.deepEqual(choices(s), [ltx.id])
+  s.saveProfile({ ...edit, external: false, teamVisible: true })
+  s.saveProfile({ ...edit, protocol: 'hailuo', base: cloud.base, model: cloud.model, key: randomUUID() })
+  assert.deepEqual(choices(createSettings(root, env)), [ltx.id])
+  s.reset()
+  s.remove({ id: privateH3.id })
+  s.remove({ id: ltx.id })
+  assert.deepEqual(choices(createSettings(root, env)), ['default'])
+})
+
+test('成员可在 H3 与默认 LTX 间切换，启动槽编辑、撤回及重启均保留模型 ID', async (t) => {
+  const { admin, member, local, cloud, restart, signIn } = await fixture(t)
+  const alice = await member('alice')
+  const ltx = await admin.api('settings/profiles/save', {
+    protocol: 'ltx-msr',
+    name: 'MSR',
+    base: cloud.base,
+    teamVisible: true,
+    activate: true,
+  })
+  assert.notEqual(ltx.activeId, 'default')
+  const first = await alice.api('video-choice')
+  assert.equal(first.connection.id, ltx.activeId)
+  assert.deepEqual(
+    first.videoChoices.items.map((c) => c.id),
+    ['default', ltx.activeId],
+  )
+  const h3 = await choose(alice, first, 'default')
+  assert.equal(h3.connection.id, 'default')
+  assert.equal((await alice.api('health')).endpoint, local.base)
+  const body = { id: 'default', editDefault: true, activate: false, teamVisible: true, name: 'Studio H3' }
+  await alice.api('settings/profiles/save', body, 403)
+  const edited = await admin.api('settings/profiles/save', { ...body, revision: ltx.revision })
+  assert.equal(edited.activeId, ltx.activeId)
+  assert.equal(edited.items.length, 2)
+  assert.equal((await alice.api('video-choice')).connection.name, body.name)
+  await choose(alice, h3, ltx.activeId, 409)
+  await restart()
+  const user = await signIn('alice')
+  const manager = await signIn()
+  const after = await user.api('video-choice')
+  assert.equal(after.connection.id, 'default')
+  assert.equal(after.connection.name, body.name)
+  const other = await choose(user, after, ltx.activeId)
+  assert.equal(other.connection.protocol, 'ltx-msr')
+  await choose(user, other, 'default')
+  await manager.api('settings/profiles/save', { ...body, teamVisible: false })
+  const revoked = await user.api('video-choice')
+  assert.equal(revoked.videoChoices.unavailable, true)
+  assert.deepEqual(
+    revoked.videoChoices.items.map((c) => c.id),
+    [ltx.activeId],
+  )
+  await choose(user, revoked, 'default', 403)
+  await manager.api('settings/profiles/save', { ...body, name: '' })
+  const restored = await user.api('video-choice')
+  assert.equal(restored.connection.id, 'default')
+  assert.equal(restored.connection.name, '启动默认')
+  assert.equal(cloud.state.posts + local.state.posts, 0)
+})
+
 test('全新团队无需配置即有两种自部署模型，可以显式跳过 LTX', (t) => {
   for (const [value, expected] of [
     [undefined, ['h3', 'ltx-msr']],
