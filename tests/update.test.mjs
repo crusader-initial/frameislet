@@ -16,6 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { archive } from '../scripts/upgrade-kit.mjs'
+import { offlineUpdate } from '../scripts/offline-update.mjs'
 
 const script = readFileSync('scripts/update.sh', 'utf8')
 const version = JSON.parse(readFileSync('package.json')).version
@@ -63,6 +64,49 @@ test('更新脚本固定当前版本、摘要和 HTTPS 下载位置，拒绝未�
   assert.notEqual(run(['--force']).status, 0)
   assert.notEqual(run([], { BUSY: '1' }).status, 0)
   assert.equal(existsSync(trace), false)
+})
+test('单文件升级复用原脚本与镜像目录，默认只预检，校验无需 Docker', (t) => {
+  const { dir, trace, bytes, write, target } = setup(t)
+  const deploy = join(dir, 'output/team-offline/frameislet-1.18.0-linux-amd64')
+  const file = join(dir, 'offline.sh')
+  const text = (name) => readFileSync(join(dir, 'scripts', name), 'utf8')
+  const pack = (kit) => offlineUpdate(version, text('update.sh'), text('update-service.sh'), kit)
+  assert.throws(() => pack(Buffer.from('invalid')), /摘要不匹配/)
+  const body = pack(bytes)
+  writeFileSync(file, body)
+  write(
+    'docker',
+    `[[ "$1" == inspect ]] || exit 2
+if [[ $3 == *config_files* ]]; then
+  echo "$ORIGINAL/compose.team.yaml,$ORIGINAL/compose.host.yaml"
+else
+  echo true
+fi`,
+  )
+  const run = (...args) =>
+    spawnSync('bash', [file, ...args], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { PATH: dir + ':' + process.env.PATH, TRACE: trace, ORIGINAL: deploy },
+    })
+  const verify = run('--verify')
+  assert.equal(verify.status, 0, verify.stderr)
+  assert.equal(existsSync(target), false)
+  assert.notEqual(run('--force').status, 0)
+  assert.notEqual(run('--check', '--apply').status, 0)
+  assert.equal(existsSync(trace), false)
+  const check = run()
+  assert.equal(check.status, 0, check.stderr)
+  assert.equal(readFileSync(trace, 'utf8'), version + ' ' + target + ' --check\n')
+  const apply = run('--apply')
+  assert.equal(apply.status, 0, apply.stderr)
+  const actions = readFileSync(trace, 'utf8')
+  assert.equal(actions, version + ' ' + target + ' --check\n' + version + ' ' + target + ' \n')
+  writeFileSync(file, body.replace(bytes.toString('base64').slice(0, 12), 'AAAAAAAAAAAA'))
+  assert.notEqual(run('--apply').status, 0)
+  writeFileSync(file, body.slice(0, body.indexOf('FRAMEISLET_SUMS')))
+  assert.notEqual(run('--apply').status, 0)
+  assert.equal(readFileSync(trace, 'utf8'), actions)
 })
 test('中断后使用原分片续传，下载模式不执行部署，预检和正式更新复用完整包', (t) => {
   const { dir, target, path, part, bytes, run, trace, write } = setup(t)

@@ -9,6 +9,8 @@ import { fail } from './store.mjs'
 
 const scope = ['provider', 'teamId', 'workspace', 'region']
 const fields = ['id', 'revision', 'name', 'key', ...scope]
+const saveFields = [...fields, 'confirmScopeChange']
+const renameFields = ['id', 'revision', 'name', 'renameOnly']
 const uuid = (id) => typeof id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)
 const controls = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/
 function checkInput(input, allowed) {
@@ -20,36 +22,40 @@ function checkInput(input, allowed) {
   )
     fail('请仅填写个人视频账号所需的字段')
 }
-function accountName(value) {
+export function accountName(value) {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > 40 || controls.test(value))
     fail('请填写 1 到 40 个字符的账号名称')
   return value.trim()
 }
-function protect(values, keys) {
+export function protect(values, keys) {
   for (const text of values) {
     if (typeof text !== 'string') continue
     if (keys.some((k) => text === k || (k.length >= 8 && text.toLowerCase().includes(k.toLowerCase()))))
       fail('请勿把密钥填入账号名称或空间信息')
   }
 }
-function credentials(input, current) {
+export function credentials(input, current) {
   const options = {}
-  for (const key of scope) {
-    if (current && input[key] !== undefined && input[key] !== current[key])
-      fail('已有账号不能更换服务或扣费空间，请另建账号')
-    const value = (current || input)[key]
-    if (value !== undefined) options[key] = value
+  let changed = false
+  for (const field of scope) {
+    const value = input[field] === undefined ? current?.[field] : input[field]
+    if (current && value !== current[field]) {
+      if (field === 'provider') fail('已有账号不能更换平台，请另行接入新平台')
+      changed = true
+    }
+    if (value !== undefined) options[field] = value
   }
-  // Only the exact account being updated may supply a missing key.
+  // Never forward a stored credential to a different workspace or billing space.
+  if (changed && !input.key) fail('更换空间或地域时请重新填写密钥')
   const key = input.key === undefined || input.key === '' ? current?.key : input.key
-  return accountConfig({ ...options, key })
+  return { config: accountConfig({ ...options, key }), changed }
 }
-function sameModel(a, b) {
+export function sameModel(a, b) {
   // LTX Fast's image and audio protocols share the same model name.
   return a.protocol === b.protocol && a.model === b.model
 }
 const active = (item) => !item.inactive
-function discovered(config, result) {
+export function discovered(config, result, stored = false) {
   const catalog = accountProviders.find((p) => p.id === config.provider)
   if (
     !catalog ||
@@ -62,7 +68,13 @@ function discovered(config, result) {
   const seen = new Set()
   const models = result.models.map((item) => {
     const entry = catalog.models.find((m) => sameModel(m, item))
-    if (!entry || seen.has(entry) || validateProviderConfig({ ...config, ...entry }))
+    // A stored inactive ID may refer to a model limited to the previous region.
+    // Always revalidate the live catalog before making any slot selectable.
+    if (
+      !entry ||
+      seen.has(entry) ||
+      (!(stored && item.inactive) && validateProviderConfig({ ...config, ...entry }))
+    )
       fail('账号模型与服务不匹配')
     seen.add(entry)
     const { protocol, model, name, english } = entry
@@ -121,8 +133,8 @@ export function createPersonalVideos(root, { jobs = () => [], userId = 'personal
       return id
     }
     const accounts = items.map((item) => {
-      const config = credentials(item)
-      const info = discovered(config, item)
+      const { config } = credentials(item)
+      const info = discovered(config, item, true)
       const name = accountName(item.name)
       protect([name, config.teamId, config.workspace, info.teamName], [config.key])
       if (!Number.isSafeInteger(item.updatedAt) || item.updatedAt <= 0) fail('账号更新时间无效')
@@ -224,7 +236,7 @@ export function createPersonalVideos(root, { jobs = () => [], userId = 'personal
       current.models.filter((m) => !retained.some((r) => sameModel(m, r))).map((m) => m.id),
     )
     if (lost.size && jobs().some((job) => lost.has(job.profileId) && (isPending(job) || needsReview(job))))
-      fail('此账号仍有未完成或待恢复的任务，请先处理生成记录，再更换密钥或移除模型', 409)
+      fail('此账号仍有未完成或待恢复的任务，请先处理生成记录，再更换密钥、切换空间或移除模型', 409)
   }
   function persist(items) {
     // No await between the last revision check, exclusive temporary write
@@ -252,12 +264,15 @@ export function createPersonalVideos(root, { jobs = () => [], userId = 'personal
     return list()
   }
   async function inspect(input, saving, guard) {
-    checkInput(input, fields)
+    const rename = saving && input?.renameOnly === true
+    checkInput(input, rename ? renameFields : saving ? saveFields : fields)
     guard?.()
     const revision = available().revision
     if (saving || input.revision !== undefined) check(input.revision)
     const current = input.id === undefined ? undefined : get(input.id)
-    const config = credentials(input, current)
+    if (rename && (!current || input.name === undefined)) fail('请选择要修改的账号并填写新名称')
+    const { config, changed } = credentials(input, current)
+    if (saving && changed && input.confirmScopeChange !== true) fail('请先确认更换计费空间或地域，再保存账号')
     const name = saving ? accountName(input.name === undefined ? current?.name : input.name) : input.name
     const keys = [config.key, ...state.items.map((a) => a.key)]
     protect([name, config.teamId, config.workspace], keys)
@@ -266,7 +281,9 @@ export function createPersonalVideos(root, { jobs = () => [], userId = 'personal
       state.items.some((a) => a.id !== current?.id && a.name.toLowerCase() === name.toLowerCase())
     )
       fail('个人视频账号名称已存在，请换个名称', 409)
-    const reuse = current?.key === config.key
+    // updatedAt records the last successful model sync, not a local label change.
+    if (rename) return persist(state.items.map((a) => (a === current ? { ...a, name } : a)))
+    const reuse = !changed && current?.key === config.key
     if (saving && !reuse) pending(current)
     const result = await discoverVideos(config)
     guard?.()

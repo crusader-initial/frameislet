@@ -35,7 +35,7 @@ const profile = {
   activate: false,
   teamVisible: true,
 }
-const login = { FRAMEISLET_MODE: 'team' }
+const login = { FRAMEISLET_MODE: 'team', FRAMEISLET_LTX_URL: 'http://127.0.0.1:18188' }
 const owner = randomUUID()
 const second = randomUUID()
 function rootFor(t) {

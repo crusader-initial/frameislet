@@ -1,420 +1,127 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  ArrowRight,
-  Bird,
+  ArrowLeft,
   Check,
-  CheckCircle2,
   ChevronRight,
   CircleAlert,
-  Cloud,
-  ExternalLink,
-  Film,
-  KeyRound,
-  Layers,
   LoaderCircle,
-  LockKeyhole,
   Pencil,
   Plus,
   RefreshCw,
-  ScanLine,
-  ShieldCheck,
-  Trash2,
-  Triangle,
-  Waves,
+  SlidersHorizontal,
   X,
 } from 'lucide-react'
 import { accountProviders } from '../shared/videoAccounts.mjs'
-import { happyBase, happyRegions } from '../shared/providers.mjs'
-import { t, statusLabel } from './language'
-import { api } from './model'
+import { videoDescriptor, videoProtocols } from '../shared/protocols.mjs'
+import { providerFor } from '../shared/providers.mjs'
+import { api, type Connection, type Health, type VideoChoiceState } from './model'
+import { PlatformMark, platformOf, modelTitle } from './ModelPicker'
+import { VideoConnection, profileName, type Profiles, type Profile } from './VideoConnection'
+import { PlatformAccount, type Directory, type Target } from './PlatformAccount'
+import { statusLabel, t } from './language'
+import { team } from './team'
+import { msr } from './ltx'
 import './personal-videos.css'
 
 type Props = {
-  onClose: () => void
-  onChanged: (accountId?: string) => void
   busy: boolean
+  onChanged: (id?: string) => void
+  canManage: boolean
   initialAccountId?: string
+  initialPlatformId?: string
+  initialProfileId?: string
+  initialProtocol?: string
+  preferTeam?: boolean
+  health?: Health
 }
-type Model = { protocol: string; model: string; name: string; english: string }
-type Provider = { id: string; name: string; english: string; keyUrl: string; models: Model[] }
-type Catalog = { source: 'account' | 'catalog'; models: Model[]; teamName?: string; balance?: number }
-type Account = Catalog & {
-  id: string
-  name: string
-  provider: string
-  updatedAt: number
-  teamId?: string
-  workspace?: string
-  region?: string
+type Library = { personal?: Directory; managed?: Directory; profiles?: Profiles; shared: Connection[] }
+type View = {
+  editAccount?: boolean
+  platform: string
+  account?: Target
+  adding?: boolean
+  adopt?: string
+  profile?: string
+  protocol?: string
+  managed?: boolean
 }
-type Directory = { revision: string; items: Account[] }
-type Space = { id: string; name: string }
-type Action = 'load' | 'spaces' | 'preview' | 'save' | 'sync' | 'remove'
-type Destination = { account: Account } | { provider: Provider } | 'close' | 'cancel'
-type Notice = { text: string; error?: boolean; reload?: boolean }
-
-const providers: readonly Provider[] = accountProviders
-const icons: Record<string, typeof Cloud> = {
-  xyq: Bird,
-  happywan: Cloud,
-  seedance: Triangle,
-  hailuo: Waves,
-  siliconflow: Layers,
-  wavespeed: ScanLine,
-  ltx: Film,
+const labels: Record<string, [string, string]> = {
+  xyq: [t('小云雀积分', 'Xiaoyunque credits'), t('Seedance 系列 · 空间积分', 'Seedance · space credits')],
+  happywan: [t('阿里云百炼', 'Alibaba Cloud'), 'HappyWan · Model Studio'],
+  seedance: [t('即梦 · 火山方舟', 'Volcengine Ark'), t('Seedance 系列 · API 计费', 'Seedance · metered API')],
+  hailuo: [t('海螺视频', 'Hailuo'), 'MiniMax · Hailuo'],
+  siliconflow: [t('硅基流动', 'SiliconFlow'), 'SiliconFlow · MiniMax H3'],
+  wavespeed: ['WaveSpeed', 'InfiniteTalk · LongCat Avatar'],
+  ltx: [t('LTX 云服务', 'LTX Cloud'), 'Lightricks · LTX-2.5'],
+  self: [
+    t('自部署', 'Self-hosted'),
+    t('管理自己的推理服务，按模型使用对应的接口。', 'Connect to your own inference servers.'),
+  ],
+  custom: [
+    t('自定义网关', 'Custom gateway'),
+    t('按协议接入第三方托管服务或自己的网关。', 'Connect compatible hosts or your own gateway.'),
+  ],
 }
-const label = (p: { name: string; english: string }) => t(p.name, p.english || p.name)
-const personal = t('个人空间', 'Personal space')
-const providerName = (id: string) => {
-  const item = providers.find((p) => p.id === id)
-  return item ? label(item) : id
+const cloudIds = accountProviders.map((p) => p.id)
+const localIds = ['self', 'custom']
+const platformFor = (profile: Profile) => platformOf({ ...profile, revision: '' })
+const cancelMessage = t('放弃还没保存的修改？', 'Discard unsaved changes?')
+const addLabel = t('添加账号', 'Add account')
+const backLabel = t('返回平台', 'Back to platform')
+const editLabel = t('编辑', 'Edit')
+const loading = <LoaderCircle className="spin" aria-hidden />
+function legacyList(lib: Library, id: string) {
+  return lib.profiles?.items.filter((p) => !p.platformId && platformFor(p) === id) || []
 }
-const regionName = (code: string) =>
-  t(['北京', '中国香港', '新加坡', '东京', '法兰克福', '弗吉尼亚'][happyRegions.indexOf(code)] || code, code)
-function Mark({ id }: { id: string }) {
-  const Icon = icons[id] || Cloud
-  return (
-    <span className="pv-mark" data-provider={id}>
-      <Icon aria-hidden />
-    </span>
-  )
+function accounts(lib: Library, id: string) {
+  return [
+    ...(lib.personal?.items || []).map((a) => ({ ...a, managed: false })),
+    ...(lib.managed?.items || []).map((a) => ({ ...a, managed: true })),
+  ].filter((a) => a.provider === id)
 }
-
-function guide(id: string) {
-  switch (id) {
-    case 'xyq':
-      return t(
-        '使用小云雀 Access Key。默认从个人空间扣分，可另选团队空间。',
-        'Use a Xiaoyunque Access Key. Credits come from your personal space unless you select a team.',
-      )
-    case 'happywan':
-      return t(
-        '在百炼控制台复制业务空间 ID，并使用同一地域和空间的 API Key。',
-        'Copy your workspace ID in Model Studio and use an API key for that workspace and region.',
-      )
-    case 'seedance':
-      return t(
-        'Seedance 通过火山方舟 API 调用并单独计费，即梦会员额度不可用。',
-        'Seedance uses a separately billed Volcengine Ark API key. Jimeng subscription credits do not apply.',
-      )
-    case 'hailuo':
-      return t(
-        '使用 MiniMax 国内开放平台的 API Key，请确认已开通视频生成。',
-        'Use a MiniMax China API key with access to video generation.',
-      )
-    case 'ltx':
-      return t(
-        '使用 LTX 官方云服务密钥。自部署 MSR V2 请在模型列表选择本地连接。',
-        'Use an LTX cloud key. For self-hosted MSR V2, select a local connection in the model list.',
-      )
-    default:
-      return t(
-        '在服务商控制台创建 API Key，并确认账号已开通视频生成。',
-        'Create an API key in the provider console and check your video generation access.',
-      )
+function initialView(props: Props, lib: Library): View {
+  const { initialProfileId, initialProtocol, initialAccountId, initialPlatformId } = props
+  const profile = lib.profiles?.items.find((p) => p.id === initialProfileId)
+  const target = initialPlatformId || profile?.platformId
+  const matched = target
+    ? lib.managed?.items.find((a) => a.id === target)
+    : lib.personal?.items.find((a) => a.id === initialAccountId)
+  if (matched)
+    return { platform: matched.provider, editAccount: true, account: { id: matched.id, managed: !!target } }
+  if (profile && !profile.platformId) return { platform: platformFor(profile), profile: profile.id }
+  if (initialProtocol) {
+    const platform = platformOf({ id: 'new', revision: '', name: '', protocol: initialProtocol })
+    return { platform, protocol: providerFor(initialProtocol) ? undefined : initialProtocol }
   }
-}
-
-function Models({ catalog, preview }: { catalog: Catalog; preview: boolean }) {
-  const { models, source, balance } = catalog
-  const discovered = source === 'account'
-  return (
-    <section className="pv-models">
-      <div className="pv-line">
-        <strong>
-          {preview ? t('模型预览', 'Model preview') : t('模型目录', 'Models')} · {models.length}
-        </strong>
-        <span className="pv-origin" data-found={discovered}>
-          {discovered ? <CheckCircle2 /> : <Layers />}
-          {discovered ? t('平台返回', 'Found on account') : t('内置目录', 'Built-in catalog')}
-        </span>
-      </div>
-      {typeof balance === 'number' && (
-        <div className="pv-balance">
-          {t('可用积分', 'Available credits')} <b>{balance.toLocaleString(t('zh-CN', 'en-US'))}</b>
-        </div>
-      )}
-      {!discovered && (
-        <p>
-          {t(
-            '仅显示画布已适配的预设，实际模型权限以平台为准。',
-            'These are supported presets. Model access depends on the provider.',
-          )}
-        </p>
-      )}
-      {models.length ? (
-        <ul>
-          {models.map((m) => (
-            <li key={m.protocol + '/' + m.model}>
-              <Film aria-hidden />
-              <span>{label(m)}</span>
-              {m.model !== label(m) && <code title={m.model}>{m.model}</code>}
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p>
-          {t(
-            '当前账号没有可用的视频模型，请检查服务权限后重新同步。',
-            'No video models found. Check your permissions and sync again.',
-          )}
-        </p>
-      )}
-    </section>
+  const first = cloudIds.find(
+    (id) =>
+      accounts(lib, id).length || legacyList(lib, id).length || lib.shared.some((c) => platformOf(c) === id),
   )
+  return { platform: first || 'xyq' }
 }
 
-export function PersonalVideos({ onClose, onChanged, busy, initialAccountId }: Props) {
+export function PersonalVideos(props: Props & { onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
-  const body = useRef<HTMLDivElement>(null)
-  const request = useRef<AbortController | undefined>(undefined)
-  const [directory, setDirectory] = useState<Directory>()
-  const [account, setAccount] = useState<Account>()
-  const [provider, setProvider] = useState(providers[0])
-  const [editing, edit] = useState(false)
-  const [name, setName] = useState('')
-  const [key, setKey] = useState('')
-  const [region, setRegion] = useState(happyRegions[0])
-  const [workspace, setWorkspace] = useState('')
-  const [teamId, setTeamId] = useState('0')
-  const [spaces, setSpaces] = useState<Space[]>()
-  const [preview, setPreview] = useState<Catalog>()
-  const [working, setWorking] = useState<Action>()
-  const [notice, notify] = useState<Notice>()
-  const [confirmation, confirm] = useState<Destination | 'remove'>()
-  const waiting = !!working
-  const xyq = provider.id === 'xyq'
-  const happy = provider.id === 'happywan'
-  const form = !account || editing
-  const canRead = !!(key.trim() || account) && (!happy || !!happyBase(workspace, region))
-  const canWrite = canRead && !!name.trim() && !busy && !waiting
-  const keyLabel = xyq ? 'Access Key' : 'API Key'
-  const selected = account?.id || provider.id
-  const cancel = t('取消', 'Cancel')
-  const count = directory?.items.length || 0
-
-  function display(list: Directory, item?: Account, p = providers[0]) {
-    if (item) p = providers.find((x) => x.id === item.provider) || p
-    const used = new Set(list.items.map((x) => x.name.toLowerCase()))
-    let nickname = label(p)
-    for (let n = 2; used.has(nickname.toLowerCase()); n++) nickname = label(p) + ' ' + n
-    setAccount(item)
-    setProvider(p)
-    edit(false)
-    setName(item?.name || nickname)
-    setKey('')
-    setRegion(item?.region || happyRegions[0])
-    setWorkspace(item?.workspace || '')
-    setTeamId(item?.teamId || '0')
-    setSpaces(undefined)
-    setPreview(undefined)
-    notify(undefined)
-    confirm(undefined)
-    body.current?.scrollTo(0, 0)
+  const [locked, setLocked] = useState(false)
+  const [dirty, setDirty] = useState(false)
+  function close() {
+    if (!locked && (!dirty || window.confirm(cancelMessage))) props.onClose()
   }
-  function go(target: Destination, discard = false) {
-    if (working && ['save', 'sync', 'remove'].includes(working)) return
-    if (key && !discard) {
-      confirm(target)
-      return
-    }
-    request.current?.abort()
-    request.current = undefined
-    setWorking(undefined)
-    if (target === 'close') return onClose()
-    if (!directory) return
-    if (target === 'cancel') display(directory, account)
-    else if ('account' in target) display(directory, target.account)
-    else display(directory, undefined, target.provider)
-  }
-
-  async function run(action: Action) {
-    if (request.current) return
-    const write = ['remove', 'sync', 'save'].includes(action)
-    if (write && busy) return
-    const controller = new AbortController()
-    request.current = controller
-    setWorking(action)
-    confirm(undefined)
-    notify(undefined)
-    const signal = AbortSignal.any([
-      controller.signal,
-      AbortSignal.timeout(action === 'load' ? 12000 : 45000),
-    ])
-    const reference = { id: account?.id, revision: directory?.revision }
-    const draft = {
-      ...reference,
-      name: name.trim(),
-      ...(key.trim() && { key: key.trim() }),
-      ...(!account && {
-        provider: provider.id,
-        ...(xyq && { teamId }),
-        ...(happy && { workspace, region }),
-      }),
-    }
-    const payload =
-      action === 'load'
-        ? undefined
-        : action === 'spaces'
-          ? { key: key.trim() }
-          : action === 'sync' || action === 'remove'
-            ? reference
-            : draft
-    const path = action === 'sync' ? 'save' : action
-    try {
-      const data = await api<Directory | Catalog | { items: Space[] }>(
-        'video-accounts' + (action === 'load' ? '' : '/' + path),
-        payload,
-        false,
-        signal,
-      )
-      if (controller.signal.aborted) return
-      if (action === 'spaces') {
-        const options = (data as { items: Space[] }).items.filter((s) => s.id !== '0')
-        setSpaces(options)
-        if (!options.some((s) => s.id === teamId)) setTeamId('0')
-        setPreview(undefined)
-        notify({
-          text: options.length
-            ? t('请选择扣费空间，再绑定账号。', 'Choose your billing space before connecting.')
-            : t('仅找到个人空间。', 'Only your personal space is available.'),
-        })
-      } else if (action === 'preview') {
-        const result = data as Catalog
-        setPreview(result)
-        notify({
-          text:
-            result.source === 'account'
-              ? t('已读取账号模型，尚未保存。', 'Account models loaded. Changes are not saved yet.')
-              : t(
-                  '已载入内置目录，未核实账号权限。',
-                  'Built-in presets loaded. Account permissions are unverified.',
-                ),
-        })
-        requestAnimationFrame(() =>
-          body.current?.querySelector('.pv-models')?.scrollIntoView({ block: 'nearest' }),
-        )
-      } else {
-        const list = data as Directory
-        const target =
-          action === 'remove'
-            ? undefined
-            : account
-              ? list.items.find((v) => v.id === account.id)
-              : action === 'save'
-                ? list.items.find((v) => !directory?.items.some((old) => old.id === v.id))
-                : undefined
-        setDirectory(list)
-        const requested = action === 'load' && !directory && initialAccountId
-        if (requested) {
-          const existing = list.items.find((item) => item.id === requested)
-          display(list, existing)
-          if (existing) edit(true)
-          else
-            notify({
-              error: true,
-              text: t('该账号已移除，请重新选择。', 'That account was removed. Choose another.'),
-            })
-        } else display(list, target || list.items[0])
-        if (write || (directory && directory.revision !== list.revision)) onChanged(target?.id)
-        if (write) {
-          notify({
-            text:
-              action === 'remove'
-                ? t('已移除该账号及其模型。', 'Account and its models removed.')
-                : action === 'sync'
-                  ? t('模型目录已更新。', 'Model list updated.')
-                  : t(
-                      '账号已保存。返回模型列表即可选择，当前模型保持不变。',
-                      'Account saved. Return to the picker to choose a model. Your selection is unchanged.',
-                    ),
-          })
-        }
-      }
-    } catch (e) {
-      if (controller.signal.aborted) return
-      const server = e instanceof Error && 'status' in e
-      const uncertain = write && (!server || Number(e.status) >= 500)
-      const message =
-        server && !(key.trim() && e.message.includes(key.trim()))
-          ? statusLabel(e.message)
-          : t('连接失败，请检查网络后重试。', 'Connection failed. Check your network and try again.')
-      notify({
-        error: true,
-        reload: uncertain || (server && e.status === 409),
-        text: uncertain
-          ? t(
-              '未收到保存结果。请重新读取账号列表，确认后再操作。',
-              'No confirmation received. Reload your accounts before trying again.',
-            )
-          : message,
-      })
-    } finally {
-      if (request.current === controller) {
-        request.current = undefined
-        setWorking(undefined)
-      }
-    }
-  }
-
   useEffect(() => {
     const el = dialog.current!
     el.showModal()
-    void run('load')
-    return () => {
-      request.current?.abort()
-      request.current = undefined
-      el.close()
-    }
+    return () => el.close()
   }, [])
-
-  function changeKey(next: string) {
-    setKey(next)
-    setPreview(undefined)
-    notify(undefined)
-    if (!account) {
-      setTeamId('0')
-      setSpaces(undefined)
-    }
-  }
-  function pick(id: string) {
-    if (id === selected) return
-    const item = directory?.items.find((v) => v.id === id)
-    const p = providers.find((v) => v.id === id)
-    if (item) go({ account: item })
-    else if (p) go({ provider: p })
-  }
-  const close = () => go('close')
-  const locked = working === 'save' || working === 'sync' || working === 'remove'
-  const spaceLabel =
-    teamId === '0'
-      ? personal
-      : (account?.teamName || spaces?.find((s) => s.id === teamId)?.name || t('团队空间', 'Team space')) +
-        ' · ' +
-        teamId
-  const privacy = t('仅本人可用', 'Only you')
-  const connected = t('已绑定', 'Connected')
-  const add = t('添加账号', 'Add account')
-  const getKey = t('获取密钥', 'Get a key')
-  const spinner = <LoaderCircle className="spin" aria-hidden />
-  const remove = t('移除账号', 'Remove account')
-  const catalog = preview ||
-    (!key.trim() && account) || {
-      source: 'catalog' as const,
-      models: provider.models.filter((v) => v.model !== 'happywan-prime-us' || region === 'us-east-1'),
-    }
-
   return createPortal(
     <dialog
       ref={dialog}
-      className="dialog personal-videos"
       aria-labelledby="pv-title"
+      className="dialog personal-videos"
       onCancel={(e) => {
         e.preventDefault()
         e.stopPropagation()
-        if (confirmation) confirm(undefined)
-        else close()
+        close()
       }}
       onClick={(e) => {
         e.stopPropagation()
@@ -422,441 +129,460 @@ export function PersonalVideos({ onClose, onChanged, busy, initialAccountId }: P
       }}
     >
       <header>
-        <div className="pv-heading">
-          <KeyRound aria-hidden />
-          <strong id="pv-title">{t('我的云账号', 'My cloud accounts')}</strong>
-          <span>
-            <LockKeyhole aria-hidden />
-            {privacy}
-          </span>
-        </div>
+        <strong id="pv-title">
+          <SlidersHorizontal />
+          {t('管理视频平台', 'Manage video platforms')}
+        </strong>
         <button
           type="button"
           className="icon"
           aria-label={t('关闭', 'Close')}
-          disabled={locked}
           onClick={close}
+          disabled={locked}
         >
           <X />
         </button>
       </header>
-      {!directory ? (
-        <div className="pv-loading" role={notice?.error ? 'alert' : 'status'}>
-          {notice?.error ? (
-            <>
-              <CircleAlert />
-              <span>{notice.text}</span>
-              <button className="minor" onClick={() => run('load')}>
-                {t('重新加载', 'Retry')}
-              </button>
-            </>
-          ) : (
-            <>
-              {spinner}
-              {t('正在读取账号…', 'Loading accounts…')}
-            </>
-          )}
-        </div>
-      ) : (
-        <div className="pv-layout">
-          <nav aria-label={t('账号与服务商', 'Accounts and providers')} className="pv-nav">
-            {!!count && (
-              <>
-                <h3>
-                  {connected} · {count}
-                </h3>
-                {directory.items.map((a) => (
-                  <button
-                    key={a.id}
-                    disabled={waiting}
-                    aria-pressed={a.id === selected}
-                    onClick={() => pick(a.id)}
-                  >
-                    <Mark id={a.provider} />
-                    <span title={a.name}>
-                      <strong>{a.name}</strong>
-                      <small>
-                        {providerName(a.provider)} · {a.models.length}
-                      </small>
-                    </span>
-                    {selected === a.id && <ChevronRight />}
-                  </button>
-                ))}
-              </>
-            )}
-            <h3>
-              <Plus />
-              {add}
-            </h3>
-            {providers.map((p) => (
-              <button
-                key={p.id}
-                disabled={waiting}
-                aria-pressed={p.id === selected}
-                onClick={() => pick(p.id)}
-              >
-                <Mark id={p.id} />
-                <span className="pv-provider">{label(p)}</span>
-                {selected === p.id && <ChevronRight />}
-              </button>
-            ))}
-          </nav>
-          <div className="pv-mobile">
-            <select
-              value={selected}
-              disabled={waiting}
-              onChange={(e) => pick(e.target.value)}
-              aria-label={t('账号与服务商', 'Accounts and providers')}
-            >
-              {!!count && (
-                <optgroup label={connected}>
-                  {directory.items.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name} · {providerName(a.provider)}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              <optgroup label={add}>
-                {providers.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {add} · {label(p)}
-                  </option>
-                ))}
-              </optgroup>
-            </select>
-          </div>
-          <form
-            className="pv-main"
-            onSubmit={(e) => {
-              e.preventDefault()
-              e.stopPropagation()
-              if (form && canWrite && !confirmation) void run('save')
-            }}
-          >
-            <div className="pv-content" ref={body}>
-              <div className="pv-line pv-title">
-                <Mark id={provider.id} />
-                <div>
-                  <h2>{account?.name || label(provider)}</h2>
-                  <p>
-                    {account
-                      ? label(provider) + ' · ' + t('已绑定', 'Connected')
-                      : t('绑定一次，即可选择多个模型。', 'Connect once for all supported models.')}
-                  </p>
-                </div>
-                {form && provider.keyUrl && (
-                  <a href={provider.keyUrl} target="_blank" rel="noopener noreferrer" className="pv-link">
-                    {getKey}
-                    <ExternalLink />
-                  </a>
-                )}
-              </div>
-              {account && (
-                <div className="pv-info">
-                  <span>
-                    <CheckCircle2 />
-                    {t('更新于 ', 'Updated ')}
-                    {new Date(account.updatedAt).toLocaleString(t('zh-CN', 'en-US'), {
-                      month: 'short',
-                      day: 'numeric',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
-                  </span>
-                  {xyq && (
-                    <span>
-                      {t('扣费空间 · ', 'Billed to ')}
-                      {spaceLabel}
-                    </span>
-                  )}
-                  {happy && (
-                    <span>
-                      {workspace} · {regionName(region)}
-                    </span>
-                  )}
-                </div>
-              )}
-              {form && (
-                <fieldset className="pv-fields" disabled={waiting}>
-                  <label>
-                    <span>{t('账号名称', 'Account name')}</span>
-                    <input
-                      required
-                      autoComplete="off"
-                      maxLength={40}
-                      value={name}
-                      onChange={(e) => {
-                        setName(e.target.value)
-                        notify(undefined)
-                      }}
-                    />
-                  </label>
-                  {happy && !account && (
-                    <div className="pv-pair">
-                      <label>
-                        <span>{t('业务空间 ID', 'Workspace ID')}</span>
-                        <input
-                          required
-                          spellCheck={false}
-                          maxLength={63}
-                          placeholder="ws-…"
-                          autoComplete="off"
-                          value={workspace}
-                          onChange={(e) => {
-                            setWorkspace(e.target.value.trim().toLowerCase())
-                            changeKey('')
-                          }}
-                        />
-                      </label>
-                      <label>
-                        <span>{t('地域', 'Region')}</span>
-                        <select
-                          value={region}
-                          onChange={(e) => {
-                            setRegion(e.target.value)
-                            changeKey('')
-                          }}
-                        >
-                          {happyRegions.map((code) => (
-                            <option key={code} value={code}>
-                              {regionName(code)}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    </div>
-                  )}
-                  <label>
-                    <span>
-                      {keyLabel}
-                      {account && <small>{t('留空保留原密钥', 'Leave blank to keep your key')}</small>}
-                    </span>
-                    <input
-                      type="password"
-                      required={!account}
-                      autoComplete="new-password"
-                      autoCapitalize="off"
-                      spellCheck={false}
-                      value={key}
-                      onChange={(e) => changeKey(e.target.value)}
-                      placeholder={
-                        account
-                          ? t('已保存，输入新密钥可替换', 'Saved. Enter a new key to replace it')
-                          : t('粘贴密钥，不含 Bearer 前缀', 'Paste your key without Bearer')
-                      }
-                    />
-                  </label>
-                  <p>
-                    {account && xyq
-                      ? t(
-                          '绑定后扣费空间固定。使用其他空间请新增账号。',
-                          'To bill another space, add a separate account.',
-                        )
-                      : guide(provider.id)}
-                  </p>
-                  {xyq && !account && (
-                    <div className="pv-pair pv-billing">
-                      <label>
-                        <span>{t('扣费空间', 'Billing space')}</span>
-                        <select
-                          value={teamId}
-                          onChange={(e) => {
-                            setTeamId(e.target.value)
-                            setPreview(undefined)
-                            notify(undefined)
-                          }}
-                        >
-                          <option value="0">{personal}</option>
-                          {spaces?.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.name} · {s.id}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <button
-                        type="button"
-                        className="minor"
-                        disabled={!key.trim()}
-                        onClick={() => run('spaces')}
-                      >
-                        {working === 'spaces' ? spinner : <RefreshCw />}
-                        {spaces ? t('刷新空间', 'Refresh spaces') : t('获取团队空间', 'Find team spaces')}
-                      </button>
-                    </div>
-                  )}
-                </fieldset>
-              )}
-              {!form && (
-                <div className="pv-actions">
-                  <button
-                    type="button"
-                    disabled={waiting}
-                    className="minor"
-                    onClick={() => {
-                      edit(true)
-                      notify(undefined)
-                      confirm(undefined)
-                    }}
-                  >
-                    <Pencil />
-                    {t('编辑账号', 'Edit account')}
-                  </button>
-                  <button
-                    type="button"
-                    className="pv-link pv-delete"
-                    disabled={waiting || busy}
-                    onClick={() => {
-                      notify(undefined)
-                      confirm('remove')
-                    }}
-                  >
-                    <Trash2 />
-                    {remove}
-                  </button>
-                </div>
-              )}
-              <div className="pv-policy">
-                <ShieldCheck />
-                <span>
-                  {t(
-                    '密钥保存在画布服务器。生成时会将提示词和所选素材发送给服务商，按对应账号或空间计费。',
-                    'Keys are stored on the canvas server. Rendering sends your prompt and media to the provider and bills the selected account or space.',
-                  )}
-                  {form && !window.isSecureContext && (
-                    <strong>
-                      {t(
-                        ' 当前连接未加密，请在可信网络或 HTTPS 下填写密钥。',
-                        ' This connection is unencrypted. Use a trusted network or HTTPS.',
-                      )}
-                    </strong>
-                  )}
-                </span>
-              </div>
-              <Models catalog={catalog} preview={!!preview} />
-            </div>
-            <div className="pv-footer">
-              {confirmation ? (
-                <>
-                  <div role="alert" className="pv-notice" data-error="true">
-                    <CircleAlert />
-                    {confirmation === 'remove'
-                      ? t(
-                          '移除后，这个账号的模型会从列表消失。已生成的视频保留，相关镜头需重新选择模型。',
-                          'Removing this account removes its models. Existing videos stay available. Reselect a model for affected shots.',
-                        )
-                      : t(
-                          '尚未保存密钥。离开会清空本次输入。',
-                          'The key has not been saved. Leaving will clear your input.',
-                        )}
-                  </div>
-                  <div className="pv-buttons">
-                    <button type="button" className="minor" onClick={() => confirm(undefined)}>
-                      {cancel}
-                    </button>
-                    <button
-                      type="button"
-                      className="minor pv-danger"
-                      disabled={confirmation === 'remove' && busy}
-                      onClick={() => (confirmation === 'remove' ? run('remove') : go(confirmation, true))}
-                    >
-                      {confirmation === 'remove'
-                        ? t('确认移除', 'Remove account')
-                        : t('放弃输入', 'Discard changes')}
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  {working === 'remove' && (
-                    <div role="status" className="pv-notice">
-                      {spinner}
-                      {t('正在移除账号…', 'Removing account…')}
-                    </div>
-                  )}
-                  {notice && (
-                    <div
-                      className="pv-notice"
-                      data-error={!!notice.error}
-                      role={notice.error ? 'alert' : 'status'}
-                    >
-                      {notice.error ? <CircleAlert /> : <Check />}
-                      <span>{notice.text}</span>
-                      {notice.reload && (
-                        <button
-                          type="button"
-                          className="pv-link"
-                          disabled={waiting}
-                          onClick={() => run('load')}
-                        >
-                          {t('重新读取', 'Reload')}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                  {busy && (
-                    <p>
-                      {t(
-                        '请等待当前任务操作完成后再修改账号。',
-                        'Wait for the current operation before changing accounts.',
-                      )}
-                    </p>
-                  )}
-                  {form ? (
-                    <div className="pv-buttons">
-                      {editing && (
-                        <button
-                          type="button"
-                          disabled={waiting}
-                          className="pv-link"
-                          onClick={() => go('cancel')}
-                        >
-                          {cancel}
-                        </button>
-                      )}
-                      <button
-                        className="minor"
-                        type="button"
-                        disabled={!canRead || waiting}
-                        onClick={() => run('preview')}
-                      >
-                        {working === 'preview' ? spinner : <ScanLine />}
-                        {t('预览模型', 'Preview models')}
-                      </button>
-                      <button className="primary" type="submit" disabled={!canWrite}>
-                        {working === 'save' ? spinner : <Check />}
-                        {working === 'save'
-                          ? t('正在同步…', 'Syncing…')
-                          : editing
-                            ? t('保存修改', 'Save changes')
-                            : t('绑定并同步', 'Connect & sync')}
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="pv-buttons">
-                      <button
-                        type="button"
-                        disabled={waiting || busy}
-                        className="minor"
-                        onClick={() => run('sync')}
-                      >
-                        {working === 'sync' ? spinner : <RefreshCw />}
-                        {working === 'sync' ? t('同步中…', 'Syncing…') : t('同步模型', 'Sync models')}
-                      </button>
-                      <button type="button" disabled={locked} className="primary" onClick={close}>
-                        {t('返回选模型', 'Choose a model')}
-                        <ArrowRight />
-                      </button>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          </form>
-        </div>
-      )}
+      <PlatformHub {...props} guardDirty={setDirty} guardPending={setLocked} finish={close} />
     </dialog>,
     document.body,
+  )
+}
+
+export function PlatformHub(
+  props: Props & {
+    guardDirty?: (dirty: boolean) => void
+    guardPending?: (v: boolean) => void
+    finish?: () => void
+  },
+) {
+  const { busy, onChanged, canManage, preferTeam, health, finish } = props
+  const [library, show] = useState<Library>()
+  const [view, setView] = useState<View>({ platform: 'xyq' })
+  const [dirty, setDirty] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [problem, report] = useState('')
+  const [notice, notify] = useState('')
+  const content = useRef<HTMLDivElement>(null)
+  const sequence = useRef(0)
+  const isTeam = team.mode === 'team'
+  const defaultManaged = canManage && (!isTeam || !!preferTeam)
+  const { platform } = view
+  function jump(next: View) {
+    setView(next)
+    notify('')
+    content.current?.scrollTo(0, 0)
+  }
+  function go(next: View) {
+    if (pending || (dirty && !window.confirm(cancelMessage))) return
+    if (view.profile || view.protocol) void load(next)
+    else jump(next)
+  }
+  async function load(next?: View, message = '') {
+    const n = ++sequence.current
+    show(undefined)
+    report('')
+    notify('')
+    try {
+      const get = <T,>(path: string) => api<T>(path, undefined, false, AbortSignal.timeout(12000))
+      const [personal, managed, profiles, choices] = await Promise.all([
+        get<Directory>('video-accounts').catch(() => undefined),
+        canManage ? get<Directory>('video-platforms') : undefined,
+        canManage ? get<Profiles>('settings/profiles') : undefined,
+        !canManage ? get<VideoChoiceState>('video-choice') : undefined,
+      ])
+      if (n !== sequence.current) return
+      if (managed && profiles && managed.revision !== profiles.revision)
+        throw Error(t('模型设置已更新，请刷新。', 'Settings changed. Reload.'))
+      const data = {
+        personal,
+        managed,
+        profiles,
+        shared: choices?.videoChoices.items.filter((p) => !p.personal) || [],
+      }
+      show(data)
+      const chosen = next || initialView(props, data)
+      jump(chosen)
+      notify(message)
+    } catch (err) {
+      if (n === sequence.current)
+        report(err instanceof Error ? statusLabel(err.message) : t('读取失败', 'Could not load settings'))
+    }
+  }
+  useEffect(() => {
+    void load()
+    return () => {
+      sequence.current++
+    }
+  }, [])
+  useEffect(() => {
+    props.guardDirty?.(dirty)
+  }, [dirty, props.guardDirty])
+  useEffect(() => {
+    props.guardPending?.(pending)
+  }, [pending, props.guardPending])
+  function reload() {
+    if (!pending && (!dirty || window.confirm(cancelMessage))) {
+      void load({ platform })
+      onChanged()
+    }
+  }
+  if (!library)
+    return (
+      <div className="pv-loading" role={problem ? 'alert' : 'status'}>
+        {problem ? (
+          <>
+            <CircleAlert />
+            {problem}
+            <button className="minor" onClick={() => void load()}>
+              {t('重试', 'Retry')}
+            </button>
+          </>
+        ) : (
+          <>
+            {loading}
+            {t('读取平台设置…', 'Loading platforms…')}
+          </>
+        )}
+      </div>
+    )
+  const rows = accounts(library, platform)
+  const provider = accountProviders.find((p) => p.id === platform)
+  const legacy = legacyList(library, platform)
+  const shared = library.shared.filter((p) => platformOf(p) === platform)
+  const adopt = legacy.find((p) => p.id === view.adopt)
+  const advanced = canManage && !!(view.profile || view.protocol)
+  const account =
+    view.adding || adopt
+      ? undefined
+      : rows.find((a) => a.id === view.account?.id) ||
+        rows.find((a) => a.managed === defaultManaged) ||
+        rows[0]
+  const managed = account?.managed ?? (adopt ? true : (view.managed ?? defaultManaged))
+  const directory = managed ? library.managed : library.personal
+  const [title, desc] = labels[platform]
+  const used = new Set(directory?.items.map((a) => a.name.toLowerCase()))
+  let defaultName = title
+  for (let i = 2; used.has(defaultName.toLowerCase()); i++) defaultName = title + ' ' + i
+  const connected = !!(rows.length + shared.length + legacy.length)
+  const adding = !!provider && !adopt && !account && (!connected || view.adding)
+  const local = localIds.includes(platform)
+  function count(id: string) {
+    return (
+      accounts(library!, id).reduce((n, a) => n + a.models.length, 0) +
+      legacyList(library!, id).length +
+      library!.shared.filter((p) => platformOf(p) === id).length
+    )
+  }
+  function tab(id: string) {
+    const n = count(id)
+    return (
+      <button
+        key={id}
+        type="button"
+        disabled={pending}
+        aria-pressed={id === platform}
+        onClick={() => {
+          if (id !== platform || advanced || view.adding || adopt) go({ platform: id })
+        }}
+      >
+        <PlatformMark id={id} />
+        <span>{labels[id][0]}</span>
+        {n > 0 ? <b title={t(n + ' 个模型', n + ' models')}>{n}</b> : <small>{t('未接入', 'Off')}</small>}
+      </button>
+    )
+  }
+  const back = () => go({ platform })
+  function editorSaved(profiles?: Profiles, removed?: boolean) {
+    onChanged()
+    if (removed) {
+      void load({ platform }, t('已移除连接。', 'Connection removed.'))
+      return
+    }
+    if (profiles) show((old) => old && { ...old, profiles })
+  }
+  const showScope = adding && isTeam && canManage
+  const add = () => go({ platform, adding: true })
+  return (
+    <div className="pv-layout" data-dirty={dirty} data-pending={pending}>
+      <nav className="pv-nav" aria-label={t('视频平台', 'Video platforms')}>
+        <div className="pv-line">
+          <h3>{t('官方平台', 'Providers')}</h3>
+          <button
+            type="button"
+            disabled={pending}
+            className="icon"
+            aria-label={t('刷新平台', 'Refresh platforms')}
+            onClick={reload}
+          >
+            <RefreshCw />
+          </button>
+        </div>
+        {cloudIds.map(tab)}
+        <h3>{t('自有服务', 'Infrastructure')}</h3>
+        {localIds.map(tab)}
+      </nav>
+      <div className="pv-mobile">
+        <select
+          aria-label={t('切换平台', 'Switch platforms')}
+          value={platform}
+          disabled={pending}
+          onChange={(e) => go({ platform: e.target.value })}
+        >
+          {[...cloudIds, ...localIds].map((id) => (
+            <option value={id} key={id}>
+              {labels[id][0]} · {count(id) || t('未接入', 'Not connected')}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="icon"
+          onClick={reload}
+          disabled={pending}
+          aria-label={t('刷新平台', 'Refresh platforms')}
+        >
+          <RefreshCw />
+        </button>
+      </div>
+      <div className="pv-content" ref={content}>
+        {advanced ? (
+          <div className="pv-advanced">
+            <button type="button" className="pv-back" onClick={back} disabled={pending}>
+              <ArrowLeft />
+              {backLabel} · {title}
+            </button>
+            <VideoConnection
+              key={view.profile || view.protocol}
+              setPending={setPending}
+              setDirty={setDirty}
+              busy={busy ? 'busy' : undefined}
+              health={health}
+              connect={editorSaved}
+              initialProfileId={view.profile}
+              initialProtocol={view.protocol}
+            />
+          </div>
+        ) : (
+          <>
+            <div className="pv-title">
+              <PlatformMark id={platform} />
+              <div>
+                <h2>{title}</h2>
+                <p>{desc}</p>
+              </div>
+              {provider && connected && !adding && !adopt && (
+                <button type="button" disabled={pending} className="minor" onClick={add}>
+                  <Plus />
+                  {addLabel}
+                </button>
+              )}
+            </div>
+            {provider && !library.personal && (
+              <div role="alert" className="pv-feedback warning">
+                <CircleAlert />
+                {t(
+                  '个人账号列表读取失败，个人接入暂不可用。',
+                  'Personal accounts could not be loaded. Personal setup is unavailable.',
+                )}
+                <button type="button" onClick={reload} disabled={pending}>
+                  {t('重试', 'Retry')}
+                </button>
+              </div>
+            )}
+            {notice && (
+              <div role="status" className="pv-feedback">
+                <Check />
+                {notice}
+                {finish && (
+                  <button type="button" onClick={finish}>
+                    {t('返回选模', 'Pick model')}
+                    <ChevronRight />
+                  </button>
+                )}
+              </div>
+            )}
+            {provider && !adding && !adopt && rows.length > 1 && (
+              <div className="pv-tabs">
+                {rows.map((a) => (
+                  <button
+                    type="button"
+                    key={a.id}
+                    disabled={pending}
+                    onClick={() => {
+                      if (account !== a) go({ platform, account: a })
+                    }}
+                    aria-pressed={account === a}
+                  >
+                    {a.name}
+                    {isTeam && <small>{a.managed ? t('团队', 'Team') : t('个人', 'Personal')}</small>}
+                  </button>
+                ))}
+              </div>
+            )}
+            {showScope && (
+              <div className="pv-owner">
+                <span>{t('账号归属', 'Account owner')}</span>
+                <div>
+                  {[false, true].map((v) => (
+                    <button
+                      type="button"
+                      key={String(v)}
+                      disabled={pending || (!v && !library.personal)}
+                      aria-pressed={managed === v}
+                      onClick={() => {
+                        if (v !== managed) go({ ...view, managed: v })
+                      }}
+                    >
+                      {v ? t('团队管理', 'Team-managed') : t('个人使用', 'Personal')}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {provider && directory && (account || adopt || adding) && (
+              <PlatformAccount
+                initialEdit={view.editAccount}
+                key={[platform, account?.id, adopt?.id, managed].join(':')}
+                {...{
+                  account,
+                  adopt,
+                  provider,
+                  directory,
+                  managed,
+                  busy,
+                  defaultName,
+                  setDirty,
+                  setPending,
+                  reload,
+                }}
+                cancel={adopt || (adding && connected) ? back : undefined}
+                saved={(account, message) => {
+                  onChanged(account?.id)
+                  void load({ platform, account }, message)
+                }}
+              />
+            )}
+            {!adopt && !adding && (
+              <>
+                {!!shared.length && (
+                  <section className="pv-group">
+                    <h3>
+                      {t('团队共享', 'Shared by your team')} · {shared.length}
+                    </h3>
+                    {shared.map((p) => (
+                      <div key={p.id} className="pv-service">
+                        <div>
+                          <strong>{modelTitle(p)}</strong>
+                          <p>{p.platformName || p.name}</p>
+                        </div>
+                      </div>
+                    ))}
+                  </section>
+                )}
+                {!!legacy.length && (
+                  <section className="pv-group">
+                    <h3>
+                      {local
+                        ? t('已配置服务', 'Configured services')
+                        : t('旧版单模型连接', 'Existing single-model connections')}
+                    </h3>
+                    {legacy.map((p) => (
+                      <div key={p.id} className="pv-service">
+                        <div>
+                          <strong>{profileName(p)}</strong>
+                          <p>
+                            {[
+                              p.id === library.profiles?.activeId
+                                ? t('默认模型', 'Default')
+                                : isTeam
+                                  ? p.teamVisible
+                                    ? t('团队共享', 'Team')
+                                    : t('仅管理员', 'Admins only')
+                                  : '',
+                              local ? p.base : p.model,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                        </div>
+                        <div className="pv-tools">
+                          {provider && p.id !== 'default' && !(isTeam && p.teamId === '0') && (
+                            <button
+                              type="button"
+                              className="pv-link"
+                              disabled={pending}
+                              onClick={() => go({ platform, adopt: p.id })}
+                            >
+                              {t('升级为平台账号', 'Upgrade connection')}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="minor"
+                            disabled={pending}
+                            onClick={() => go({ platform, profile: p.id })}
+                          >
+                            <Pencil />
+                            {editLabel}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </section>
+                )}
+                {local &&
+                  (canManage ? (
+                    <section className="pv-group">
+                      <h3>{t('添加服务', 'Add service')}</h3>
+                      {(platform === 'self'
+                        ? ['h3', msr]
+                        : Object.keys(videoProtocols).filter(
+                            (id) => !providerFor(id) && !['h3', msr].includes(id),
+                          )
+                      ).map((id) => (
+                        <button
+                          type="button"
+                          key={id}
+                          className="pv-new"
+                          onClick={() => go({ platform, protocol: id })}
+                        >
+                          <Plus />
+                          <div>
+                            <strong>{id === 'h3' ? 'MiniMax H3' : videoDescriptor(id).name}</strong>
+                            <p>
+                              {id === 'h3'
+                                ? t('Ref2VA · 多图与音视频参考', 'Ref2VA · images, audio & video')
+                                : id === msr
+                                  ? t('ComfyUI · 多图与音色', 'ComfyUI · images & voices')
+                                  : videoDescriptor(id).path}
+                            </p>
+                          </div>
+                          <ChevronRight />
+                        </button>
+                      ))}
+                      {platform === 'custom' && (
+                        <p>
+                          {t(
+                            '可在新建服务里安装适配器，或选择兼容的协议。',
+                            'Install an adapter or choose a compatible protocol in the service editor.',
+                          )}
+                        </p>
+                      )}
+                    </section>
+                  ) : (
+                    <p className="pv-hint">
+                      {t(
+                        '由管理员维护。需要新增或修改服务时，请联系团队管理员。',
+                        'Ask the team administrator to add or update these services.',
+                      )}
+                    </p>
+                  ))}
+              </>
+            )}
+          </>
+        )}
+      </div>
+    </div>
   )
 }

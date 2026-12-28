@@ -254,6 +254,8 @@ export function usesStartupName(entry: { id: string; name: string }) {
   return entry.id === 'default' && (entry.name === '启动默认' || entry.name === '本机配置')
 }
 export type Connection = {
+  platformId?: string
+  platformName?: string
   personal?: boolean
   accountId?: string
   accountName?: string

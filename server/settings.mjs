@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { fail } from './store.mjs'
 import { videoAdapter } from './adapters.mjs'
+import { createVideoPlatforms, platformProfiles, readPlatforms } from './videoPlatforms.mjs'
 import { needsReview } from '../shared/generation.mjs'
 import { configureAdapters, videoDescriptor } from '../shared/protocols.mjs'
 import { parseAdapter } from '../shared/videoLimits.mjs'
@@ -83,6 +84,14 @@ function selfHosted(entry) {
   return !entry.external && ['h3', 'ltx-msr'].includes(entry.protocol)
 }
 
+function platformFields({ platformId, platformName, source }) {
+  return platformId ? { platformId, platformName, source } : {}
+}
+
+function individual(entry) {
+  if (entry?.platformId) fail('此模型由平台账号管理，请在平台中修改或移除账号', 409)
+}
+
 // A grant to a local renderer must not silently carry over to a paid provider.
 function retainedVisibility(previous, entry, granted) {
   if (granted && (previous.protocol !== entry.protocol || previous.external !== entry.external))
@@ -128,6 +137,8 @@ export function createSettings(root, env = process.env, jobs = () => []) {
     return !personal(entry) || (actor && entry.keyOwner === actor)
   }
   function checkSharing(next) {
+    if (team && next.entries.some((p) => p.platformId && !p.teamVisible && p.id === next.activeId))
+      fail('团队默认模型必须向成员开放，请先切换默认模型或开放该平台', 409)
     if (
       personal(next.manual) ||
       next.entries.some((p) => personal(p) && (!p.keyOwner || p.teamVisible || next.activeId === p.id))
@@ -181,11 +192,14 @@ export function createSettings(root, env = process.env, jobs = () => []) {
         ...storedConfig(item),
       }
     })
+    const platforms = readPlatforms(saved.platforms, seen, team)
+    entries.push(...platformProfiles(platforms))
     if (activeId !== DEFAULT && !entries.some((entry) => entry.id === activeId))
       fail('已启用的模型连接不存在')
     return {
       activeId,
       entries,
+      platforms,
       adapters,
       manual: manual ? storedConfig(manual) : undefined,
       ...(saved.defaultName !== undefined && { defaultName: profileName(saved.defaultName) }),
@@ -199,7 +213,7 @@ export function createSettings(root, env = process.env, jobs = () => []) {
   let revision = randomUUID()
   // Bootstrap once. Never override, duplicate or re-publish a team's saved
   // connections. This also keeps an explicit removal effective across restarts.
-  const ltxUrl = env.FRAMEISLET_LTX_URL ?? videoDescriptor('ltx-msr').placeholder
+  const ltxUrl = env.FRAMEISLET_LTX_URL
   if (team && ltxUrl && !existsSync(file)) {
     const protocol = 'ltx-msr'
     persist({
@@ -307,6 +321,7 @@ export function createSettings(root, env = process.env, jobs = () => []) {
     return {
       id,
       revision: stamp,
+      ...platformFields(entry),
       ...(entry.capabilities && { capabilities: entry.capabilities }),
       ...spaceFields(entry),
       base: entry.base,
@@ -379,6 +394,7 @@ export function createSettings(root, env = process.env, jobs = () => []) {
       base,
       model,
       pollSeconds,
+      ...platformFields(entry),
       ...(entry.protocol === 'h3' ? {} : { protocol: entry.protocol }),
       ...(entry.external && { external: true }),
       ...spaceFields(entry),
@@ -442,7 +458,7 @@ export function createSettings(root, env = process.env, jobs = () => []) {
       next.teamDefaultsInitialized ||
       next.entries.length ||
       next.adapters.length
-        ? { version: 2, ...next }
+        ? { version: 2, ...next, entries: next.entries.filter((p) => !p.platformId) }
         : next.manual
     if (contents) {
       const temp = file + '.' + randomUUID()
@@ -461,6 +477,7 @@ export function createSettings(root, env = process.env, jobs = () => []) {
     // Older clients edit the active connection. Never copy its credential
     // into the default connection when the selected entry happens to be named.
     const selected = getEntry(state.activeId)
+    individual(selected)
     const entry = draft(input, selected, actor)
     if (state.activeId === DEFAULT)
       persist({
@@ -546,6 +563,7 @@ export function createSettings(root, env = process.env, jobs = () => []) {
     if (input?.addFamily) return addFamily(input, actor)
     const id = input?.id ?? NEW
     const source = ownedEntry(id, actor)
+    individual(source)
     const entry = draft(
       input?.editDefault
         ? {
@@ -607,7 +625,7 @@ export function createSettings(root, env = process.env, jobs = () => []) {
     checkRevision(input)
     const id = input?.id
     if (id === DEFAULT) fail('启动配置不能移除，请使用恢复默认')
-    ownedEntry(id, actor)
+    individual(ownedEntry(id, actor))
     const pending = recoveries(id).length
     if (pending)
       fail('此连接仍有 ' + pending + ' 个任务待核对或下载。请先在生成记录中恢复，或保留连接并清除密钥。', 409)
@@ -643,8 +661,22 @@ export function createSettings(root, env = process.env, jobs = () => []) {
     configureAdapters(next)
     return profiles(actor)
   }
+  const platforms = createVideoPlatforms({
+    team,
+    jobs,
+    ownedEntry,
+    snapshot: () => ({ revision, activeId: state.activeId, platforms: state.platforms || [] }),
+    persist(platforms, adoptId) {
+      const legacy = state.entries.filter((p) => !p.platformId && p.id !== adoptId)
+      const entries = [...legacy, ...platformProfiles(platforms)]
+      if (state.activeId !== DEFAULT && !entries.some((p) => p.id === state.activeId))
+        fail('此平台包含当前默认模型，请先切换默认模型', 409)
+      persist({ ...state, entries, platforms })
+    },
+  })
   return {
     get,
+    platforms,
     config,
     xyqDraft,
     connection,

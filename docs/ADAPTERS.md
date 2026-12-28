@@ -20,11 +20,11 @@
 
 方舟与百炼的首尾帧、MSR 的主体和声音、WaveSpeed 的左右对白使用协议原生输入位置。通用参考模型没有独立的角色绑定参数时，帧屿将角色、场景、风格和声音关系按素材编号写入发送的提示词，原文保留。模型实际遵循程度取决于服务。编辑和延长需要绑定或上传原始视频，编辑沿用原片时长。服务可另有权限、审核、计费和上传限制。
 
-在「管理连接」打开自部署或兼容协议的连接，展开「模型能力」。可分别收紧图片、视频、音频与合计数量，选择时长和画幅，按协议限制模式、步数、分辨率和提示词字数。留空使用协议默认值。H3 和自定义网关还可通过 `/v1/models` 声明更严格的上限。帧屿取交集，配置冲突会阻止提交。恢复协议默认值后需保存连接。自定义能力不会改变线上的请求格式，其他接口仍需匹配的适配器。
+在「模型连接 → 视频平台」打开自部署服务或自定义网关，展开「模型能力」。可分别收紧图片、视频、音频与合计数量，选择时长和画幅，按协议限制模式、步数、分辨率和提示词字数。留空使用协议默认值。H3 和自定义网关还可通过 `/v1/models` 声明更严格的上限。帧屿取交集，配置冲突会阻止提交。恢复协议默认值后需保存连接。自定义能力不会改变线上的请求格式，其他接口仍需匹配的适配器。
 
 ## 自部署 LTX-2.5 · MSR V2
 
-在「选择视频模型」里添加自部署连接，选择 LTX-2.5 · MSR V2。使用 [ComfyUI](https://github.com/Comfy-Org/ComfyUI/tree/v0.50.0) 和 [Licon MSR 插件](https://github.com/liconstudio/ComfyUI-LTX2.5-MSR/tree/03061c18f8a79d26f3c63931dd8e28f5e5d872a6)。服务器需要 LTX-2.5 22B Distilled BF16、Gemma 4 12B 投影文本编码器、音视频 VAE、两倍空间放大器及 Licon MSR V2 LoRA。精确文件名见 [工作流](../shared/ltxWorkflow.mjs)。
+打开「模型连接 → 视频平台」，从自部署入口选择 LTX-2.5 · MSR V2。使用 [ComfyUI](https://github.com/Comfy-Org/ComfyUI/tree/v0.50.0) 和 [Licon MSR 插件](https://github.com/liconstudio/ComfyUI-LTX2.5-MSR/tree/03061c18f8a79d26f3c63931dd8e28f5e5d872a6)。服务器需要 LTX-2.5 22B Distilled BF16、Gemma 4 12B 投影文本编码器、音视频 VAE、两倍空间放大器及 Licon MSR V2 LoRA。精确文件名见 [工作流](../shared/ltxWorkflow.mjs)。
 
 - 在个人版服务器上运行 SSH 端口转发时可填写 `http://127.0.0.1:18188`，直连 ComfyUI 时按实际监听端口填写。根地址不要附加 `/prompt`。团队版和 Docker 需要填后端进程可达的地址。管理员可配置网关的 Bearer 密钥，按需开放给成员。
 - 连接检查会请求 `GET /system_stats` 和 `GET /object_info`，核对 CUDA、节点和权重文件名。它不会上传素材或运行推理。提交时使用 `POST /upload/image` 上传图像和声音，`POST /prompt` 提交工作流，再从 `GET /history/{id}`、`GET /queue` 和 `GET /view` 跟踪并取回 MP4。限制访问来源，跨不可信网络请使用 HTTPS 或加密隧道。仅向信任的用户开放模型。
@@ -34,13 +34,15 @@
 
 ## 个人视频账号
 
-1.26.0 起，点顶栏或视频卡的模型名 → **我的账号**，选择平台，填写账号名称和密钥本身，省略 `Bearer`。点「预览模型」核对，再点「绑定并同步」。返回模型列表，选中账号下的模型并确认。同步不提交生成，同一账号下的多个型号或模式共用一份凭据。
+1. 点顶栏或视频卡的模型名 → **接入平台**。已有云平台时入口显示 **管理平台**。个人版用户和团队管理员也可打开「模型连接 → 视频平台」。
+2. 选择平台，填写密钥本身，省略 `Bearer`。按提示填写空间或地域。可先点「预览模型」核对，再点「接入并同步模型」。同一账号下的型号和模式一起同步，无需逐个创建连接。预览和同步不会提交生成。
+3. 返回模型列表，按平台找到账号，在视频卡上选择兼容的型号。相同型号可能经多个平台结算，例如小云雀积分和即梦 · 火山方舟都有 Seedance。提交前请核对平台、账号及计费空间。
 
 | 提供方与来源 | 同步范围 | 使用说明 |
 | --- | --- | --- |
-| [小云雀](https://github.com/Pippit-dev/cli/blob/main/skills/xyq-nest-skill/commands/model.md) | 实时查询 Seedance 2.0、Fast、Mini、Mini Lite 和 2.5 | [获取 Access Key](https://www.xiaoyunque.com/cli)，选个人或已加入的团队空间，核对余额。换扣费空间请另加账号 |
+| [小云雀积分](https://github.com/Pippit-dev/cli/blob/main/skills/xyq-nest-skill/commands/model.md) | 实时查询 Seedance 2.0、Fast、Mini、Mini Lite 和 2.5 | [获取 Access Key](https://www.xiaoyunque.com/cli)，选个人或已加入的团队空间，核对余额 |
 | [阿里云百炼](https://help.aliyun.com/zh/model-studio/list-models) | 实时查询 HappyWan、Prime、Prime US | 填业务空间 ID、地域及对应 Key。Prime US 仅限弗吉尼亚 |
-| [火山方舟](https://docs.volcengine.com/docs/ark/models-api?lang=zh) | 实时查询 Seedance 2.0 标准、Fast 和 Mini | 使用方舟 API Key，费用按方舟结算。即梦会员额度不适用 |
+| [即梦 · 火山方舟](https://docs.volcengine.com/docs/ark/models-api?lang=zh) | 实时查询 Seedance 2.0 标准、Fast 和 Mini | 使用方舟 API Key，费用按方舟结算。即梦会员额度不适用 |
 | [硅基流动](https://docs.siliconflow.cn/docs/api/models-get) | 实时查询托管的 MiniMax H3 | 使用中国站的 API Key |
 | [WaveSpeed](https://wavespeed.ai/docs/list-models) | 实时查询 InfiniteTalk Fast 与 LongCat Avatar 1.6 | 每种模型分别列出单人、双人模式 |
 | [MiniMax 海螺](https://platform.minimax.cn/docs/api-reference/video-generation-i2v) | 内置 Hailuo 2.3 标准和 Fast | 中国站开放平台的 API Key，当前适配首帧图生视频 |
@@ -48,11 +50,16 @@
 
 实时查询只保留[画布已适配的型号和模式](../shared/videoAccounts.mjs)。平台可能列出公共目录，实际调用还取决于账号、地域、权限、余额和素材审核。查询失败时请检查密钥与网络，排除问题后点「同步模型」。内置目录仅校验配置格式，未向平台验证密钥或权限。
 
-账号仅在自己的工作区可用。其他工作区需要单独绑定，团队共用服务继续走管理员维护的「团队连接」。个人账号可以在「编辑账号」中更换密钥。移除账号会保留已有成片，相关镜头需要重新选择模型。
+### 修改账号与保留镜头绑定
+
+- 个人账号只在自己的工作区可用。两个空间需要同时使用时，点「添加账号」分别接入，取容易辨认的名称。[团队共用账号](TEAM.md#开放视频模型)由管理员管理。
+- 点「编辑账号」可改名或更换密钥。只改名时无需访问云平台。更换密钥会更新该账号下的模型。切换小云雀扣费空间或百炼业务空间、地域，需要重填密钥并确认。更换平台请单独接入。
+- 修改前先处理未完成和待恢复的任务。更换小云雀密钥或扣费空间前，请先同步旧账单。新计费配置无法查询原任务的扣费明细。
+- 同步后仍可用的型号会保留原编号，已绑定的镜头沿用该账号的新配置。暂不可用的型号会从候选中隐藏。移除账号会移除该账号的所有候选模型，保留已有成片。受影响的镜头需重新选择模型。
 
 ## 云端视频模型
 
-已有独立连接仍可使用。个人版在「管理连接」维护，团队版由管理员从「团队连接」维护。内置预设提供官方地址、模型 ID 和轮询间隔，可为不同档位分别命名。多数预设的「检查配置」仅验证地址、型号和密钥格式。
+启动连接与已有单模型连接仍可编辑。个人版用户或团队管理员可对符合条件的官方平台命名连接选择 **升级为平台账号**。先核对模型清单和共享范围，再保存。原型号保留连接编号，其他旧连接保持独立，即使共用密钥也不会自动合并。启动连接、自部署和自定义网关继续按独立连接管理。旧连接的「检查配置」通常只检查地址、型号和密钥格式。
 
 | 内置预设和接口文档 | 本版接入的模式 | 参数 |
 | --- | --- | --- |
@@ -66,7 +73,7 @@
 
 ### HappyWan 与 Seedance 混合参考
 
-1. 打开「我的账号」选择平台。使用 [百炼控制台](https://bailian.console.aliyun.com/) 的业务空间 ID 和同地域密钥，或填写 [火山方舟](https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey) 的密钥。百炼自动生成 `https://{WorkspaceId}.{region}.maas.aliyuncs.com`，不要粘贴整个域名。更换地域或业务空间需要重新填写密钥。仅弗吉尼亚可选择 `happywan-prime-us`。请按控制台实际授权选择模型。
+1. 在视频平台中选择阿里云百炼或即梦 · 火山方舟。使用 [百炼控制台](https://bailian.console.aliyun.com/) 的业务空间 ID 和同地域密钥，或填写 [火山方舟](https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey) 的密钥。百炼自动生成 `https://{WorkspaceId}.{region}.maas.aliyuncs.com`，不要粘贴整个域名。更换地域或业务空间需要重新填写密钥。仅弗吉尼亚可选择 `happywan-prime-us`。请按控制台实际授权选择模型。
 2. 保存后回到顶栏选模型。可不接素材，或把图像、视频、音频连到生成卡。两种协议在画布中最多使用 12 份参考，其中最多 9 张图、3 段视频和 3 段音频。视频用 MP4 或 MOV，单段最多 15 MiB，音频用 WAV 或 MP3，单段最多 15 MB。音视频单段 2–15 秒，每类合计最多 15 秒。音频须搭配图像或视频。连接音频参考时启用有声输出，其余默认无声。单独一张图用作首帧，与其他媒体一起使用时改作参考图。
 3. 点「查看上下文」。方舟视频需要绑定同一视频的 `asset://` 素材 ID 或公开 HTTPS 直链。若使用刚生成的上游视频，请先完成上游生成和绑定，再提交下游。百炼优先用已绑定的直链，北京与新加坡也可在确认外发后[临时上传](https://help.aliyun.com/zh/model-studio/get-temporary-file-url)，临时地址有效 48 小时，提交失败也可能已上传。其他地域需绑定直链。生产或高并发场景应按服务商建议使用自有存储。
 4. 绑定地址按用户、素材、平台保存，影响该用户所有画布。只接受无账号、无查询参数和片段的公开 HTTPS 直链。帧屿不会访问该链接，服务商会读取它。请核对内容和时长，勿使用敏感素材。绑定不随工程包或共享视图移交。可以点「解绑」移除。
@@ -76,9 +83,9 @@
 
 ### 对白镜头的快速配置
 
-1. 从 [WaveSpeed](https://wavespeed.ai/accesskey) 或 [LTX Console](https://console.ltx.io/) 创建密钥。两个平台分别结算。打开「我的账号」，选择对应平台。
-2. 填好账号名称和密钥，绑定并同步后返回模型列表。选择单人、双人、音频驱动或图生视频等适合该镜头的模式。原有独立连接继续使用各自保存的密钥，轮换时需分别更新。[安全说明](../SECURITY.md#个人视频账号)
-3. 保存后回画布选模型。单人连接一张图和一段音频。Multi 连接一张左右两人同框的图，第一段音频驱动左侧，第二段驱动右侧，先左后右。按画布连线顺序为音频编号，可在「核对上下文」里复核。双音轨不会合成两个独立人像。
+1. 从 [WaveSpeed](https://wavespeed.ai/accesskey) 或 [LTX Console](https://console.ltx.io/) 创建密钥。两个平台分别结算。在视频平台中选择对应的云服务。
+2. 填好账号名称和密钥，点「接入并同步模型」后返回模型列表。选择单人、双人、音频驱动或图生视频等适合该镜头的模式。原有独立连接继续使用各自保存的密钥，轮换时需分别更新。[安全说明](../SECURITY.md#个人视频账号)
+3. 单人连接一张图和一段音频。Multi 连接一张左右两人同框的图，第一段音频驱动左侧，第二段驱动右侧，先左后右。按画布连线顺序为音频编号，可在「核对上下文」里复核。双音轨不会合成两个独立人像。
 4. 音频支持 WAV、MP3，每段 2–15 秒，合计不超过 15 秒。音频驱动时保留草稿时长，只用音频长度预估。WaveSpeed 对每轨分别向上取整后相加，每次至少计 3 秒。比如 3.45 秒和 2.10 秒两段音频，合计 5.55 秒，预估按 7 秒计。价格为预设参考值，实际扣款、余额和可用模型以平台为准。
 
 WaveSpeed 先将图片和声音上传到其[素材服务](https://wavespeed.ai/docs/upload-files)，再提交任务。平台说明上传的素材保留 7 天，提交未成功时也可能已经上传。LTX 使用 [Data URI](https://docs.ltx.io/input-formats)，编码后每张图最多 7 MB，每段音频最多 15 MB。两个平台的预设经过模拟验证。真实账号、媒体地址和额度需要通过实际任务确认。
@@ -87,13 +94,13 @@ WaveSpeed 先将图片和声音上传到其[素材服务](https://wavespeed.ai/d
 
 参考图支持 PNG、JPEG、WebP，每张小于 20 MiB。音频每段最多 15 MiB，总素材每次合计不超过 32 MiB。LTX 另有内嵌大小限制。提示词上限通常为 2000 字符，LTX 为 5000 字符，HappyWan 为 25000 字符。云端预设不发送本地推理步数，支持种子时限定在 0 至 2147483647。切换模型保留草稿，原来不受支持的引用或时长请在预检中调整。帧屿不会将内网素材放到公开图床。
 
-管理员在「团队连接」中向团队开放时勾选「允许团队成员选择此模型」，可保留原默认模型。返回画布，点击顶栏或生成卡上的模型名称，选择并确认。先用允许外发的素材测试一条，再批量生成。提交时会提示接收方、数量和可能产生的费用。共用连接会使用同一供应商账户，建议在平台侧设置消费额度。
+管理员可在「模型连接 → 视频平台」接入团队账号，确认扣费空间后向成员开放该账号下的全部模型。成员在顶栏或生成卡上选择并确认模型。先用允许外发的素材测试一条，再批量生成。提交时会提示接收方、数量和可能产生的费用。共用连接会使用同一供应商账户，建议在平台侧设置消费额度。
 
 云端提交、轮询与成片下载由[服务端](../server/cloudVideo.mjs)完成。API 和成片域名均需能从应用服务器访问。只接受指定域名直接返回的 MP4，大小上限 512 MiB。若服务商更换下载域名、返回重定向或签名失效，保留原任务编号，优先尝试重新下载或到服务商控制台取回，避免重复计费。请勿把临时签名链接贴进工单。
 
 ### 接入其他托管的开源模型
 
-选择「自定义」，按托管方协议填写名称、根地址、模型 ID 和独立密钥。需要外发或按量计费的服务请勾选「外部或计费服务」。先核对创建、状态查询和下载接口是否符合下文的 H3 或 FrameIslet JSON 协议。只有路径、顶层字段或能力限制不同的网关可尝试本地适配器。使用不同鉴权、嵌套请求或异步状态格式的厂商需编写对应适配器或增加兼容网关。模型权重相同并不保证 HTTP 接口兼容。
+在「模型连接 → 视频平台」添加自定义网关，按托管方协议填写名称、根地址、模型 ID 和独立密钥。需要外发或按量计费的服务请勾选「外部或计费服务」。先核对创建、状态查询和下载接口是否符合下文的 H3 或 FrameIslet JSON 协议。只有路径、顶层字段或能力限制不同的网关可尝试本地适配器。使用不同鉴权、嵌套请求或异步状态格式的厂商需编写对应适配器或增加兼容网关。模型权重相同并不保证 HTTP 接口兼容。
 
 ## 用本机模拟服务跑一遍
 
@@ -104,7 +111,7 @@ npm run demo
 node scripts/mock-video.mjs
 ```
 
-在第二个终端运行 `npm run dev`。打开画布，在「模型连接」里新建一个视频连接，保留原连接供稍后切回。已有视频任务时，请先等待完成。
+在第二个终端运行 `npm run dev`。打开画布，在「模型连接 → 视频平台」添加自定义网关，保留原连接供稍后切回。已有视频任务时，请先等待完成。
 
 | 项目    | 视频服务                            | 图像服务                |
 | ------- | ----------------------------------- | ----------------------- |
@@ -158,7 +165,7 @@ FrameIslet JSON 支持 1 到 4 张 PNG、JPEG 或 WebP 图片，原文件合计�
 
 ## 导入本地视频适配器
 
-如果网关只更改了任务路径、顶层字段名或参数范围，可以在「模型连接 → 视频服务 → 本地协议适配器」导入 JSON。先新建连接，保留原来的服务和密钥。点「示例 JSON」下载以下声明，或将它另存为 `local-storyboard.json`。
+如果网关只更改了任务路径、顶层字段名或参数范围，可以在「模型连接 → 视频平台」中添加自定义网关，展开「本地协议适配器」导入 JSON。保留原来的服务和密钥。点「示例 JSON」下载以下声明，或将它另存为 `local-storyboard.json`。
 
 ```json
 {
@@ -246,21 +253,23 @@ FrameIslet JSON 支持 1 到 4 张 PNG、JPEG 或 WebP 图片，原文件合计�
 2. 在 [server/adapters.mjs](../server/adapters.mjs) 使用相同 ID 注册构建请求的方法。凭据、超时、轮询和下载由 [server/h3.mjs](../server/h3.mjs) 处理。不同状态结构或下载路径需要在服务端增加相应的归一化逻辑。
 3. 同一描述对象上的 `help`、`badge` 和 `preview` 分别提供设置说明、节点标签和请求预览。为 [tests/adapters.test.mjs](../tests/adapters.test.mjs) 添加端到端模拟，运行 `npm test` 和 `npm run build`。新增源码还需加入 [scripts/release.mjs](../scripts/release.mjs) 的公开文件清单。
 
-只连接可信服务。跨主机请使用 HTTPS。不要在地址中填写密钥。独立视频连接、个人视频账号和图像连接分别保存在服务端的 `.h3-settings.json`、`.frameislet-video-accounts.json`、`.image-settings.json`，文件权限为 `0600`，密钥为明文。图像任务记录位于 `image-jobs/`，仅保存输入摘要、状态及素材引用。请保护整个数据目录，不要提交到仓库。图像连接从不继承视频密钥。变更地址或视频协议时需按需重新配置密钥。
+只连接可信服务。跨主机请使用 HTTPS。不要在地址中填写密钥。本机与团队管理的平台账号及独立连接保存在服务端的 `.h3-settings.json`，工作区个人账号保存在 `.frameislet-video-accounts.json`，图像连接保存在 `.image-settings.json`。文件权限为 `0600`，密钥为明文。图像任务记录位于 `image-jobs/`，仅保存输入摘要、状态及素材引用。请保护整个数据目录，不要提交到仓库。图像连接从不继承视频密钥。变更地址或视频协议时请按需重新配置密钥。
 
 ## English quick start
 
-Open the top bar or a shot’s model picker and choose **My accounts**. Enter a provider key and select **Preview models**, then **Connect & sync**. Use **Sync models** to refresh an existing account. Personal accounts remain in the owner’s workspace. Shared connections stay under **Team settings** for admins. Use HTTPS and protect the workspace and backups. Personal keys are stored in plain text with file mode `0600`.
+Open the model picker on the top bar or a shot and choose **Connect** or **Platforms**. Select a provider, enter one key per account and choose the billing space or region if needed. Save and sync, then return to the shot and choose a model. Personal accounts remain in the owner’s workspace. Admins can opt in to sharing a team account. Use HTTPS and protect the workspace and backups. Personal keys are stored in plain text with file mode `0600`.
+
+You can rename a personal account without contacting the provider. Re-enter the key and confirm when changing billing spaces or regions. Reconcile outstanding Xiaoyunque bills before changing the key or space. Matching models keep their IDs. Removing an account preserves completed takes and requires selecting another model for affected shots.
 
 FrameIslet filters live catalogs from [Xiaoyunque](https://github.com/Pippit-dev/cli/blob/main/skills/xyq-nest-skill/commands/model.md), [Alibaba Cloud](https://help.aliyun.com/zh/model-studio/list-models), [Volcengine Ark](https://docs.volcengine.com/docs/ark/models-api?lang=en), [SiliconFlow](https://docs.siliconflow.cn/docs/api/models-get) and [WaveSpeed](https://wavespeed.ai/docs/list-models) to the supported modes. Hailuo and LTX use built-in lists without validating the key online. Check provider access and credit limits before rendering.
 
 One WaveSpeed account can offer four presets. Multi uses a photo of two people and two voice clips in left-to-right speaking order. LTX Fast offers image-to-video and audio-to-video. WaveSpeed retains uploads for seven days. See the pricing and input links above.
 
-Use **Manage** or **Team settings** for existing independent connections. Seedance 2.0, Hailuo 2.3 and SiliconFlow H3 use separate API keys and fixed HTTPS origins. Rendering sends prompts and selected media to the provider and can incur charges. SiliconFlow support for inline images needs live verification. For other hosted models choose a compatible gateway, mark paid or external connections and enable team availability if needed. Each user selects a model for their own workspace.
+Under **Model connection → Video platforms**, you can upgrade an eligible named connection to a platform account. The original model retains its ID and other connections stay separate. Startup profiles, self-hosted services and custom gateways remain independently editable. Mark paid or external gateways and enable team sharing if needed. Rendering can send prompts and media to a provider and incur charges. SiliconFlow support for inline images needs live verification.
 
 Run `npm run demo` followed by `node scripts/mock-video.mjs`. In a second terminal, start the app with `npm run dev`. Add a video connection using **FrameIslet JSON**, base `http://127.0.0.1:4389`, model `demo-video` and a blank key. In the image tab enable the same base with model `demo-image` and no key. Test image generation, connect the result to a video node, enter a prompt and render. The local mock always returns sample media. Switch back to your own connections after the test.
 
-To try a local adapter, open **Model connection → Video service → Local protocol adapters**, download **Sample JSON**, import the same file, review it and choose **Install**. Select **Storyboard demo** for a new connection on the same local mock server. Enter `storyboard-mini`, test and expand **Discovered limits**. The model narrows the adapter to two ratios, 5 or 8 seconds and 4–24 steps. Save, attach an image to a shot and check the mapped request in **Inputs** before generating. Existing shots keep their settings.
+To try a local adapter, add a custom gateway under **Model connection → Video platforms**. In **Local protocol adapters**, download **Sample JSON**, import the same file, review it and choose **Install**. Select **Storyboard demo** for a new connection on the same local mock server. Enter `storyboard-mini`, test and expand **Discovered limits**. The model narrows the adapter to two ratios, 5 or 8 seconds and 4–24 steps. Save, attach an image to a shot and check the mapped request in **Inputs** before generating. Existing shots keep their settings.
 
 Adapters are JSON declarations for paths, top-level field names and optional limits. They share a built-in codec and the connection’s origin. They cannot inject scripts, credentials or headers. Keep adapter IDs stable and install them separately on each machine. Gateways may publish the optional `frameislet` object shown above in `GET /v1/models`. The selected model can narrow the protocol limits. Existing services without that metadata remain compatible.
 

@@ -53,7 +53,6 @@ import {
   timeText,
   type Asset,
   type Health,
-  type Connection,
   type Graph,
   type Input,
   type Overlay,
@@ -143,7 +142,7 @@ type Props = {
   close: () => void
   placeTemplate: (graph: Graph) => void
   refreshAssets: () => Promise<void>
-  connect: (connection: Connection) => void
+  connect: () => void
   addAsset: (a: Asset) => void
   addFiles: () => void
   newProject: (key?: string, name?: string) => void

@@ -1,7 +1,7 @@
 dialog.video-choice {
   padding: 0;
   color: inherit;
-  width: min(550px, calc(100vw - 24px));
+  width: min(610px, calc(100vw - 24px));
   max-height: min(836px, calc(100dvh - 32px));
 }
 dialog.video-choice:not([open]) {
@@ -11,78 +11,58 @@ dialog.video-choice::backdrop {
   background: #04040699;
   backdrop-filter: blur(3px);
 }
+dialog.video-choice:not(.vc-shot)[data-expanded='true'] {
+  height: min(746px, calc(100dvh - 32px));
+}
 .video-choice .panel-body {
   padding: 16px 20px;
   overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
 }
-.video-choice > header .vc-accounts,
-.video-choice .vc-welcome {
+.video-choice .panel-body > :not(.vc-list) {
+  flex-shrink: 0;
+}
+.video-choice .panel-body .vc-limits {
+  margin: 0;
+  font-size: 12px;
+}
+.video-choice .vc-limits small {
+  display: block;
+  margin-top: 4px;
+}
+.video-choice .vc-detail > strong > span {
+  min-width: 0;
+  flex: 1;
+  text-wrap: pretty;
+}
+.video-choice:not(.vc-shot) > header,
+.video-choice:not(.vc-shot) > footer {
+  flex: none;
+}
+.video-choice > header .vc-accounts {
   border-radius: 9px;
   border: 1px solid #a78afc40;
   color: #d1c5ff;
   background: #af95ff0c;
-}
-.video-choice > header .vc-accounts {
   padding: 0 10px;
-  height: 30px;
+  height: 32px;
   font-size: 13px;
   gap: 6px;
 }
-.vc-accounts svg,
-.vc-welcome svg {
-  flex-shrink: 0;
+.video-choice > header .vc-accounts svg {
   width: 16px;
   height: 16px;
 }
-.video-choice .vc-welcome {
-  width: 100%;
-  height: auto;
-  white-space: normal;
-  justify-content: flex-start;
-  text-align: left;
-  gap: 10px;
-  padding: 10px 13px;
-  margin-bottom: 12px;
-}
-.video-choice .vc-welcome span {
-  display: grid;
-  gap: 2px;
-}
-.video-choice .vc-welcome small {
-  color: #b5afc7;
-  line-height: 1.55;
-}
-.video-choice > header .vc-accounts:hover,
-.video-choice .vc-welcome:hover {
+.video-choice > header .vc-accounts:hover {
   border-color: #af95ff99;
   background: #af95ff19;
 }
-.vc-scopes {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin: 0 0 12px;
-}
-.vc-scopes button {
-  color: #bdbbc9;
-  padding: 0 9px;
-  font-size: 12px;
-  height: 28px;
-  background: #ffffff08;
-  border-radius: 7px;
-}
-.vc-scopes button[aria-pressed='true'] {
-  color: #e6ddff;
-  background: #bba0ff25;
-}
-.vc-scopes span,
-.vc-source span {
-  opacity: 0.76;
-  font-variant-numeric: tabular-nums;
-}
 .vc-section {
   display: grid;
-  gap: 7px;
+  gap: 5px;
   min-width: 0;
 }
 .vc-source {
@@ -102,19 +82,93 @@ dialog.video-choice::backdrop {
 .vc-section + .vc-section .vc-source {
   margin-top: 6px;
 }
-.vc-filters {
+.video-choice .vc-filters,
+.video-choice .vc-selects {
   display: flex;
-  gap: 8px;
-}
-.vc-filters select {
+  align-items: center;
   min-width: 0;
-  max-width: 37%;
-  text-overflow: ellipsis;
+  gap: 7px;
 }
-.video-choice input[type='search'] {
+.video-choice .vc-filters .vcs-search,
+.video-choice .vc-selects select {
   flex: 1;
   min-width: 0;
-  width: 100%;
+}
+.video-choice .vc-selects {
+  flex: 1.2;
+}
+.video-choice .vc-selects select,
+.video-choice .vc-filters input {
+  font-size: 13px;
+  height: 36px;
+  padding: 6px 8px;
+  text-overflow: ellipsis;
+}
+.video-choice .vc-selects select {
+  width: 0;
+  cursor: pointer;
+}
+.video-choice .vc-selects select[data-on='true'] {
+  color: #dbcfff;
+  border-color: #8c75c8;
+  background-color: #2a2636;
+}
+.video-choice .vc-clear {
+  flex: none;
+  height: 32px;
+  width: 26px;
+  color: #c3b7e8;
+}
+.video-choice .vc-clear svg {
+  width: 15px;
+}
+.video-choice .vc-filters .vcs-search input {
+  padding-left: 34px;
+}
+.vc-source > .pv-mark {
+  width: 23px;
+  height: 23px;
+  border-radius: 6px;
+}
+.vc-source > .pv-mark svg {
+  width: 14px;
+  height: 14px;
+}
+.vc-source > span:last-child {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.vc-notfound {
+  padding: 14px 0;
+  display: flex;
+  gap: 6px;
+  font-size: 13px;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  color: var(--muted);
+}
+.vc-notfound button,
+.vcs-hidden {
+  color: #ccbfff;
+  font-size: 12px;
+  padding: 4px 7px;
+}
+.vcs-hidden {
+  margin-bottom: 8px;
+  white-space: normal;
+  text-align: left;
+  background: #a78afc1a;
+}
+.vc-shot .vc-filters {
+  flex-direction: column;
+  align-items: stretch;
+}
+@media (max-width: 570px) {
+  .video-choice .vc-filters {
+    flex-direction: column;
+    align-items: stretch;
+  }
 }
 @media (max-width: 520px) {
   .video-choice > header {
@@ -135,9 +189,6 @@ dialog.video-choice::backdrop {
   .video-choice .panel-body {
     padding: 12px;
   }
-  .vc-scopes button {
-    padding: 0 7px;
-  }
 }
 .video-choice p {
   line-height: 1.6;
@@ -157,35 +208,35 @@ dialog.video-choice::backdrop {
 .vc-list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  max-height: clamp(160px, 39dvh, 340px);
+  flex: 1 1 auto;
+  min-height: min(160px, 22dvh);
+  align-content: start;
+  scrollbar-width: thin;
   overflow: auto;
   padding: 3px;
   gap: 8px;
   margin: 12px -3px;
 }
-.vc-row {
+.video-choice .vc-detail > strong {
   display: flex;
-  gap: 6px;
-  min-width: 0;
+  gap: 3px 9px;
   align-items: center;
+  flex-wrap: wrap;
 }
-.vc-row .vc-entry {
-  flex: 1;
-  min-width: 0;
-}
-.vc-row .vc-edit {
+.video-choice .vc-edit {
   display: inline-flex;
   gap: 4px;
-  padding: 0 8px;
-  height: 34px;
+  padding: 3px 7px;
+  margin-left: auto;
   flex-shrink: 0;
   color: #c5b6ed;
   background: #af95ff0c;
   border: 1px solid #af95ff24;
-  border-radius: 8px;
+  border-radius: 7px;
   font-size: 12px;
+  font-weight: 450;
 }
-.vc-row .vc-edit:hover {
+.video-choice .vc-edit:hover {
   background: #af95ff20;
   border-color: #af95ff66;
 }
@@ -193,27 +244,8 @@ dialog.video-choice::backdrop {
   width: 14px;
   height: 14px;
 }
-.video-choice .vc-entry .vc-team {
-  color: #86d9bb;
-  background: #42bc8818;
-}
-.video-choice .vc-entry .vc-limited {
-  color: #fccea3;
-  background: #ff9d461a;
-}
 @media (max-width: 460px) {
-  .vc-row .vc-edit {
-    width: 36px;
-    height: 40px;
-  }
-  .vc-edit span {
-    display: none;
-  }
-  .vc-row .vc-entry {
-    padding: 10px 9px;
-    gap: 7px;
-  }
-  .vc-row .vc-entry b {
+  .video-choice .vc-entry b {
     padding: 2px 4px;
     margin-left: 4px;
   }
@@ -226,7 +258,7 @@ dialog.video-choice::backdrop {
   border-radius: 10px;
   background: #19191e;
   gap: 11px;
-  padding: 11px 12px;
+  padding: 8px 12px;
   cursor: pointer;
 }
 .vc-entry:hover {
@@ -259,7 +291,7 @@ dialog.video-choice::backdrop {
 .vc-entry[data-picked='true'] > svg {
   color: var(--purple);
 }
-.vc-entry > span {
+.vc-entry > span:not(.pv-mark) {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -285,7 +317,7 @@ dialog.video-choice::backdrop {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 10px 0;
+  margin: 0 0 10px;
   color: #d7d6e0;
   cursor: pointer;
   font-size: 13px;
@@ -343,53 +375,9 @@ dialog.video-choice::backdrop {
   }
 }
 
-.vc-presets {
-  margin-top: 16px;
-  padding-top: 14px;
-  border-top: 1px solid var(--stroke);
-}
-.vc-presets > p {
-  margin: 5px 0 10px;
-  font-size: 12px;
-  color: var(--muted);
-}
-.vc-presets > div {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(183px, 100%), 1fr));
-  gap: 8px;
-}
-.vc-presets button {
-  display: grid;
-  justify-items: start;
-  justify-content: stretch;
-  height: auto;
-  text-align: left;
-  padding: 8px 11px;
-  border: 1px solid var(--stroke);
-  border-radius: 10px;
-  gap: 5px;
-  white-space: normal;
-}
-.vc-presets button:hover {
-  background: #a78afc0e;
-  border-color: #a78afc88;
-}
-.vc-presets button small {
-  color: var(--muted);
-  font-size: 11px;
-}
-.vc-presets button strong {
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
-.vc-presets button > span {
-  color: var(--purple);
-  font-size: 12px;
-}
-
 /* Shot scope. The picker and the editable preview scroll independently. */
 dialog.video-choice.vc-shot {
-  width: min(896px, calc(100vw - 24px));
+  width: min(936px, calc(100vw - 24px));
   height: min(716px, calc(100dvh - 32px));
   max-height: calc(100dvh - 32px);
   font-size: 13px;
@@ -432,7 +420,7 @@ dialog.video-choice.vc-shot {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(280px, 38%) 1fr;
+  grid-template-columns: minmax(316px, 39%) minmax(0, 1fr);
 }
 .vcs-picker,
 .vcs-detail {
@@ -455,9 +443,33 @@ dialog.video-choice.vc-shot {
   top: 11px;
   color: #a7a7b7;
 }
-.vcs-search input[type='search'] {
-  padding: 8px 10px 8px 34px;
-  font-size: 13px;
+.vcs-ranks {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+.vcs-ranks button {
+  min-width: 0;
+  display: flex;
+  height: 30px;
+  gap: 4px;
+  color: #c3c2cc;
+  border: 1px solid var(--stroke);
+  font-size: 12px;
+}
+.vcs-ranks button svg {
+  height: 13px;
+  width: 13px;
+  color: var(--vcs-tone);
+}
+.vcs-ranks button span {
+  color: var(--vcs-tone);
+  font-variant-numeric: tabular-nums;
+}
+.vcs-ranks button[aria-pressed='true'] {
+  color: var(--vcs-tone);
+  background: color-mix(in srgb, var(--vcs-tone), transparent 92%);
+  border-color: color-mix(in srgb, var(--vcs-tone), transparent 52%);
 }
 .vcs-follow {
   color: #bfbeca;
@@ -514,7 +526,8 @@ dialog.video-choice.vc-shot {
   padding: 10px;
   margin-bottom: 6px;
 }
-.vcs-options .vc-entry > svg {
+.vcs-options .vc-entry > svg,
+.vcs-options .vc-entry > .pv-mark svg {
   width: 16px;
   height: 16px;
 }
@@ -530,10 +543,10 @@ dialog.video-choice.vc-shot {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
-.vcs-options [data-level='2'] .vc-entry small {
+.vcs-options [data-level='2'] .vc-entry small:last-child {
   color: #e4aea8;
 }
-.vcs-options [data-level='1'] .vc-entry small {
+.vcs-options [data-level='1'] .vc-entry small:last-child {
   color: #d8be97;
 }
 .vcs-detail {
@@ -551,6 +564,7 @@ dialog.video-choice.vc-shot {
   margin-bottom: 9px;
 }
 .vcs-title > div {
+  min-width: 0;
   display: grid;
   gap: 3px;
 }
@@ -720,6 +734,14 @@ dialog.video-choice.vc-shot {
 .vc-shot > footer {
   padding: 13px 16px;
 }
+@media (max-height: 550px) and (min-width: 761px) {
+  .vcs-picker {
+    overflow-y: auto;
+  }
+  .vcs-options {
+    min-height: 138px;
+  }
+}
 @media (max-width: 760px) {
   .vcs-panes {
     display: flex;
@@ -732,7 +754,7 @@ dialog.video-choice.vc-shot {
     border-right: 0;
     border-bottom: 1px solid var(--stroke);
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr);
     padding: 12px 12px 0;
     gap: 8px;
   }
@@ -825,4 +847,10 @@ dialog.video-choice.vc-shot {
 .vcs-prompt small {
   color: #b3b2bf;
   font-size: 12px;
+}
+
+@media (max-width: 350px) {
+  .vcs-ranks button svg {
+    display: none;
+  }
 }

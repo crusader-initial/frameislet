@@ -860,12 +860,12 @@ function Models({
       <p>
         {admin
           ? t(
-              '选模型只影响你的工作区。管理连接可设置团队默认模型和可供成员选择的服务。',
-              'Selection affects only your workspace. Manage connections to set defaults and make more models available.',
+              '管理模型连接可接入团队平台和自部署服务。只给自己用时，在选模页接入个人账号。',
+              'Manage team platforms and self-hosted services here. Connect personal accounts from the model picker.',
             )
           : t(
-              '可在管理员开放的模型中选择。切换仅影响你的工作区，无需输入密钥。',
-              'Choose a model offered by your admin. This affects only your workspace and requires no API key from you.',
+              '使用团队共享模型无需密钥。也可以在选模时接入自己的账号，费用由该账号承担。',
+              'Use team models without a key or connect your own account in the model picker for personal billing.',
             )}
       </p>
       {externalVideo(health?.connection) && (

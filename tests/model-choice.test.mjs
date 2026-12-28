@@ -698,9 +698,10 @@ test('成员可在 H3 与默认 LTX 间切换，启动槽编辑、撤回及重�
   assert.equal(cloud.state.posts + local.state.posts, 0)
 })
 
-test('全新团队无需配置即有两种自部署模型，可以显式跳过 LTX', (t) => {
+test('新团队仅在配置了 ComfyUI 地址时才会预置 LTX', (t) => {
   for (const [value, expected] of [
-    [undefined, ['h3', 'ltx-msr']],
+    [undefined, ['h3']],
+    ['http://127.0.0.1:18188', ['h3', 'ltx-msr']],
     ['', ['h3']],
   ]) {
     const root = mkdtempSync(join(tmpdir(), 'frameislet-startup-'))
@@ -858,4 +859,52 @@ test('个人视频账号只受本人的活跃任务约束', async (t) => {
   assert.equal((await connect(b)).items[0].models.length, 2)
   assert.equal((await a.api('state')).connection.revision, scene.connection.revision)
   local.state.mode = 'normal'
+})
+
+test('团队平台目录仅管理员可管理，平台级共享同步更新所有成员与逐镜选择，取消共享不静默改投', async (t) => {
+  const { admin, member, signIn, restart, apiKeys } = await fixture(t)
+  const editor = await member('Ava')
+  await editor.api('video-platforms', undefined, 403)
+  for (const route of ['save', 'remove', 'preview', 'spaces'])
+    await editor.api('video-platforms/' + route, { provider: 'ltx', key: apiKeys[1] }, 403)
+  const initial = await admin.api('video-platforms')
+  const account = { provider: 'ltx', key: apiKeys[1], name: '工作室' }
+  const preview = await admin.api('video-platforms/preview', account)
+  assert.equal(preview.models.length, 2)
+  const saved = await admin.api('video-platforms/save', { ...account, revision: initial.revision })
+  const [{ id, models }] = saved.items
+  const [first, second] = models.map((m) => m.id)
+  const internal = await editor.api('video-choice')
+  assert.ok(!internal.videoChoices.items.some((item) => item.platformId === id))
+  await choose(editor, internal, first, 403)
+  await admin.api('settings/profiles/activate', { id: first, revision: saved.revision }, 409)
+  const shared = await admin.api('video-platforms/save', {
+    id,
+    renameOnly: true,
+    revision: saved.revision,
+    teamVisible: true,
+  })
+  const choices = await editor.api('video-choice')
+  const visible = choices.videoChoices.items.filter((item) => item.platformId === id)
+  assert.equal(visible.length, 2)
+  assert.ok(visible.every((p) => p.platformName === account.name && p.external && !p.personal))
+  await choose(editor, choices, second)
+  await admin.api('settings/profiles/activate', { id: first, revision: shared.revision })
+  assert.equal((await editor.api('settings')).connection.id, second)
+  assert.equal((await admin.api('settings')).connection.id, first)
+  await restart()
+  const next = (await signIn()).api
+  const memberAgain = await signIn('Ava')
+  const memberState = await memberAgain.api('video-choice')
+  assert.equal(memberState.connection.id, second)
+  const fresh = await next('video-platforms')
+  assert.deepEqual(fresh.items, shared.items)
+  assert.equal(fresh.activeId, first)
+  await next('video-platforms/remove', { id, revision: fresh.revision }, 409)
+  const active = await next('settings/profiles/activate', { id: 'default', revision: fresh.revision })
+  await next('video-platforms/save', { id, revision: active.revision, renameOnly: true, teamVisible: false })
+  const revoked = await memberAgain.api('video-choice')
+  assert.ok(revoked.videoChoices.unavailable)
+  assert.equal(revoked.videoChoices.selectedId, second)
+  await choose(memberAgain, revoked, first, 403)
 })

@@ -345,6 +345,15 @@ function Editor({ init, load }: { init: Initial; load: (id: string, notice?: str
     setPanels((path) => openTool(path, next))
   }
   function back() {
+    if (panel?.type === 'settings') {
+      const editor = document.querySelector<HTMLElement>('.platform-embed .pv-layout')
+      if (
+        editor?.dataset.pending === 'true' ||
+        (editor?.dataset.dirty === 'true' &&
+          !window.confirm(t('放弃还没保存的修改？', 'Discard unsaved changes?')))
+      )
+        return
+    }
     setPanels((path) => path.slice(0, -1))
   }
   function locateAndClose(id: string) {

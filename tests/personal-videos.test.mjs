@@ -139,7 +139,7 @@ test('同服务多账号、工作区及空间严格隔离，重命名不改账�
   assert.throws(() => wrongOwner.list(), { status: 503 })
 })
 
-test('不采纳客户端的地址、模型、扣费空间变更或跨账号密钥，未发送请求', async (t) => {
+test('不采纳客户端的地址、模型、无效扣费空间或跨账号密钥，未发送请求', async (t) => {
   const { studio, remote, save } = fixture(t)
   const { id } = (await save(ltx)).items[0]
   const data = studio.list()
@@ -171,6 +171,147 @@ test('不采纳客户端的地址、模型、扣费空间变更或跨账号密�
   await assert.rejects(studio.spaces({ id }))
   assert.equal(remote.calls.length, 0)
   assert.deepEqual(studio.list(), data)
+})
+
+test('小云雀切换扣费空间需重填密钥与明确确认，保留模型编号并更新账单标识', async (t) => {
+  const { studio, open, save, remote } = fixture(t)
+  const before = await save(trial)
+  const [{ id, models }] = before.items
+  const original = studio.resolve(models[0].id).config
+  const change = { id, teamId, confirmScopeChange: true }
+  remote.calls.length = 0
+  await assert.rejects(studio.preview({ id, teamId }), /重新填写密钥/)
+  await assert.rejects(save({ ...change, key: '' }), /重新填写密钥/)
+  await assert.rejects(save({ ...change, key: trial.key, provider: 'seedance' }), /不能更换平台/)
+  for (const confirmScopeChange of [undefined, false, 'true'])
+    await assert.rejects(save({ id, teamId, key: trial.key, confirmScopeChange }), /请先确认/)
+  assert.equal(remote.calls.length, 0)
+  const key = randomUUID()
+  const preview = await studio.preview({ id, teamId, key })
+  assert.equal(preview.teamName, '创作组')
+  assert.ok(remote.calls.every((c) => c.headers.Authorization === 'Bearer ' + key))
+  assert.ok(remote.calls.some((c) => c.headers['X-Team-Id'] === teamId))
+  assert.ok(!JSON.stringify(preview).includes(key))
+  await assert.rejects(save({ ...change, teamId: '123', key }), /不属于/)
+  assert.deepEqual(studio.list(), before)
+  // Re-entering the same credential for another space still changes billing.
+  const next = await save({ ...change, provider: 'xyq', key: trial.key, name: '工作室' })
+  assert.equal(next.items[0].id, id)
+  assert.deepEqual(next.items[0].models, models)
+  assert.equal(next.items[0].teamName, '创作组')
+  assert.equal(next.items[0].name, '工作室')
+  assert.deepEqual(open().list(), next)
+  const changed = open().resolve(models[0].id).config
+  assert.equal(changed.teamId, teamId)
+  assert.notEqual(changed.billingId, original.billingId)
+  assert.equal(changed.key, trial.key)
+  await save({ id, teamId, key: '' })
+  assert.equal(studio.resolve(models[0].id).config.billingId, changed.billingId)
+})
+
+test('改名可离线保存，不重查平台、不带入凭据和空间修改，拒绝陈旧请求', async (t) => {
+  const { studio, open, save, remote } = fixture(t)
+  const [{ id, models }] = (await save(trial)).items
+  const before = await save(ltx)
+  const original = studio.resolve(models[0].id).config
+  remote.calls.length = 0
+  const patch = { id, name: '小云雀个人', renameOnly: true }
+  for (const wrong of [
+    { id: undefined },
+    { name: undefined },
+    { name: trial.key },
+    { name: ltx.key },
+    { name: ltx.name },
+    { key: randomUUID() },
+    { teamId },
+    { provider: trial.provider },
+  ])
+    await assert.rejects(save({ ...patch, ...wrong }))
+  await assert.rejects(studio.preview(patch))
+  await assert.rejects(
+    save(patch, () => {
+      throw Error('会话已失效')
+    }),
+    /会话已失效/,
+  )
+  assert.deepEqual(studio.list(), before)
+  const renamed = await save(patch)
+  await assert.rejects(save({ ...patch, revision: before.revision }), { status: 409 })
+  const restarted = open()
+  assert.equal(renamed.items[0].name, patch.name)
+  assert.equal(renamed.items[0].updatedAt, before.items[0].updatedAt)
+  assert.deepEqual(renamed.items[0].models, models)
+  assert.deepEqual(renamed.items[1], before.items[1])
+  assert.deepEqual(restarted.list(), renamed)
+  const config = restarted.resolve(models[0].id).config
+  assert.equal(config.key, original.key)
+  assert.equal(config.billingId, original.billingId)
+  assert.equal(config.connection.accountName, patch.name)
+  assert.equal(remote.calls.length, 0)
+})
+
+test('有任务、等待发现期间新任务或并发改名均阻止切换扣费空间', async (t) => {
+  const { studio, open, save, remote, jobs } = fixture(t)
+  const before = await save(trial)
+  const [{ id, models }] = before.items
+  const patch = { id, key: trial.key, teamId, confirmScopeChange: true }
+  const job = { profileId: models[0].id, status: 'uncertain' }
+  remote.calls.length = 0
+  jobs.push(job)
+  await assert.rejects(save(patch), { status: 409 })
+  assert.equal(remote.calls.length, 0)
+  jobs.pop()
+  const switching = save(patch)
+  jobs.push({ ...job, status: 'queued' })
+  await assert.rejects(switching, { status: 409 })
+  assert.deepEqual(studio.list(), before)
+  jobs.pop()
+  const retry = save(patch)
+  const renamed = await save({ id, name: '改名优先', renameOnly: true })
+  await assert.rejects(retry, { status: 409 })
+  assert.equal(renamed.items[0].teamId, '0')
+  assert.deepEqual(open().list(), renamed)
+})
+
+test('百炼跨地域后休眠的专属模型不会阻止重启，恢复原地域后复用原编号', async (t) => {
+  const root = directory(t)
+  const open = () => createPersonalVideos(root)
+  const studio = open()
+  const us = { workspace: 'ws-us', region: 'us-east-1', key: randomUUID() }
+  const cn = { workspace: 'ws-cn', region: 'cn-beijing', key: randomUUID() }
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const host = new URL(url).hostname
+    calls.push([host, init.headers.Authorization])
+    const models = [{ model: 'happywan' }, { model: 'happywan-prime-us' }]
+    return Response.json({ output: { models } })
+  })
+  const before = await studio.save({
+    name: '团队',
+    provider: 'happywan',
+    revision: studio.list().revision,
+    ...us,
+  })
+  const [{ id, models }] = before.items
+  const update = { id, revision: before.revision, confirmScopeChange: true }
+  assert.equal(models.length, 2)
+  await assert.rejects(studio.save({ ...update, region: cn.region }), /重新填写密钥/)
+  await assert.rejects(studio.save({ ...update, workspace: cn.workspace }), /重新填写密钥/)
+  await assert.rejects(studio.save({ ...update, ...cn, confirmScopeChange: false }), /请先确认/)
+  assert.equal(calls.length, 1)
+  const preview = await studio.preview({ id, ...cn })
+  assert.equal(preview.models.length, 1)
+  assert.deepEqual(studio.list(), before)
+  const next = await studio.save({ ...update, ...cn })
+  assert.deepEqual(next.items[0].models, [models[0]])
+  assert.deepEqual(calls.slice(1), Array(2).fill(['ws-cn.cn-beijing.maas.aliyuncs.com', 'Bearer ' + cn.key]))
+  const restarted = open()
+  assert.deepEqual(restarted.list(), next)
+  assert.equal(restarted.resolve(models[1].id), undefined)
+  assert.equal(restarted.resolve(models[0].id).config.base, 'https://ws-cn.cn-beijing.maas.aliyuncs.com')
+  const restored = await restarted.save({ ...update, ...us, revision: next.revision })
+  assert.deepEqual(restored.items[0].models, models)
+  assert.deepEqual(open().list(), restored)
 })
 
 test('百炼按原空间同步，失败不回显密钥、不替换配置，重启重新构造官方地址', async (t) => {

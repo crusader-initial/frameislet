@@ -4,15 +4,12 @@ import {
   Check,
   CircleCheck,
   CircleMinus,
-  Cloud,
   CopyPlus,
   Film,
   Image as ImageIcon,
   LoaderCircle,
   Mic,
   Pin,
-  Search,
-  Server,
   Settings2,
   Undo2,
 } from 'lucide-react'
@@ -42,6 +39,17 @@ import { connectionLimits } from './connectionLimits'
 import { t, statusLabel, language } from './language'
 import { msr, msrGuide } from './ltx'
 import { spaceLabel } from './XyqCredits'
+import {
+  PlatformMark,
+  PickerFilters,
+  accountKey,
+  identity,
+  matchesModel,
+  modelTitle,
+  platformName,
+  platformOf,
+  type ModelFilters,
+} from './ModelPicker'
 
 export type ShotSelection = {
   graph: Graph
@@ -58,9 +66,10 @@ type Props = {
   health?: Health
   busy: boolean
   canManage: boolean
-  editConnection: (entry?: Connection) => void
+  editConnection: (entry: Connection) => void
   cancel: () => void
-  describe: (connection: Connection) => string
+  filters: ModelFilters
+  setFilters: (next: ModelFilters) => void
 }
 type Refs = ReturnType<typeof inputs>
 type CopyPreview = Partial<ReturnType<typeof adaptVideo>> & {
@@ -120,7 +129,8 @@ export function ShotChoice({
   canManage,
   editConnection,
   cancel,
-  describe,
+  filters,
+  setFilters,
 }: Props) {
   const { graph, nodeId, assets, runs, healthById } = shot
   const { connection, videoChoices: list } = state
@@ -130,10 +140,11 @@ export function ShotChoice({
   const [copy, setCopy] = useState(false)
   const [keep, setKeep] = useState<string[]>()
   const [copyText, editCopyText] = useState<Record<string, string>>({})
-  const [query, setQuery] = useState('')
+  const [rankFilter, setRankFilter] = useState<number>()
   const [failure, report] = useState('')
   const [probes, setProbes] = useState<Record<string, Health>>({})
   const detail = useRef<HTMLDivElement>(null)
+  const optionsRef = useRef<HTMLDivElement>(null)
   const fallback = list.unavailable ? undefined : connection
   const byId = (id?: string) => (id ? list.items.find((c) => c.id === id) : fallback)
   const previous = byId(original?.videoProfileId)
@@ -274,26 +285,14 @@ export function ShotChoice({
   useEffect(() => {
     if (copy) detail.current?.querySelector('.vcs-copy')?.scrollIntoView({ block: 'nearest' })
   }, [copy])
-  const filter = query.trim().toLowerCase()
-  const visible = entries.filter(({ c, result }) => {
-    const provider = providerFor(c.protocol)
-    return [
-      describe(c),
-      c.name,
-      c.accountName,
-      c.personal ? t('我的账号', 'My accounts') : undefined,
-      c.protocol === 'seedance' ? '即梦 火山方舟 Seedance' : undefined,
-      c.protocol === 'happywan' ? '阿里云百炼 HappyWan' : undefined,
-      c.model,
-      c.protocol,
-      c.base,
-      c.teamName,
-      c.teamId,
-      provider?.service,
-      provider?.name,
-      modeText(result.mode),
-    ].some((v) => v?.toLowerCase().includes(filter))
-  })
+  const filtered = entries.filter(({ c, result }) => matchesModel(c, filters, modeText(result.mode)))
+  const visible = filtered.filter((item) => rankFilter === undefined || item.level === rankFilter)
+  const hidden = !!choice && !!active && !visible.includes(active)
+  const editName =
+    selected && accountKey(selected) ? t('编辑账号', 'Edit account') : t('编辑连接', 'Edit connection')
+  useEffect(() => {
+    setRankFilter(undefined)
+  }, [list])
   const stale =
     changed ||
     !!check?.changed ||
@@ -407,16 +406,32 @@ export function ShotChoice({
       )}
       <div className="vcs-panes">
         <div className="vcs-picker">
-          <label className="vcs-search">
-            <Search size={15} />
-            <input
-              type="search"
-              aria-label={t('搜索模型', 'Search models')}
-              placeholder={t('搜索模型、平台或模式', 'Find a model, service or mode')}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </label>
+          <PickerFilters items={list.items} filters={filters} setFilters={setFilters} />
+          <div className="vcs-ranks" role="group" aria-label={t('按兼容性筛选', 'Filter by compatibility')}>
+            {levels.map(({ title, Icon }, rank) => {
+              const count = filtered.filter((item) => item.level === rank).length
+              const current = rankFilter === rank
+              return (
+                <button
+                  type="button"
+                  key={rank}
+                  data-level={rank}
+                  aria-pressed={current}
+                  title={title}
+                  aria-label={title + ' · ' + count}
+                  disabled={!count && !current}
+                  onClick={() => {
+                    setRankFilter(current ? undefined : rank)
+                    if (optionsRef.current) optionsRef.current.scrollTop = 0
+                  }}
+                >
+                  <Icon />
+                  {[t('可用', 'Ready'), t('核对', 'Review'), t('调整', 'Adjust')][rank]}
+                  <span>{count}</span>
+                </button>
+              )
+            })}
+          </div>
           <button
             className="vcs-follow"
             data-picked={!choice}
@@ -427,11 +442,12 @@ export function ShotChoice({
             <Undo2 />
             <span>
               {t('跟随工作区', 'Follow workspace')} ·{' '}
-              {fallback ? describe(fallback) : t('不可用', 'Unavailable')}
+              {fallback ? modelTitle(fallback) + ' · ' + platformName(fallback) : t('不可用', 'Unavailable')}
             </span>
             {!choice && <Check />}
           </button>
           <div
+            ref={optionsRef}
             className="vcs-options"
             role="radiogroup"
             aria-label={t('为此镜头指定模型', 'Pin a model to this shot')}
@@ -459,25 +475,17 @@ export function ShotChoice({
                           checked={choice === c.id}
                           onChange={() => pick(c.id)}
                         />
-                        {isCloud ? <Cloud /> : <Server />}
+                        <PlatformMark id={platformOf(c)} />
                         <span>
                           <strong>
-                            {describe(c)}
-                            {c.teamVisible === false && (
-                              <b className="vc-limited">{t('仅管理员', 'Admins only')}</b>
-                            )}
+                            {modelTitle(c)}
                             {isCloud && (
                               <b>{c.protocol === 'xyq' ? t('积分', 'Credits') : t('外部', 'External')}</b>
                             )}
                           </strong>
-                          {c.personal && (
-                            <small>
-                              {t('个人账号', 'My account')} ·{' '}
-                              {c.source === 'account'
-                                ? t('平台返回', 'Platform list')
-                                : t('内置目录', 'Built-in list')}
-                            </small>
-                          )}
+                          <small className="vcs-source">
+                            {platformName(c)} · {identity(c)}
+                          </small>
                           <small title={line}>{line}</small>
                         </span>
                         {choice === c.id && <Check />}
@@ -487,7 +495,20 @@ export function ShotChoice({
                 </div>
               )
             })}
-            {!visible.length && <p>{t('没有匹配的模型', 'No matching models')}</p>}
+            {!visible.length && (
+              <div className="vc-notfound">
+                <span>{t('没有匹配的模型', 'No matching models')}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilters({})
+                    setRankFilter(undefined)
+                  }}
+                >
+                  {t('显示全部', 'Show all')}
+                </button>
+              </div>
+            )}
           </div>
         </div>
         <div className="vcs-detail" ref={detail}>
@@ -495,11 +516,21 @@ export function ShotChoice({
             <>
               <div className="vcs-title">
                 <div>
-                  <strong>{describe(selected)}</strong>
+                  <strong>{modelTitle(selected)}</strong>
+                  <span>
+                    {platformName(selected)} · {identity(selected, false)}
+                    {selected.source &&
+                      ' · ' +
+                        (selected.source === 'account'
+                          ? t('平台返回', 'Platform list')
+                          : t('内置目录，尚未核实权限', 'Built-in list. Access unverified.'))}
+                  </span>
                   <span>
                     {protocol === 'xyq'
                       ? spaceLabel(selected)
-                      : [selected.model, selected.base].filter(Boolean).join(' · ')}
+                      : [selected.model !== modelTitle(selected) && selected.model, selected.base]
+                          .filter(Boolean)
+                          .join(' · ')}
                   </span>
                 </div>
                 {choice || copy ? (
@@ -511,6 +542,18 @@ export function ShotChoice({
                   <span>{t('跟随工作区', 'Following workspace')}</span>
                 )}
               </div>
+              {hidden && (
+                <button
+                  className="vcs-hidden"
+                  type="button"
+                  onClick={() => {
+                    setFilters({})
+                    setRankFilter(undefined)
+                  }}
+                >
+                  {t('当前选择不在筛选结果内，显示全部', 'Your selection is filtered out. Show all.')}
+                </button>
+              )}
               {external(selected) && (
                 <p className="vcs-external">
                   {protocol === 'xyq'
@@ -796,16 +839,10 @@ export function ShotChoice({
         </div>
       </div>
       <footer>
-        {(selected?.personal || canManage) && (
-          <button
-            className="vc-config"
-            onClick={() => editConnection(selected)}
-            aria-label={
-              selected?.personal ? t('编辑账号', 'Edit account') : t('管理连接', 'Manage connections')
-            }
-          >
+        {selected && (selected.personal || canManage) && (
+          <button className="vc-config" onClick={() => editConnection(selected)} aria-label={editName}>
             <Settings2 />
-            <span>{selected?.personal ? t('编辑账号', 'Edit account') : t('管理连接', 'Manage')}</span>
+            <span>{editName}</span>
           </button>
         )}
         <span className="spacer" />

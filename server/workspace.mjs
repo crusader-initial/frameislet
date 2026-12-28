@@ -169,6 +169,21 @@ export function createWorkspace(root, userId, hub) {
     res.json({ ...result, connection: engine.connection })
   })
   app.get('/api/settings', (req, res) => res.json(selection.summary))
+  app.get('/api/video-platforms', admin, (req, res) => res.json(settings.platforms.list()))
+  for (const action of ['spaces', 'preview', 'save', 'remove']) {
+    app.post('/api/video-platforms/' + action, admin, async (req, res) => {
+      const edit = action === 'save' || action === 'remove'
+      const guard = () => {
+        hub.checkUser(req)
+        if (hub.dispatch && !hub.isAdmin(userId)) fail('仅团队管理员可管理模型连接', 403)
+        if (edit && hub.anyBusy()) fail('任务执行中，请等任务结束后再更改模型配置', 409)
+      }
+      const data = await settings.platforms[action](req.body, userId, guard)
+      if (edit) hub.reconnect()
+      hub.checkUser(req)
+      res.json(data)
+    })
+  }
   // Personal accounts belong to this authenticated workspace, including for
   // admins. They can only use the built-in providers, never custom endpoints.
   app.get('/api/video-accounts', (req, res) => res.json(accounts.list()))
